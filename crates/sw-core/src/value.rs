@@ -1,0 +1,302 @@
+//! Run-time values.
+
+use std::fmt;
+use std::hash::{Hash, Hasher};
+use std::rc::Rc;
+
+use rustc_hash::FxHasher;
+
+use crate::builtins::Builtin;
+use crate::eval::Closure;
+use crate::ir::{CtorRef, Expr, TyCon, Var};
+
+/// Rich text.
+#[derive(Clone, Debug, PartialEq, Hash)]
+pub enum Inline {
+    Text(Rc<str>),
+    /// Paragraph break (a blank line inside prose).
+    Break,
+    Italic(Vec<Inline>),
+    Bold(Vec<Inline>),
+    Code(Rc<str>),
+    Seq(Vec<Inline>),
+}
+
+#[derive(Clone, Debug, PartialEq, Hash)]
+pub enum Block {
+    Heading(u8, Inline),
+    Paragraph(Inline),
+}
+
+/// Something the host should do. Evaluation is pure: actions are data.
+#[derive(Clone, Debug, PartialEq, Hash)]
+pub enum Action {
+    Command(Rc<str>),
+}
+
+/// Interface bindings declared by a document.
+#[derive(Clone, Debug, PartialEq, Hash)]
+pub enum Item {
+    Key(Rc<str>, Action),
+    Button(Rc<str>, Action),
+}
+
+#[derive(Clone, Debug)]
+pub struct Data {
+    pub ctor: CtorRef,
+    pub fields: Vec<Value>,
+}
+
+#[derive(Clone)]
+pub enum Value {
+    Int(i64),
+    Bool(bool),
+    Unit,
+    Text(Rc<str>),
+    Inline(Rc<Inline>),
+    Block(Rc<Block>),
+    Item(Rc<Item>),
+    Action(Rc<Action>),
+    Tuple(Rc<[Value]>),
+    Data(Rc<Data>),
+    Closure(Rc<Closure>),
+    Builtin(Builtin),
+    /// A constructor used as a function value.
+    Ctor(CtorRef),
+    /// A piece of code (`Code<T>`).
+    Code(Rc<Expr>),
+    /// A code-level variable name, used while building quotations.
+    Name(Var),
+}
+
+impl Value {
+    pub fn text(s: &str) -> Value {
+        Value::Text(s.into())
+    }
+
+    pub fn list(items: Vec<Value>) -> Value {
+        let mut acc = Value::Data(Rc::new(Data { ctor: CtorRef::nil(), fields: vec![] }));
+        for v in items.into_iter().rev() {
+            acc = Value::Data(Rc::new(Data { ctor: CtorRef::cons(), fields: vec![v, acc] }));
+        }
+        acc
+    }
+
+    /// If this is a `List`, its elements.
+    pub fn as_list(&self) -> Option<Vec<Value>> {
+        let mut out = vec![];
+        let mut cur = self;
+        loop {
+            let Value::Data(d) = cur else { return None };
+            if d.ctor.ty != TyCon::List {
+                return None;
+            }
+            if d.ctor.tag == 0 {
+                return Some(out);
+            }
+            out.push(d.fields[0].clone());
+            cur = &d.fields[1];
+        }
+    }
+
+    /// Structural equality. Functions and code cannot be compared.
+    pub fn equals(&self, other: &Value) -> Result<bool, String> {
+        Ok(match (self, other) {
+            (Value::Int(a), Value::Int(b)) => a == b,
+            (Value::Bool(a), Value::Bool(b)) => a == b,
+            (Value::Unit, Value::Unit) => true,
+            (Value::Text(a), Value::Text(b)) => a == b,
+            (Value::Inline(a), Value::Inline(b)) => a == b,
+            (Value::Block(a), Value::Block(b)) => a == b,
+            (Value::Item(a), Value::Item(b)) => a == b,
+            (Value::Action(a), Value::Action(b)) => a == b,
+            (Value::Tuple(a), Value::Tuple(b)) => {
+                for (x, y) in a.iter().zip(b.iter()) {
+                    if !x.equals(y)? {
+                        return Ok(false);
+                    }
+                }
+                true
+            }
+            (Value::Data(a), Value::Data(b)) => {
+                if a.ctor != b.ctor {
+                    return Ok(false);
+                }
+                for (x, y) in a.fields.iter().zip(b.fields.iter()) {
+                    if !x.equals(y)? {
+                        return Ok(false);
+                    }
+                }
+                true
+            }
+            _ => return Err("cannot compare functions or code for equality".into()),
+        })
+    }
+
+    /// Structural fingerprint, or `None` when the value contains functions or
+    /// code (whose behaviour cannot be fingerprinted structurally).
+    pub fn fingerprint(&self) -> Option<u64> {
+        let mut h = FxHasher::default();
+        self.hash_into(&mut h).then(|| h.finish())
+    }
+
+    fn hash_into(&self, h: &mut FxHasher) -> bool {
+        std::mem::discriminant(self).hash(h);
+        match self {
+            Value::Int(i) => i.hash(h),
+            Value::Bool(b) => b.hash(h),
+            Value::Unit => {}
+            Value::Text(t) => t.hash(h),
+            Value::Inline(i) => i.hash(h),
+            Value::Block(b) => b.hash(h),
+            Value::Item(i) => i.hash(h),
+            Value::Action(a) => a.hash(h),
+            Value::Tuple(xs) => {
+                for x in xs.iter() {
+                    if !x.hash_into(h) {
+                        return false;
+                    }
+                }
+            }
+            Value::Data(d) => {
+                d.ctor.hash(h);
+                for x in &d.fields {
+                    if !x.hash_into(h) {
+                        return false;
+                    }
+                }
+            }
+            Value::Builtin(b) => b.hash(h),
+            Value::Ctor(c) => c.hash(h),
+            Value::Closure(_) | Value::Code(_) | Value::Name(_) => return false,
+        }
+        true
+    }
+}
+
+impl fmt::Display for Inline {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let seq = |f: &mut fmt::Formatter<'_>, xs: &[Inline]| xs.iter().try_for_each(|x| write!(f, "{x}"));
+        match self {
+            Inline::Text(t) => write!(f, "{t}"),
+            Inline::Break => write!(f, "\n\n"),
+            Inline::Italic(xs) => {
+                write!(f, "*")?;
+                seq(f, xs)?;
+                write!(f, "*")
+            }
+            Inline::Bold(xs) => {
+                write!(f, "**")?;
+                seq(f, xs)?;
+                write!(f, "**")
+            }
+            Inline::Code(c) => write!(f, "`{c}`"),
+            Inline::Seq(xs) => seq(f, xs),
+        }
+    }
+}
+
+impl fmt::Display for Action {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Action::Command(c) => write!(f, "command({})", sw_syntax::escape_str(c)),
+        }
+    }
+}
+
+impl fmt::Display for Value {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(items) = self.as_list() {
+            write!(f, "[")?;
+            for (i, x) in items.iter().enumerate() {
+                if i > 0 {
+                    write!(f, ", ")?;
+                }
+                write!(f, "{x}")?;
+            }
+            return write!(f, "]");
+        }
+        match self {
+            Value::Int(i) => write!(f, "{i}"),
+            Value::Bool(b) => write!(f, "{b}"),
+            Value::Unit => write!(f, "()"),
+            Value::Text(t) => write!(f, "{}", sw_syntax::escape_str(t)),
+            Value::Inline(i) => write!(f, "/*{}*/", sw_syntax::escape_prose(&i.to_string())),
+            Value::Block(b) => match &**b {
+                Block::Heading(l, i) => write!(f, "title({l}, /*{}*/)", sw_syntax::escape_prose(&i.to_string())),
+                Block::Paragraph(i) => write!(f, "paragraph(/*{}*/)", sw_syntax::escape_prose(&i.to_string())),
+            },
+            Value::Item(i) => match &**i {
+                Item::Key(k, a) => write!(f, "key({}, {a})", sw_syntax::escape_str(k)),
+                Item::Button(l, a) => write!(f, "button({}, {a})", sw_syntax::escape_str(l)),
+            },
+            Value::Action(a) => write!(f, "{a}"),
+            Value::Tuple(xs) => {
+                write!(f, "(")?;
+                for (i, x) in xs.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "{x}")?;
+                }
+                write!(f, ")")
+            }
+            Value::Data(d) => {
+                write!(f, "{}", d.ctor.name)?;
+                if !d.fields.is_empty() {
+                    write!(f, "(")?;
+                    for (i, x) in d.fields.iter().enumerate() {
+                        if i > 0 {
+                            write!(f, ", ")?;
+                        }
+                        write!(f, "{x}")?;
+                    }
+                    write!(f, ")")?;
+                }
+                Ok(())
+            }
+            Value::Closure(c) => write!(f, "<fn {}>", c.code.name),
+            Value::Builtin(b) => write!(f, "<builtin {}>", b.name()),
+            Value::Ctor(c) => write!(f, "<constructor {}>", c.name),
+            Value::Code(e) => write!(f, "quote {{ {e} }}"),
+            Value::Name(v) => write!(f, "<name {}>", v.name),
+        }
+    }
+}
+
+impl fmt::Debug for Value {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{self}")
+    }
+}
+
+/// Converts the text of a prose literal into rich text: blank lines become
+/// paragraph breaks; other whitespace is kept (collapsed when rendering).
+pub fn prose_to_inline(text: &str) -> Inline {
+    let lines: Vec<&str> = text.split('\n').collect();
+    let mut parts = vec![];
+    let mut cur = String::new();
+    let mut in_break = false;
+    for (i, line) in lines.iter().enumerate() {
+        let interior = i > 0 && i + 1 < lines.len();
+        if interior && line.trim().is_empty() {
+            if !in_break {
+                if !cur.is_empty() {
+                    parts.push(Inline::Text(std::mem::take(&mut cur).into()));
+                }
+                parts.push(Inline::Break);
+                in_break = true;
+            }
+            continue;
+        }
+        if i > 0 {
+            cur.push('\n');
+        }
+        cur.push_str(line);
+        in_break = false;
+    }
+    if !cur.is_empty() {
+        parts.push(Inline::Text(cur.into()));
+    }
+    Inline::Seq(parts)
+}
