@@ -75,7 +75,7 @@ fn prose_records_its_origin() {
 #[test]
 fn editing_actions_are_values() {
     let e = ok(r#"
-        let bindings = [key("a", insert("a")), key("Ctrl+Z", undo()), key("X", seq([cursor_left(), delete_forward()]))];
+        let bindings = [key("a", insert("a")), key("Ctrl+Z", undo()), key("X", seq([move(Left), delete_forward()]))];
         bindings;
         chars("ab");
     "#);
@@ -83,7 +83,7 @@ fn editing_actions_are_values() {
     assert_eq!(val(&e, 2), r#"["a", "b"]"#);
     let doc = e.document();
     assert_eq!(doc.key("Ctrl+Z"), Some(&Action::Undo));
-    assert_eq!(doc.key("X").unwrap().to_string(), "seq([cursor_left(), delete_forward()])");
+    assert_eq!(doc.key("X").unwrap().to_string(), "seq([move(Left), delete_forward()])");
 }
 
 #[test]
@@ -97,4 +97,36 @@ fn bindings_survive_errors_in_their_cell() {
     e.remove_item(0).unwrap();
     e.update();
     assert_eq!(e.document().key("a"), None);
+}
+
+#[test]
+fn event_handlers_are_items_with_state() {
+    let e = ok(r#"
+        on_event(0, fn(n, ev) match ev with
+          | Key("a") => (n + 1, insert("a"))
+          | Click(b, 2, p) => (n, add_cursor(To(p)))
+          | _ => (n, pass())
+        end end);
+        move(DocEnd);
+    "#);
+    assert_eq!(ty(&e, 0), "Item");
+    assert_eq!(ty(&e, 1), "Action");
+    let doc = e.document();
+    assert_eq!(doc.handlers.len(), 1);
+    let h = doc.handlers[0].clone();
+    let key = |k: &str| sw_core::Value::Data(std::rc::Rc::new(sw_core::value::Data {
+        ctor: sw_core::ir::CtorRef::builtin("Key").unwrap(),
+        fields: vec![sw_core::Value::text(k)],
+    }));
+    let r = e.call(&h.handle, vec![h.init.clone(), key("a")]).unwrap();
+    assert_eq!(r.to_string(), r#"(1, insert("a"))"#);
+    let r = e.call(&h.handle, vec![h.init.clone(), key("b")]).unwrap();
+    assert_eq!(r.to_string(), "(0, pass())");
+}
+
+#[test]
+fn motions_are_typed() {
+    let mut e = sw_core::Engine::load("move(3);").unwrap();
+    e.update();
+    assert!(!e.diagnostics().is_empty());
 }

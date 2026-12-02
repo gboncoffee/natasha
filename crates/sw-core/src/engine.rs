@@ -64,8 +64,11 @@ pub struct Engine {
     types: FxHashMap<CellId, CellType>,
     values: FxHashMap<CellId, Value>,
     dirty: FxHashSet<CellId>,
-    undo: Vec<Edit>,
-    redo: Vec<Edit>,
+    /// Undo and redo entries: groups of edits undone together.
+    undo: Vec<Vec<Edit>>,
+    redo: Vec<Vec<Edit>>,
+    /// Edits are being collected into the last undo group.
+    grouping: bool,
     document: Document,
     pub limits: Limits,
     pub stats: Stats,
@@ -107,6 +110,7 @@ impl Engine {
             dirty: FxHashSet::default(),
             undo: vec![],
             redo: vec![],
+            grouping: false,
             document: Document::default(),
             limits: Limits::default(),
             stats: Stats::default(),
@@ -157,26 +161,63 @@ impl Engine {
         let target = edit.target();
         let inverse = self.graph.apply(edit);
         self.mark(target);
-        self.undo.push(inverse);
+        match self.undo.last_mut() {
+            Some(group) if self.grouping => group.push(inverse),
+            _ => self.undo.push(vec![inverse]),
+        }
         self.redo.clear();
     }
 
+    /// Starts collecting edits into one undo step (for instance, typing at
+    /// several cursors), until [`Engine::end_group`].
+    pub fn begin_group(&mut self) {
+        if !self.grouping {
+            self.undo.push(vec![]);
+            self.grouping = true;
+        }
+    }
+
+    pub fn end_group(&mut self) {
+        if self.grouping {
+            self.grouping = false;
+            if self.undo.last().is_some_and(|g| g.is_empty()) {
+                self.undo.pop();
+            }
+        }
+    }
+
+    /// Applies a group of edits in reverse order, returning its inverse.
+    fn apply_group(&mut self, group: Vec<Edit>) -> Vec<Edit> {
+        let mut inverse = Vec::with_capacity(group.len());
+        for edit in group.into_iter().rev() {
+            let target = edit.target();
+            inverse.push(self.graph.apply(edit));
+            self.mark(target);
+        }
+        inverse
+    }
+
     pub fn undo(&mut self) -> bool {
-        let Some(edit) = self.undo.pop() else { return false };
-        let target = edit.target();
-        let inverse = self.graph.apply(edit);
-        self.mark(target);
+        self.end_group();
+        let Some(group) = self.undo.pop() else { return false };
+        let inverse = self.apply_group(group);
         self.redo.push(inverse);
         true
     }
 
     pub fn redo(&mut self) -> bool {
-        let Some(edit) = self.redo.pop() else { return false };
-        let target = edit.target();
-        let inverse = self.graph.apply(edit);
-        self.mark(target);
+        self.end_group();
+        let Some(group) = self.redo.pop() else { return false };
+        let inverse = self.apply_group(group);
         self.undo.push(inverse);
         true
+    }
+
+    /// Calls a function value of the document (for instance an event
+    /// handler) with the current values of all cells.
+    pub fn call(&self, f: &Value, args: Vec<Value>) -> Result<Value, String> {
+        let mut machine = Machine::new(&self.values, self.limits);
+        machine.apply(f.clone(), args, None).map_err(|e| e.message)
     }
 
     /// Replaces the content of the item at `index`, keeping its identity.

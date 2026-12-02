@@ -157,3 +157,20 @@ fn backgrounds_cover_their_spans() {
     assert_eq!(r[0], l.caret(4).0);
     assert_eq!(r[2], l.caret(8).0);
 }
+
+#[test]
+fn range_rects_cover_selected_lines() {
+    let mut fs = fs();
+    let l = layout(&mut fs, "ab\ncd\nef", 1000.0);
+    assert_eq!(l.range_rects(0, 0), Vec::<[f32; 4]>::new());
+    let one = l.range_rects(0, 1);
+    assert_eq!(one.len(), 1);
+    assert_eq!(one[0][0], 0.0);
+    assert_eq!(one[0][2], l.caret(1).0);
+    // From "b" to "d": the end of the first line, all of the second up to d.
+    let r = l.range_rects(1, 4);
+    assert_eq!(r.len(), 2);
+    assert!(r[0][2] > l.caret(2).0, "the line break shows as selected");
+    assert_eq!(r[1][0], 0.0);
+    assert_eq!(r[1][2], l.caret(4).0);
+}

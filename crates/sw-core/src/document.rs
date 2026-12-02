@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use crate::value::{Action, Block, Inline, Item};
+use crate::value::{Action, Block, Handler, Inline, Item};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum DocBlock {
@@ -19,6 +19,8 @@ pub struct Document {
     pub blocks: Vec<DocBlock>,
     pub keys: Vec<(Rc<str>, Action)>,
     pub buttons: Vec<(Rc<str>, Action)>,
+    /// Event handlers, in document order.
+    pub handlers: Vec<Rc<Handler>>,
 }
 
 impl Document {
@@ -81,6 +83,7 @@ impl DocumentBuilder {
         match i {
             Item::Key(k, a) => self.doc.keys.push((k.clone(), a.clone())),
             Item::Button(l, a) => self.doc.buttons.push((l.clone(), a.clone())),
+            Item::Handler(h) => self.doc.handlers.push(h.clone()),
         }
     }
 

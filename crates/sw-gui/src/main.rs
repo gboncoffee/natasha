@@ -182,9 +182,12 @@ impl App {
         let width = ui.available_width().min(MAX_WIDTH);
         let ppp = ui.ctx().pixels_per_point();
         let cursor = self.editor.cursor_location();
-        let on_cell = matches!(self.editor.cursor, Some(Pos::Cell(_)));
-        let cursor_moved = self.editor.cursor != self.last_cursor;
-        self.last_cursor = self.editor.cursor;
+        let on_cell = matches!(self.editor.cursor(), Some(Pos::Cell(_)));
+        let cursor_moved = self.editor.cursor() != self.last_cursor;
+        self.last_cursor = self.editor.cursor();
+        let carets: Vec<(usize, usize)> = self.editor.selections().iter().filter_map(|s| self.editor.location(s.head)).collect();
+        let selected = self.editor.selected_ranges();
+        let modifiers = ui.input(|i| i.modifiers);
         let mut layouts = Vec::with_capacity(view.blocks.len());
         let mut next_cache = HashMap::new();
         let mut clicked = None;
@@ -211,26 +214,51 @@ impl App {
                     let [r_, g, b, a] = bg.color;
                     painter.rect_filled(r.expand2(Vec2::new(1.0, 0.0)), 2.0, Color32::from_rgba_unmultiplied(r_, g, b, a));
                 }
+                for &(_, from, to) in selected.iter().filter(|r| r.0 == i) {
+                    for [x0, y0, x1, y1] in layout.range_rects(from, to) {
+                        let r = Rect::from_min_max(pos2(x0 / ppp, y0 / ppp), pos2(x1 / ppp, y1 / ppp)).translate(origin.to_vec2());
+                        painter.rect_filled(r, 0.0, palette::SELECTION);
+                    }
+                }
                 let mesh = self.atlas.mesh(&self.fonts, ui.ctx(), &layout, origin, ppp);
                 ui.painter().add(Shape::mesh(mesh));
             }
-            if let Some((b, d)) = cursor
-                && b == i
-            {
+            for &(b, d) in &carets {
+                if b != i {
+                    continue;
+                }
+                let primary = cursor == Some((b, d));
                 let (x, top, h) = layout.caret(d);
                 let min = origin + Vec2::new(x / ppp, top / ppp);
-                let caret = Rect::from_min_size(pos2(snap(min.x), min.y), Vec2::new(if on_cell { 3.0 } else { 1.5 }, h / ppp));
-                let color = if on_cell { palette::ORANGE } else { palette::FOREGROUND };
+                let wide = primary && on_cell;
+                let caret = Rect::from_min_size(pos2(snap(min.x), min.y), Vec2::new(if wide { 3.0 } else { 1.5 }, h / ppp));
+                let color = if wide { palette::ORANGE } else { palette::FOREGROUND };
                 ui.painter().rect_filled(caret, 0.0, color);
-                if cursor_moved {
+                if primary && cursor_moved {
                     ui.scroll_to_rect(caret.expand(24.0), None);
                 }
             }
-            if response.clicked()
-                && let Some(p) = response.interact_pointer_pos()
-            {
-                let local = (p - origin) * ppp;
-                clicked = Some((i, layout.hit(local.x, local.y)));
+            if let Some(p) = response.interact_pointer_pos() {
+                for (button, name) in [
+                    (egui::PointerButton::Primary, "Left"),
+                    (egui::PointerButton::Secondary, "Right"),
+                    (egui::PointerButton::Middle, "Middle"),
+                ] {
+                    if response.clicked_by(button) {
+                        let count = if response.triple_clicked_by(button) {
+                            3
+                        } else if response.double_clicked_by(button) {
+                            2
+                        } else {
+                            1
+                        };
+                        let ctrl = modifiers.ctrl || modifiers.mac_cmd;
+                        if let Some(name) = key_event_name(name, ctrl, modifiers.alt, modifiers.shift) {
+                            let local = (p - origin) * ppp;
+                            clicked = Some((name, count, i, layout.hit(local.x, local.y)));
+                        }
+                    }
+                }
             }
             ui.add_space(match block.kind {
                 BlockKind::Heading(_) => 10.0,
@@ -240,11 +268,12 @@ impl App {
             layouts.push(layout);
         }
         self.atlas.upload(ui.ctx());
-        if let Some((b, d)) = clicked {
-            self.editor.click_at(b, d);
-        }
         self.cache = next_cache;
         self.layouts = layouts;
+        if let Some((name, count, b, d)) = clicked {
+            let layout = GuiLayout { layouts: &self.layouts };
+            self.editor.pointer(&name, count, b, d, &layout);
+        }
     }
 }
 

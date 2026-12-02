@@ -341,6 +341,28 @@ impl TextLayout {
         (l.start, l.last)
     }
 
+    /// Rectangles `[x0, y0, x1, y1]` covering characters `a..b`, one per
+    /// line. A range going past the end of a line shows a little of the
+    /// line break.
+    pub fn range_rects(&self, a: usize, b: usize) -> Vec<[f32; 4]> {
+        let mut out = vec![];
+        for l in &self.lines {
+            let (lo, hi) = (a.max(l.start), b.min(l.last));
+            if lo > hi {
+                continue;
+            }
+            let x0 = self.xs[lo] - l.x0;
+            let mut x1 = self.xs[hi] - l.x0;
+            if b > l.last {
+                x1 += (l.height * 0.3).round();
+            }
+            if x1 > x0 {
+                out.push([x0, l.top, x1, l.top + l.height]);
+            }
+        }
+        out
+    }
+
     /// Position `delta` lines above (negative) or below `i`, at the same x.
     /// `None` past the first or last line.
     pub fn vertical(&self, i: usize, delta: i32) -> Option<usize> {

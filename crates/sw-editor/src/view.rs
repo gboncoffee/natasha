@@ -6,20 +6,12 @@ use std::rc::Rc;
 use sw_core::Engine;
 use sw_core::ir::CellId;
 use sw_core::value::{Block, Inline, Item, Origin, Value};
-use sw_graph::{Node, NodeId};
+use sw_graph::Node;
 
 use crate::editor::SourceView;
 
-/// A cursor position in the document model.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Pos {
-    /// Inside the text of a prose node, at a byte offset.
-    Prose { node: NodeId, offset: usize },
-    /// On a cell as a whole (code, computed content).
-    Cell(CellId),
-    /// Inside the open source buffer, at a byte offset.
-    Source(usize),
-}
+/// A cursor position in the document model (also the language's `Position`).
+pub use sw_core::value::Pos;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Style {
@@ -76,11 +68,22 @@ pub struct Stop {
     pub cell: CellId,
 }
 
+/// Characters `start..end` of a block show content computed by `cell`
+/// (values, chips, outputs): they are edited through the cell's source.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CellSpan {
+    pub block: usize,
+    pub start: usize,
+    pub end: usize,
+    pub cell: CellId,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct View {
     pub blocks: Vec<ViewBlock>,
     /// In document order.
     pub stops: Vec<Stop>,
+    pub computed: Vec<CellSpan>,
 }
 
 impl View {
@@ -115,6 +118,12 @@ impl View {
                 .map(|(i, _)| i),
             Pos::Cell(c) => self.stops.iter().position(|s| s.cell == c),
         }
+    }
+
+    /// The cell whose computed content is at a position (including the
+    /// position just after it).
+    pub fn cell_at(&self, block: usize, display: usize) -> Option<CellId> {
+        self.computed.iter().find(|s| s.block == block && s.start <= display && display <= s.end).map(|s| s.cell)
     }
 
     /// The stop of `block` whose display position is closest to `display`.
@@ -180,6 +189,7 @@ fn items_label(items: &[&Item]) -> String {
     match items {
         [Item::Key(k, _)] => format!("key {k}"),
         [Item::Button(l, _)] => format!("button {l}"),
+        [Item::Handler(_)] => "on_event".into(),
         _ => format!("{} bindings", items.len()),
     }
 }
@@ -292,6 +302,7 @@ impl Builder {
         self.view.stops.push(Stop { block, display: 0, pos: Pos::Cell(cell), cell });
         let len = text.chars().count();
         let style = Style { code: kind == BlockKind::Output, computed: true, ..Style::default() };
+        self.view.computed.push(CellSpan { block, start: 0, end: len, cell });
         self.view.blocks.push(ViewBlock { kind, runs: vec![Run { text, style }], len });
     }
 
@@ -323,7 +334,7 @@ impl Builder {
     fn flush(&mut self, kind: BlockKind) {
         let pieces = std::mem::take(&mut self.para);
         let block = self.view.blocks.len();
-        let mut out = Layout { block, runs: vec![], stops: vec![], len: 0, pending: None, at_start: true };
+        let mut out = Layout { block, runs: vec![], stops: vec![], computed: vec![], len: 0, pending: None, at_start: true };
         for p in &pieces {
             match p {
                 Piece::Text { text, origin, style, cell } => {
@@ -361,6 +372,7 @@ impl Builder {
         }
         if out.len > 0 || !out.stops.is_empty() {
             self.view.stops.extend(out.stops);
+            self.view.computed.extend(out.computed);
             self.view.blocks.push(ViewBlock { kind, runs: out.runs, len: out.len });
         }
     }
@@ -370,6 +382,7 @@ struct Layout {
     block: usize,
     runs: Vec<Run>,
     stops: Vec<Stop>,
+    computed: Vec<CellSpan>,
     len: usize,
     pending: Option<(Style, Option<Pos>, CellId)>,
     at_start: bool,
@@ -400,6 +413,12 @@ impl Layout {
     fn char(&mut self, ch: char, style: Style, pos: Option<Pos>, cell: CellId) {
         if let Some(p) = pos {
             self.stop(p, cell);
+        }
+        if style.computed && !ch.is_whitespace() || style.chip {
+            match self.computed.last_mut() {
+                Some(s) if s.cell == cell && s.end == self.len => s.end += 1,
+                _ => self.computed.push(CellSpan { block: self.block, start: self.len, end: self.len + 1, cell }),
+            }
         }
         match self.runs.last_mut() {
             Some(r) if r.style == style => r.text.push(ch),

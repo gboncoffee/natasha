@@ -34,11 +34,11 @@ cargo run -p sw-cli -- render examples/hello.sw
 cargo run -p sw-cli -- repl examples/hello.sw
 ```
 
-## The editor has no built-in keys
+## The editor has no built-in keys or mouse behavior
 
 The window does nothing by itself: every key, including typing letters and
-moving the cursor, does what the open document binds it to. Editing
-operations are actions of the language (`insert("a")`, `cursor_left()`,
+moving the cursor, and every click does what the open document says. Editing
+operations are actions of the language (`insert("a")`, `move(Left)`,
 `undo()`, ...), and keys are bound like any other content:
 
 ```
@@ -50,13 +50,50 @@ key("Ctrl+Z", undo());
 [`examples/editor.sw`](examples/editor.sw) binds a complete set of keys and
 explains itself; start new documents from a copy of it. In the window:
 
-* prose is edited in place; computed text (blue) is not, the cursor steps over it;
-* code cells without visible output appear as gray chips;
-* the document's `toggle_source()` action opens the source of the cell at the
-  cursor in place: every keystroke reparses it and, when it parses, replaces the
-  cell and re-evaluates the document live (`Ctrl+E` in the example);
+* prose is edited in place;
+* code shows as its result: computed text (blue), outputs, or gray chips for
+  cells without visible content;
+* putting the cursor on code (moving onto it or clicking it) opens the cell's
+  source in place, entered at its start or, when coming back, at its end:
+  every keystroke reparses it and, when it parses, replaces the cell and
+  re-evaluates the document live. Moving out closes it again; an empty source
+  removes its cell, one that does not parse keeps the last valid version;
+* the document's `toggle_source()` action closes the source on the spot, leaving
+  the cursor on the cell (typing there starts new prose after it), or opens the
+  source of the cell under the cursor, prose included (`Ctrl+E` in the example);
+* there can be several cursors, each possibly selecting text; typing,
+  deleting and moving apply to all of them, and one action undoes as one step;
 * if the cell holding the key bindings breaks, its last valid bindings stay
   active, so it can always be fixed.
+
+### Selections and events
+
+The editor is a *kernel*: it keeps the selections valid across edits, undo and
+re-evaluation, merges overlapping ones, and resolves motions with the layout.
+Everything about input is decided by the document:
+
+* `move(m)`, `extend(m)` (keep the anchor: select) and `add_cursor(m)` take a
+  `Motion`: `Left`, `Right`, `Up`, `Down`, `LineStart`, `LineEnd`, `DocStart`,
+  `DocEnd` or `To(p)` for a `Position` `p`; `single_cursor()` keeps the main one;
+* `on_event(init, handle)` declares an event handler with a state, kept in
+  memory: `handle(state, ev)` returns the new state and an action. Events are
+  `Key(name)` and `Click(button, count, position)`; buttons are named like keys
+  (`"Left"`, `"Shift+Left"`, `"Ctrl+Right"`…) and `count` is 2 or 3 for double
+  and triple clicks;
+* every event goes through the handlers in document order until one returns
+  something other than `pass()`, then key events go to the `key` bindings.
+  Clicks reach only handlers: without one the mouse does nothing. A handler
+  that fails is skipped and reported, and a re-evaluated handler starts over
+  from its initial state.
+
+```
+on_event((), fn(s, ev) match ev with
+  | Click("Left", _, p) => (s, move(To(p)))
+  | Click("Shift+Left", _, p) => (s, extend(To(p)))
+  | Click("Alt+Left", _, p) => (s, add_cursor(To(p)))
+  | _ => (s, pass())
+end end);
+```
 
 Key names: a typed character is named by itself (`"a"`, `"ç"`, `" "`); other
 keys are `Enter`, `Backspace`, `Delete`, `Tab`, `Escape`, `Left`, `Right`,
@@ -71,9 +108,9 @@ are prefixes in the order `Ctrl+`, `Alt+`, `Shift+` (`"Ctrl+Shift+Z"`).
 | `sw-graph` | The program graph: an arena of nodes with stable `NodeId`s. Every change is an invertible `Edit` (undo/redo). |
 | `sw-syntax` | The textual format, only a view/serialization of the graph: parser and canonical printer (round trip). |
 | `sw-core` | Name resolution, Hindley-Milner type checking, the VM, macros and the incremental engine. |
-| `sw-editor` | Editing model independent of any GUI: the view (styled blocks plus cursor stops mapped to graph positions), the cursor, and the execution of editing actions. |
+| `sw-editor` | Editing kernel independent of any GUI: the view (styled blocks plus cursor stops mapped to graph positions), multiple selections kept valid across edits, dispatch of events to the document's handlers and bindings, and the execution of editing actions. |
 | `sw-text` | The typographic stack, independent of any GUI: fontconfig (loaded at run time) matches fonts, finds a fallback font for every character the requested one lacks and dictates rendering options; HarfRust shapes; UAX #14 line breaking and grapheme clusters give lines and cursor positions; FreeType hints and rasterizes. |
-| `sw-gui` | The egui window: turns events into key names, draws the view (document text through `sw-text` and a glyph atlas), provides layout for vertical motion. |
+| `sw-gui` | The egui window: turns key presses and clicks into events, draws the view and the selections (document text through `sw-text` and a glyph atlas), provides layout for vertical motion. |
 | `sw-cli` | `sw render`, `sw check`, `sw fmt`, `sw repl`. |
 
 ### Text rendering
@@ -161,7 +198,10 @@ quote { e }    splice { e }
 
 `Int`, `Bool`, `Text`, `()`, `Inline`, `Block`, `Item`, `Action`, `List<a>`,
 `Code<a>`, tuples `(A, B)`, functions `(A, B) -> C` / `A -> B`, and user ADTs.
-`List` has constructors `Nil` and `Cons(a, List<a>)`.
+`List` has constructors `Nil` and `Cons(a, List<a>)`. The editor's types are
+`Event` (`Key(Text)`, `Click(Text, Int, Position)`), `Motion` (`Left`,
+`Right`, `Up`, `Down`, `LineStart`, `LineEnd`, `DocStart`, `DocEnd`,
+`To(Position)`) and the opaque `Position`.
 
 ### Document semantics
 
@@ -169,7 +209,7 @@ Expression cells produce document content according to their value:
 
 * `Inline` is appended to the current paragraph;
 * `Block` (from `title`, `paragraph`) ends the paragraph and adds a block;
-* `Item` (from `key`, `button`) declares an interface binding;
+* `Item` (from `key`, `button`, `on_event`) declares an interface binding;
 * a non-empty `List` of those adds each element;
 * `()` adds nothing; any other value is shown as an output block (`3 : Int`).
 
@@ -188,8 +228,9 @@ actions when the user presses the key or button.
 | `insert` | `Text -> Action` |
 | `seq` | `List<Action> -> Action` |
 | `delete_backward`, `delete_forward` | `() -> Action` |
-| `cursor_left`, `cursor_right`, `cursor_up`, `cursor_down` | `() -> Action` |
-| `cursor_line_start`, `cursor_line_end`, `cursor_doc_start`, `cursor_doc_end` | `() -> Action` |
+| `move`, `extend`, `add_cursor` | `Motion -> Action` |
+| `single_cursor`, `pass` | `() -> Action` |
+| `on_event` | `(s, (s, Event) -> (s, Action)) -> Item` |
 | `undo`, `redo`, `save`, `quit` | `() -> Action` |
 | `toggle_source`, `new_code_cell` | `() -> Action` |
 | `int_to_text` | `Int -> Text` |
@@ -223,8 +264,10 @@ let cube = fn(y) splice { power(3, quote { y }) } end;   // expands to fn(y) y *
 Done: graph with undo/redo, text format with round trip, name resolution, HM
 types with ADTs, VM with closures and staged macros, incremental engine with
 early cutoff, CLI/REPL, WYSIWYG window with document-defined keys and buttons,
-desktop-quality text with automatic font fallback.
+desktop-quality text with automatic font fallback, multiple cursors and
+selections, clicks as events handled by the document.
 
-Next: selection and clipboard actions, a structural code editor, color emoji,
+Next: clipboard actions, word motions, drag and hover events, a structural
+code editor (with selection of nodes), color emoji,
 finer-grained incrementality (sub-expressions), exhaustiveness checking, and a
 stable on-disk format with node identities.

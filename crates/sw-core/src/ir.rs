@@ -65,6 +65,12 @@ pub enum TyCon {
     Action,
     List,
     Code,
+    /// Input events delivered to `on_event` handlers.
+    Event,
+    /// Cursor motions.
+    Motion,
+    /// Opaque positions in the document.
+    Position,
     /// User declared algebraic data type: the declaring cell and its name.
     User(CellId, Rc<str>),
 }
@@ -82,6 +88,9 @@ impl TyCon {
             "Action" => (TyCon::Action, 0),
             "List" => (TyCon::List, 1),
             "Code" => (TyCon::Code, 1),
+            "Event" => (TyCon::Event, 0),
+            "Motion" => (TyCon::Motion, 0),
+            "Position" => (TyCon::Position, 0),
             _ => return None,
         })
     }
@@ -98,6 +107,9 @@ impl TyCon {
             TyCon::Action => "Action",
             TyCon::List => "List",
             TyCon::Code => "Code",
+            TyCon::Event => "Event",
+            TyCon::Motion => "Motion",
+            TyCon::Position => "Position",
             TyCon::User(_, n) => n,
         }
     }
@@ -121,11 +133,18 @@ impl CtorRef {
         CtorRef { ty: TyCon::List, tag: 1, name: "Cons".into(), arity: 2 }
     }
 
+    /// Constructors of the data types provided by the language.
     pub fn builtin(name: &str) -> Option<CtorRef> {
+        let make = |ty: TyCon, tag: usize, arity: usize| Some(CtorRef { ty, tag: tag as u32, name: name.into(), arity });
         match name {
             "Nil" => Some(CtorRef::nil()),
             "Cons" => Some(CtorRef::cons()),
-            _ => None,
+            "Key" => make(TyCon::Event, 0, 1),
+            "Click" => make(TyCon::Event, 1, 3),
+            _ => {
+                let tag = crate::value::Motion::NAMES.iter().position(|n| *n == name)?;
+                make(TyCon::Motion, tag, usize::from(name == "To"))
+            }
         }
     }
 }

@@ -1,5 +1,5 @@
 title(1, /*The Software*/);
-/*This document is its own editor. No key does anything unless a cell of the document binds it: the bindings are the code cells shown as small gray chips. Put the cursor on any text or chip and press Ctrl+E to open its source; edits take effect while you type, and Ctrl+E closes the source again. Closing an empty source removes the cell.*/
+/*This document is its own editor. No key does anything unless a cell of the document binds it: the bindings are the code cells shown as small gray chips. Moving the cursor onto code, or clicking it, opens its source right there; edits take effect while you type, and moving out closes it. Ctrl+E closes the source without moving (type then to add text after the code) or opens the source of the text under the cursor. Closing an empty source removes the cell.*/
 
 title(2, /*Typing*/);
 /*Every printable character is bound to inserting itself, by the code below.*/
@@ -8,21 +8,34 @@ let printable = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 
 map(fn(c) key(c, insert(c)) end, chars(printable));
 
 title(2, /*Editing and moving*/);
-/*Enter starts a new paragraph (Shift+Enter inserts a single line break, useful in code). Ctrl+Enter adds a new code cell after the cursor. Ctrl+Z and Ctrl+Y undo and redo, Ctrl+S saves and Ctrl+Q quits.*/
+/*Enter starts a new paragraph (Shift+Enter inserts a single line break, useful in code). Ctrl+Enter adds a new code cell after the cursor. Ctrl+Z and Ctrl+Y undo and redo, Ctrl+S saves and Ctrl+Q quits.
+
+Shift with the arrows, Home and End selects text; typing replaces the selection. Alt+Up and Alt+Down add a cursor on the line above or below, and every cursor types; Escape goes back to a single cursor.*/
 [
   key("Enter", insert("\n\n")),
   key("Shift+Enter", insert("\n")),
   key("Tab", insert("  ")),
   key("Backspace", delete_backward()),
   key("Delete", delete_forward()),
-  key("Left", cursor_left()),
-  key("Right", cursor_right()),
-  key("Up", cursor_up()),
-  key("Down", cursor_down()),
-  key("Home", cursor_line_start()),
-  key("End", cursor_line_end()),
-  key("Ctrl+Home", cursor_doc_start()),
-  key("Ctrl+End", cursor_doc_end()),
+  key("Left", move(Left)),
+  key("Right", move(Right)),
+  key("Up", move(Up)),
+  key("Down", move(Down)),
+  key("Home", move(LineStart)),
+  key("End", move(LineEnd)),
+  key("Ctrl+Home", move(DocStart)),
+  key("Ctrl+End", move(DocEnd)),
+  key("Shift+Left", extend(Left)),
+  key("Shift+Right", extend(Right)),
+  key("Shift+Up", extend(Up)),
+  key("Shift+Down", extend(Down)),
+  key("Shift+Home", extend(LineStart)),
+  key("Shift+End", extend(LineEnd)),
+  key("Ctrl+Shift+Home", extend(DocStart)),
+  key("Ctrl+Shift+End", extend(DocEnd)),
+  key("Alt+Up", add_cursor(Up)),
+  key("Alt+Down", add_cursor(Down)),
+  key("Escape", single_cursor()),
   key("Ctrl+Z", undo()),
   key("Ctrl+Y", redo()),
   key("Ctrl+Shift+Z", redo()),
@@ -32,9 +45,18 @@ title(2, /*Editing and moving*/);
   key("Ctrl+Enter", new_code_cell())
 ];
 
+title(2, /*The mouse*/);
+/*The mouse is also the document's business: clicks arrive as events to the handler below, which gets the button (named like keys, with modifiers), the number of clicks and the position. A click places the cursor, Shift+click selects up to it and Alt+click adds a cursor. Other events pass on to the key bindings.*/
+on_event((), fn(state, ev) match ev with
+  | Click("Left", _, p) => (state, move(To(p)))
+  | Click("Shift+Left", _, p) => (state, extend(To(p)))
+  | Click("Alt+Left", _, p) => (state, add_cursor(To(p)))
+  | _ => (state, pass())
+end end);
+
 title(2, /*Computed text*/);
 let rec fact = fn(n) if n == 0 then 1 else n * fact(n - 1) end;
-/*The factorial of 10 is */ show_inline(fact(10)) /*. Open the source of the number with Ctrl+E, change the argument, and the text updates as you type.*/
+/*The factorial of 10 is */ show_inline(fact(10)) /*. Click the number to open its source, change the argument, and the text updates as you type.*/
 
 title(2, /*Buttons and commands*/);
 /*Buttons, like keys, come from the document. This one runs a shell command; its output shows in the status bar.*/

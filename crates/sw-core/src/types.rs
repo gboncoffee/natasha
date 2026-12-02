@@ -178,6 +178,28 @@ fn ctor_scheme(info: &TypeInfo, r: &CtorRef) -> Option<Scheme> {
     Some(Scheme { vars: info.params, ty })
 }
 
+/// Data types provided by the language.
+fn builtin_info(ty: &TyCon) -> Option<TypeInfo> {
+    let c = Ty::con;
+    Some(match ty {
+        TyCon::List => list_info(),
+        TyCon::Event => TypeInfo {
+            name: "Event".into(),
+            params: 0,
+            ctors: vec![("Key".into(), vec![c(TyCon::Text)]), ("Click".into(), vec![c(TyCon::Text), c(TyCon::Int), c(TyCon::Position)])],
+        },
+        TyCon::Motion => TypeInfo {
+            name: "Motion".into(),
+            params: 0,
+            ctors: crate::value::Motion::NAMES
+                .iter()
+                .map(|n| (n.to_string().into(), if *n == "To" { vec![c(TyCon::Position)] } else { vec![] }))
+                .collect(),
+        },
+        _ => return None,
+    })
+}
+
 fn list_info() -> TypeInfo {
     TypeInfo {
         name: "List".into(),
@@ -412,7 +434,7 @@ impl Infer<'_> {
 
     fn ctor_type(&mut self, r: &CtorRef, span: Span) -> TResult<Ty> {
         let scheme = match &r.ty {
-            TyCon::List => ctor_scheme(&list_info(), r),
+            TyCon::List | TyCon::Event | TyCon::Motion => builtin_info(&r.ty).and_then(|info| ctor_scheme(&info, r)),
             TyCon::User(cell, _) => match self.globals.cell_type(*cell) {
                 Some(CellType::TypeDef(info)) => ctor_scheme(info, r),
                 _ => None,

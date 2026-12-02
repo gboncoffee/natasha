@@ -8,5 +8,5 @@ pub mod editor;
 pub mod keys;
 pub mod view;
 
-pub use editor::{Editor, Layout, NoLayout, SourceView};
-pub use view::{BlockKind, Pos, Run, Stop, Style, View, ViewBlock};
+pub use editor::{Editor, Layout, NoLayout, Selection, SourceView};
+pub use view::{BlockKind, CellSpan, Pos, Run, Stop, Style, View, ViewBlock};

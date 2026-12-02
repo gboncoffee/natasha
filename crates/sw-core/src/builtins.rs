@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use crate::ir::TyCon;
 use crate::types::{Scheme, Ty};
-use crate::value::{Action, Block, Inline, Item, Value};
+use crate::value::{Action, Block, Handler, Inline, Item, Motion, Value};
 
 macro_rules! builtins {
     ($($variant:ident => $name:literal),* $(,)?) => {
@@ -41,14 +41,12 @@ builtins! {
     Seq => "seq",
     DeleteBackward => "delete_backward",
     DeleteForward => "delete_forward",
-    CursorLeft => "cursor_left",
-    CursorRight => "cursor_right",
-    CursorUp => "cursor_up",
-    CursorDown => "cursor_down",
-    CursorLineStart => "cursor_line_start",
-    CursorLineEnd => "cursor_line_end",
-    CursorDocStart => "cursor_doc_start",
-    CursorDocEnd => "cursor_doc_end",
+    Move => "move",
+    Extend => "extend",
+    AddCursor => "add_cursor",
+    SingleCursor => "single_cursor",
+    Pass => "pass",
+    OnEvent => "on_event",
     Undo => "undo",
     Redo => "redo",
     Save => "save",
@@ -67,14 +65,8 @@ impl Builtin {
         Some(match self {
             Builtin::DeleteBackward => Action::DeleteBackward,
             Builtin::DeleteForward => Action::DeleteForward,
-            Builtin::CursorLeft => Action::CursorLeft,
-            Builtin::CursorRight => Action::CursorRight,
-            Builtin::CursorUp => Action::CursorUp,
-            Builtin::CursorDown => Action::CursorDown,
-            Builtin::CursorLineStart => Action::CursorLineStart,
-            Builtin::CursorLineEnd => Action::CursorLineEnd,
-            Builtin::CursorDocStart => Action::CursorDocStart,
-            Builtin::CursorDocEnd => Action::CursorDocEnd,
+            Builtin::SingleCursor => Action::SingleCursor,
+            Builtin::Pass => Action::Pass,
             Builtin::Undo => Action::Undo,
             Builtin::Redo => Action::Redo,
             Builtin::Save => Action::Save,
@@ -106,6 +98,12 @@ impl Builtin {
             Builtin::Chars => f(vec![c(Text)], list(c(Text))),
             Builtin::Command | Builtin::Insert => f(vec![c(Text)], c(Action)),
             Builtin::Seq => f(vec![list(c(Action))], c(Action)),
+            Builtin::Move | Builtin::Extend | Builtin::AddCursor => f(vec![c(Motion)], c(Action)),
+            Builtin::OnEvent => {
+                let s = Ty::Gen(0);
+                let handle = f(vec![s.clone(), c(Event)], Ty::Tuple(vec![s.clone(), c(Action)]));
+                return Scheme { vars: 1, ty: f(vec![s, handle], c(Item)) };
+            }
             _ => unreachable!("nullary actions handled above"),
         };
         Scheme::mono(ty)
@@ -156,6 +154,17 @@ impl Builtin {
             (Builtin::Chars, [t]) => Value::list(text(t)?.chars().map(|c| Value::Text(c.to_string().into())).collect()),
             (Builtin::Command, [c]) => Value::Action(Rc::new(Action::Command(text(c)?))),
             (Builtin::Insert, [t]) => Value::Action(Rc::new(Action::Insert(text(t)?))),
+            (Builtin::Move | Builtin::Extend | Builtin::AddCursor, [m]) => {
+                let m = Motion::from_value(m).ok_or_else(|| format!("expected a motion, found {m}"))?;
+                Value::Action(Rc::new(match self {
+                    Builtin::Move => Action::Move(m),
+                    Builtin::Extend => Action::Extend(m),
+                    _ => Action::AddCursor(m),
+                }))
+            }
+            (Builtin::OnEvent, [init, handle]) => {
+                Value::Item(Rc::new(Item::Handler(Rc::new(Handler { init: init.clone(), handle: handle.clone() }))))
+            }
             (Builtin::Seq, [list]) => {
                 let items = list.as_list().ok_or("seq expects a list")?;
                 Value::Action(Rc::new(Action::Seq(items.iter().map(action).collect::<Result<_, _>>()?)))

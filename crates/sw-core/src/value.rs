@@ -38,24 +38,86 @@ pub enum Block {
     Paragraph(Inline),
 }
 
+/// A place in the document where a cursor can be (the `Position` type of
+/// the language: opaque, made by the host, for instance in click events).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Pos {
+    /// Inside the text of a prose node, at a byte offset.
+    Prose { node: NodeId, offset: usize },
+    /// On a cell as a whole (code, computed content).
+    Cell(NodeId),
+    /// Inside the open source buffer, at a byte offset.
+    Source(usize),
+}
+
+/// Where a cursor goes (the `Motion` type of the language).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Motion {
+    Left,
+    Right,
+    Up,
+    Down,
+    LineStart,
+    LineEnd,
+    DocStart,
+    DocEnd,
+    To(Pos),
+}
+
+impl Motion {
+    /// Constructor names of the language's `Motion`, in tag order.
+    pub const NAMES: [&'static str; 9] = ["Left", "Right", "Up", "Down", "LineStart", "LineEnd", "DocStart", "DocEnd", "To"];
+
+    pub fn from_value(v: &Value) -> Option<Motion> {
+        let Value::Data(d) = v else { return None };
+        if d.ctor.ty != TyCon::Motion {
+            return None;
+        }
+        Some(match (&*d.ctor.name, d.fields.as_slice()) {
+            ("Left", []) => Motion::Left,
+            ("Right", []) => Motion::Right,
+            ("Up", []) => Motion::Up,
+            ("Down", []) => Motion::Down,
+            ("LineStart", []) => Motion::LineStart,
+            ("LineEnd", []) => Motion::LineEnd,
+            ("DocStart", []) => Motion::DocStart,
+            ("DocEnd", []) => Motion::DocEnd,
+            ("To", [Value::Pos(p)]) => Motion::To(*p),
+            _ => return None,
+        })
+    }
+}
+
+impl fmt::Display for Motion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Motion::To(_) => write!(f, "To(<position>)"),
+            m => write!(f, "{m:?}"),
+        }
+    }
+}
+
 /// Something the host should do. Evaluation is pure: actions are data.
 #[derive(Clone, Debug, PartialEq, Hash)]
 pub enum Action {
     /// Run a shell command.
     Command(Rc<str>),
-    /// Insert text at the cursor.
+    /// Insert text at every cursor (replacing selected text).
     Insert(Rc<str>),
     Seq(Vec<Action>),
     DeleteBackward,
     DeleteForward,
-    CursorLeft,
-    CursorRight,
-    CursorUp,
-    CursorDown,
-    CursorLineStart,
-    CursorLineEnd,
-    CursorDocStart,
-    CursorDocEnd,
+    /// Move every cursor, dropping selections.
+    Move(Motion),
+    /// Move the head of every selection, keeping its anchor.
+    Extend(Motion),
+    /// Add a cursor where the motion takes the main cursor; it becomes the main one.
+    AddCursor(Motion),
+    /// Keep only the main cursor.
+    SingleCursor,
+    /// An event handler declines the event: the next handler, then the key
+    /// bindings, get it.
+    Pass,
     Undo,
     Redo,
     Save,
@@ -71,6 +133,29 @@ pub enum Action {
 pub enum Item {
     Key(Rc<str>, Action),
     Button(Rc<str>, Action),
+    Handler(Rc<Handler>),
+}
+
+/// An event handler (`on_event`): its initial state and a function from the
+/// state and an `Event` to the new state and an `Action`. The host keeps the
+/// state in memory between events.
+#[derive(Debug)]
+pub struct Handler {
+    pub init: Value,
+    pub handle: Value,
+}
+
+/// Handlers are compared by identity: a re-evaluated handler is a new one.
+impl PartialEq for Handler {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self, other)
+    }
+}
+
+impl Hash for Handler {
+    fn hash<H: Hasher>(&self, h: &mut H) {
+        (self as *const Handler).hash(h)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -99,6 +184,8 @@ pub enum Value {
     Code(Rc<Expr>),
     /// A code-level variable name, used while building quotations.
     Name(Var),
+    /// A position in the document (`Position`).
+    Pos(Pos),
 }
 
 impl Value {
@@ -142,6 +229,7 @@ impl Value {
             (Value::Block(a), Value::Block(b)) => a == b,
             (Value::Item(a), Value::Item(b)) => a == b,
             (Value::Action(a), Value::Action(b)) => a == b,
+            (Value::Pos(a), Value::Pos(b)) => a == b,
             (Value::Tuple(a), Value::Tuple(b)) => {
                 for (x, y) in a.iter().zip(b.iter()) {
                     if !x.equals(y)? {
@@ -183,6 +271,7 @@ impl Value {
             Value::Block(b) => b.hash(h),
             Value::Item(i) => i.hash(h),
             Value::Action(a) => a.hash(h),
+            Value::Pos(p) => p.hash(h),
             Value::Tuple(xs) => {
                 for x in xs.iter() {
                     if !x.hash_into(h) {
@@ -245,14 +334,11 @@ impl fmt::Display for Action {
             }
             Action::DeleteBackward => "delete_backward",
             Action::DeleteForward => "delete_forward",
-            Action::CursorLeft => "cursor_left",
-            Action::CursorRight => "cursor_right",
-            Action::CursorUp => "cursor_up",
-            Action::CursorDown => "cursor_down",
-            Action::CursorLineStart => "cursor_line_start",
-            Action::CursorLineEnd => "cursor_line_end",
-            Action::CursorDocStart => "cursor_doc_start",
-            Action::CursorDocEnd => "cursor_doc_end",
+            Action::Move(m) => return write!(f, "move({m})"),
+            Action::Extend(m) => return write!(f, "extend({m})"),
+            Action::AddCursor(m) => return write!(f, "add_cursor({m})"),
+            Action::SingleCursor => "single_cursor",
+            Action::Pass => "pass",
             Action::Undo => "undo",
             Action::Redo => "redo",
             Action::Save => "save",
@@ -289,6 +375,7 @@ impl fmt::Display for Value {
             Value::Item(i) => match &**i {
                 Item::Key(k, a) => write!(f, "key({}, {a})", sw_syntax::escape_str(k)),
                 Item::Button(l, a) => write!(f, "button({}, {a})", sw_syntax::escape_str(l)),
+                Item::Handler(h) => write!(f, "on_event({}, {})", h.init, h.handle),
             },
             Value::Action(a) => write!(f, "{a}"),
             Value::Tuple(xs) => {
@@ -320,6 +407,7 @@ impl fmt::Display for Value {
             Value::Ctor(c) => write!(f, "<constructor {}>", c.name),
             Value::Code(e) => write!(f, "quote {{ {e} }}"),
             Value::Name(v) => write!(f, "<name {}>", v.name),
+            Value::Pos(_) => write!(f, "<position>"),
         }
     }
 }
