@@ -1,0 +1,13 @@
+[package]
+name = "sw-text"
+description = "Typographic stack of The Software: fontconfig, HarfRust and FreeType"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+fontconfig-sys = { package = "yeslogic-fontconfig-sys", version = "6.0.2", features = ["dlopen"] }
+freetype = { package = "freetype-rs", version = "0.38.0", features = ["bundled"] }
+harfrust = "0.16.2"
+unicode-linebreak = "0.1.5"
+unicode-segmentation = "1.13.3"

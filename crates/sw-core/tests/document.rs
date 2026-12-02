@@ -52,3 +52,49 @@ fn computed_values_inline() {
         "O fatorial de 5 é 120; a lista é [1, 2], o nome é Ana.\n\n```\n\"(1, true)\" : Text\n```"
     );
 }
+
+#[test]
+fn prose_records_its_origin() {
+    use sw_core::value::{Inline, Origin};
+    let e = ok("/*ab\n\ncd*/ text(\"x\")");
+    let prose_cell = e.items()[0];
+    let sw_graph::Node::ExprItem(node) = e.graph().get(prose_cell) else { panic!() };
+    let sw_core::Value::Inline(i) = e.cell_value(prose_cell).unwrap() else { panic!() };
+    assert_eq!(
+        **i,
+        Inline::Seq(vec![
+            Inline::Text("ab".into(), Some(Origin { node: *node, start: 0 })),
+            Inline::Break,
+            Inline::Text("\ncd".into(), Some(Origin { node: *node, start: 3 })),
+        ])
+    );
+    let sw_core::Value::Inline(i) = e.cell_value(e.items()[1]).unwrap() else { panic!() };
+    assert_eq!(**i, Inline::Text("x".into(), None));
+}
+
+#[test]
+fn editing_actions_are_values() {
+    let e = ok(r#"
+        let bindings = [key("a", insert("a")), key("Ctrl+Z", undo()), key("X", seq([cursor_left(), delete_forward()]))];
+        bindings;
+        chars("ab");
+    "#);
+    assert_eq!(ty(&e, 0), "List<Item>");
+    assert_eq!(val(&e, 2), r#"["a", "b"]"#);
+    let doc = e.document();
+    assert_eq!(doc.key("Ctrl+Z"), Some(&Action::Undo));
+    assert_eq!(doc.key("X").unwrap().to_string(), "seq([cursor_left(), delete_forward()])");
+}
+
+#[test]
+fn bindings_survive_errors_in_their_cell() {
+    let mut e = ok(r#"key("a", insert("a"));"#);
+    e.set_item(0, r#"key("a", insert(1));"#).unwrap();
+    e.update();
+    assert!(!e.diagnostics().is_empty());
+    assert_eq!(e.document().key("a"), Some(&Action::Insert("a".into())));
+    // Removing the cell removes its bindings.
+    e.remove_item(0).unwrap();
+    e.update();
+    assert_eq!(e.document().key("a"), None);
+}

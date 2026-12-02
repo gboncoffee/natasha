@@ -6,14 +6,24 @@ use std::rc::Rc;
 
 use rustc_hash::FxHasher;
 
+use sw_graph::NodeId;
+
 use crate::builtins::Builtin;
 use crate::eval::Closure;
 use crate::ir::{CtorRef, Expr, TyCon, Var};
 
+/// Where a piece of rich text comes from: a prose node and the byte offset
+/// of the text inside it. Text with an origin is editable in place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Origin {
+    pub node: NodeId,
+    pub start: usize,
+}
+
 /// Rich text.
 #[derive(Clone, Debug, PartialEq, Hash)]
 pub enum Inline {
-    Text(Rc<str>),
+    Text(Rc<str>, Option<Origin>),
     /// Paragraph break (a blank line inside prose).
     Break,
     Italic(Vec<Inline>),
@@ -31,7 +41,29 @@ pub enum Block {
 /// Something the host should do. Evaluation is pure: actions are data.
 #[derive(Clone, Debug, PartialEq, Hash)]
 pub enum Action {
+    /// Run a shell command.
     Command(Rc<str>),
+    /// Insert text at the cursor.
+    Insert(Rc<str>),
+    Seq(Vec<Action>),
+    DeleteBackward,
+    DeleteForward,
+    CursorLeft,
+    CursorRight,
+    CursorUp,
+    CursorDown,
+    CursorLineStart,
+    CursorLineEnd,
+    CursorDocStart,
+    CursorDocEnd,
+    Undo,
+    Redo,
+    Save,
+    Quit,
+    /// Show or hide the source of the cell at the cursor.
+    ToggleSource,
+    /// Insert an empty code cell after the cursor and show its source.
+    NewCodeCell,
 }
 
 /// Interface bindings declared by a document.
@@ -178,7 +210,7 @@ impl fmt::Display for Inline {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let seq = |f: &mut fmt::Formatter<'_>, xs: &[Inline]| xs.iter().try_for_each(|x| write!(f, "{x}"));
         match self {
-            Inline::Text(t) => write!(f, "{t}"),
+            Inline::Text(t, _) => write!(f, "{t}"),
             Inline::Break => write!(f, "\n\n"),
             Inline::Italic(xs) => {
                 write!(f, "*")?;
@@ -198,9 +230,37 @@ impl fmt::Display for Inline {
 
 impl fmt::Display for Action {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Action::Command(c) => write!(f, "command({})", sw_syntax::escape_str(c)),
-        }
+        let name = match self {
+            Action::Command(c) => return write!(f, "command({})", sw_syntax::escape_str(c)),
+            Action::Insert(t) => return write!(f, "insert({})", sw_syntax::escape_str(t)),
+            Action::Seq(xs) => {
+                write!(f, "seq([")?;
+                for (i, x) in xs.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "{x}")?;
+                }
+                return write!(f, "])");
+            }
+            Action::DeleteBackward => "delete_backward",
+            Action::DeleteForward => "delete_forward",
+            Action::CursorLeft => "cursor_left",
+            Action::CursorRight => "cursor_right",
+            Action::CursorUp => "cursor_up",
+            Action::CursorDown => "cursor_down",
+            Action::CursorLineStart => "cursor_line_start",
+            Action::CursorLineEnd => "cursor_line_end",
+            Action::CursorDocStart => "cursor_doc_start",
+            Action::CursorDocEnd => "cursor_doc_end",
+            Action::Undo => "undo",
+            Action::Redo => "redo",
+            Action::Save => "save",
+            Action::Quit => "quit",
+            Action::ToggleSource => "toggle_source",
+            Action::NewCodeCell => "new_code_cell",
+        };
+        write!(f, "{name}()")
     }
 }
 
@@ -272,22 +332,31 @@ impl fmt::Debug for Value {
 
 /// Converts the text of a prose literal into rich text: blank lines become
 /// paragraph breaks; other whitespace is kept (collapsed when rendering).
-pub fn prose_to_inline(text: &str) -> Inline {
+/// `node` is the prose node, recorded as the origin of each text piece.
+pub fn prose_to_inline(text: &str, node: Option<NodeId>) -> Inline {
     let lines: Vec<&str> = text.split('\n').collect();
     let mut parts = vec![];
     let mut cur = String::new();
+    let mut cur_start = 0;
     let mut in_break = false;
+    let mut line_start = 0;
+    let piece = |s: String, start: usize| Inline::Text(s.into(), node.map(|node| Origin { node, start }));
     for (i, line) in lines.iter().enumerate() {
+        let this_start = line_start;
+        line_start += line.len() + 1;
         let interior = i > 0 && i + 1 < lines.len();
         if interior && line.trim().is_empty() {
             if !in_break {
                 if !cur.is_empty() {
-                    parts.push(Inline::Text(std::mem::take(&mut cur).into()));
+                    parts.push(piece(std::mem::take(&mut cur), cur_start));
                 }
                 parts.push(Inline::Break);
                 in_break = true;
             }
             continue;
+        }
+        if cur.is_empty() {
+            cur_start = if i > 0 { this_start - 1 } else { this_start };
         }
         if i > 0 {
             cur.push('\n');
@@ -296,7 +365,7 @@ pub fn prose_to_inline(text: &str) -> Inline {
         in_break = false;
     }
     if !cur.is_empty() {
-        parts.push(Inline::Text(cur.into()));
+        parts.push(piece(cur, cur_start));
     }
     Inline::Seq(parts)
 }

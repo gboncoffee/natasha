@@ -122,6 +122,7 @@ fn run_action(a: &Action) {
                 Err(err) => println!("failed to run: {err}"),
             }
         }
+        other => println!("`{other}` is an editing action; it only works in the GUI"),
     }
 }
 

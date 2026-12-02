@@ -1,0 +1,159 @@
+//! These tests use the fonts installed on the machine (Liberation, plus any
+//! fonts covering CJK, Greek and emoji).
+
+use sw_text::{FontStyle, FontSystem, Span, SpanStyle, TextLayout};
+
+fn fs() -> FontSystem {
+    FontSystem::new("Liberation Sans", "Liberation Mono").expect("fontconfig and Liberation fonts")
+}
+
+fn style(size: f32) -> SpanStyle {
+    SpanStyle { font: FontStyle::default(), size, color: [255; 4], background: None }
+}
+
+fn layout(fs: &mut FontSystem, text: &str, width: f32) -> TextLayout {
+    TextLayout::new(fs, &[Span { text, style: style(16.0) }], width)
+}
+
+#[test]
+fn styles_match_the_requested_family() {
+    let mut fs = fs();
+    for (bold, italic) in [(false, false), (true, false), (false, true), (true, true)] {
+        let f = fs.primary(FontStyle { mono: false, bold, italic });
+        assert_eq!(fs.family(f), "Liberation Sans");
+        let name = fs.file(f).file_name().unwrap().to_string_lossy().to_lowercase();
+        assert_eq!(name.contains("bold"), bold, "{name}");
+        assert_eq!(name.contains("italic"), italic, "{name}");
+    }
+    let m = fs.primary(FontStyle { mono: true, ..Default::default() });
+    assert_eq!(fs.family(m), "Liberation Mono");
+}
+
+#[test]
+fn fallback_finds_fonts_for_missing_characters() {
+    let mut fs = fs();
+    let s = FontStyle::default();
+    let primary = fs.primary(s);
+    assert_eq!(fs.face_for(s, "a"), primary);
+    assert_eq!(fs.face_for(s, "α"), primary, "Liberation has Greek");
+    let cjk = fs.face_for(s, "你");
+    assert_ne!(cjk, primary);
+    assert!(fs.family(cjk).contains("CJK") || fs.family(cjk).contains("Han"), "{}", fs.family(cjk));
+    let emoji = fs.face_for(s, "😀");
+    assert_ne!(emoji, primary);
+    assert!(fs.raster(emoji, fs.shape(emoji, 16.0, &[('😀', 0)])[0].id, 16.0, 0).is_some(), "emoji has an outline");
+}
+
+#[test]
+fn kerning_is_applied() {
+    let mut fs = fs();
+    let f = fs.primary(FontStyle::default());
+    let width = |t: &[(char, usize)]| fs.shape(f, 32.0, t).iter().map(|g| g.advance).sum::<f32>();
+    let pair = width(&[('A', 0), ('V', 1)]);
+    let apart = width(&[('A', 0)]) + width(&[('V', 0)]);
+    assert!(pair < apart, "{pair} < {apart}");
+}
+
+#[test]
+fn lines_wrap_within_the_width() {
+    let mut fs = fs();
+    let text = "The quick brown fox jumps over the lazy dog and keeps running far away.";
+    let l = layout(&mut fs, text, 150.0);
+    assert!(l.lines.len() > 2);
+    assert!(l.width <= 150.0);
+    for w in l.lines.windows(2) {
+        assert_eq!(w[0].end, w[1].start);
+        assert!(w[1].top >= w[0].top + w[0].height);
+        // Soft breaks happen after spaces.
+        assert_eq!(text.chars().nth(w[0].end - 1), Some(' '));
+    }
+    let one = layout(&mut fs, text, 10_000.0);
+    assert_eq!(one.lines.len(), 1);
+}
+
+#[test]
+fn long_words_break_between_graphemes() {
+    let mut fs = fs();
+    let l = layout(&mut fs, &"x".repeat(200), 100.0);
+    assert!(l.lines.len() > 1);
+    assert!(l.width <= 100.0);
+}
+
+#[test]
+fn newlines_start_lines() {
+    let mut fs = fs();
+    let l = layout(&mut fs, "ab\ncd\n", 1000.0);
+    assert_eq!(l.lines.len(), 3);
+    assert_eq!((l.lines[0].start, l.lines[0].last), (0, 2));
+    assert_eq!((l.lines[1].start, l.lines[1].last), (3, 5));
+    assert_eq!((l.lines[2].start, l.lines[2].last), (6, 6));
+    assert_eq!(l.caret(6).0, 0.0);
+    let empty = layout(&mut fs, "", 1000.0);
+    assert_eq!(empty.lines.len(), 1);
+    assert!(empty.height > 10.0);
+}
+
+#[test]
+fn caret_and_hit_agree() {
+    let mut fs = fs();
+    let text = "Olá, você já viu 你好 αβγ? The quick brown fox jumps over the lazy dog.";
+    let l = layout(&mut fs, text, 200.0);
+    for i in 0..=l.len() {
+        let (x, top, h) = l.caret(i);
+        assert_eq!(l.hit(x, top + h / 2.0), i, "position {i}");
+    }
+}
+
+#[test]
+fn vertical_motion_keeps_the_column() {
+    let mut fs = fs();
+    let l = layout(&mut fs, "aaaaaaaaaa aaaaaaaaaa aaaaaaaaaa", 100.0);
+    assert!(l.lines.len() >= 3);
+    let i = l.lines[0].start + 3;
+    let down = l.vertical(i, 1).unwrap();
+    assert_eq!(l.line_of(down), 1);
+    assert!((l.caret(down).0 - l.caret(i).0).abs() < 2.0);
+    assert_eq!(l.vertical(down, -1), Some(i));
+    assert_eq!(l.vertical(i, -1), None);
+    let (s, e) = l.row_bounds(down);
+    assert_eq!((s, e), (l.lines[1].start, l.lines[1].last));
+}
+
+#[test]
+fn combining_marks_are_one_cursor_stop() {
+    let mut fs = fs();
+    let l = layout(&mut fs, "e\u{301}x", 1000.0);
+    let (x0, top, h) = l.caret(0);
+    let (x2, ..) = l.caret(2);
+    assert!(x2 > x0);
+    // Between the base and its mark there is no stop: hits go around it.
+    for x in [x0, x2, l.caret(3).0] {
+        assert_ne!(l.hit(x, top + h / 2.0), 1);
+    }
+}
+
+#[test]
+fn glyphs_sit_on_whole_pixel_baselines() {
+    let mut fs = fs();
+    let l = layout(&mut fs, "Hello\nworld", 1000.0);
+    for g in &l.glyphs {
+        assert_eq!(g.y, g.y.round());
+    }
+    let g = l.glyphs[0];
+    let r = fs.raster(g.face, g.id, g.size, 0).unwrap();
+    assert!(r.top > 8 && r.top <= 13, "cap height of H at 16px: {}", r.top);
+    assert_eq!(r.alpha.len(), (r.width * r.height) as usize);
+}
+
+#[test]
+fn backgrounds_cover_their_spans() {
+    let mut fs = fs();
+    let mut code = style(16.0);
+    code.background = Some([1, 2, 3, 255]);
+    let spans = [Span { text: "run ", style: style(16.0) }, Span { text: "code", style: code }, Span { text: " now", style: style(16.0) }];
+    let l = TextLayout::new(&mut fs, &spans, 1000.0);
+    assert_eq!(l.backgrounds.len(), 1);
+    let r = l.backgrounds[0].rect;
+    assert_eq!(r[0], l.caret(4).0);
+    assert_eq!(r[2], l.caret(8).0);
+}

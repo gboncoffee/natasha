@@ -169,20 +169,20 @@ impl Compiler {
         Ok(CExpr::Closure(Rc::new(code), caps))
     }
 
-    fn lit(l: &Lit) -> Value {
+    fn lit(l: &Lit, span: Span) -> Value {
         match l {
             Lit::Int(i) => Value::Int(*i),
             Lit::Str(s) => Value::Text(s.clone()),
             Lit::Bool(b) => Value::Bool(*b),
             Lit::Unit => Value::Unit,
-            Lit::Prose(p) => Value::Inline(Rc::new(prose_to_inline(p))),
+            Lit::Prose(p) => Value::Inline(Rc::new(prose_to_inline(p, span))),
         }
     }
 
     fn expr(&mut self, e: &Expr) -> EResult<CExpr> {
         let span = e.span();
         Ok(match e {
-            Expr::Lit(l, _) => CExpr::Const(Self::lit(l)),
+            Expr::Lit(l, s) => CExpr::Const(Self::lit(l, *s)),
             Expr::Local(v, _) => self.load(v, span)?,
             Expr::Global(c, n, _) => CExpr::Global(*c, n.clone(), span),
             Expr::Builtin(b, _) => CExpr::Const(Value::Builtin(*b)),
@@ -254,7 +254,7 @@ impl Compiler {
         match p {
             Pat::Wild => CPat::Wild,
             Pat::Var(v) => CPat::Bind(self.top().alloc(v.id)),
-            Pat::Lit(l) => CPat::Lit(Self::lit(l)),
+            Pat::Lit(l) => CPat::Lit(Self::lit(l, None)),
             Pat::Tuple(ps) => CPat::Tuple(ps.iter().map(|p| self.pat(p)).collect()),
             Pat::Ctor(r, ps) => CPat::Ctor(r.tag, ps.iter().map(|p| self.pat(p)).collect()),
         }

@@ -26,7 +26,7 @@ use crate::eval::{Limits, Machine};
 use crate::ir::{CellId, CellIr, Expr};
 use crate::resolve::{GlobalTable, Resolved, resolve_cell};
 use crate::types::{CellType, GlobalTypes, check_cell};
-use crate::value::Value;
+use crate::value::{Item, Value};
 
 /// Which cells each phase recomputed during the last [`Engine::update`].
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -51,6 +51,10 @@ struct CellState {
     value_fp: Option<u64>,
     elaborated: Option<Expr>,
     errors: Vec<Diagnostic>,
+    /// Interface bindings of the last successful evaluation. They stay active
+    /// while the cell has errors, so a mistake in the cell defining the
+    /// editing keys does not leave the user without keys to fix it.
+    last_items: Vec<Item>,
 }
 
 pub struct Engine {
@@ -419,6 +423,7 @@ impl Engine {
             match result {
                 Ok(v) => {
                     st.value_fp = Some(v.fingerprint().unwrap_or(opaque_fp));
+                    st.last_items = items_of(&v);
                     self.values.insert(cell, v);
                 }
                 Err(e) => {
@@ -475,6 +480,9 @@ impl Engine {
             if !errors.is_empty() {
                 let text = errors.iter().map(|d| self.format_diagnostic(cell, d)).collect::<Vec<_>>().join("; ");
                 b.other(DocBlock::Error(text));
+                for item in &self.cells[&cell].last_items {
+                    b.item(item);
+                }
                 continue;
             }
             let Some(CellIr::Expr(_)) = self.cells[&cell].resolved.as_ref().map(|r| &r.ir) else { continue };
@@ -512,6 +520,14 @@ fn emit(b: &mut DocumentBuilder, v: &Value) -> bool {
             }
             _ => false,
         },
+    }
+}
+
+/// Interface bindings contained in a value.
+fn items_of(v: &Value) -> Vec<Item> {
+    match v {
+        Value::Item(i) => vec![(**i).clone()],
+        _ => v.as_list().map_or(vec![], |xs| xs.iter().flat_map(items_of).collect()),
     }
 }
 

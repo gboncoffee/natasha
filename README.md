@@ -6,7 +6,7 @@ editor/interpreter of *live hypertext documents*. A document mixes prose and cod
 buttons, and can manipulate code itself. The document is evaluated continuously
 while it is edited, recomputing only what an edit affects.
 
-This repository currently contains **milestone 1: the language core** (no GUI).
+This repository contains the language core and a first WYSIWYG window.
 
 ## Example
 
@@ -29,9 +29,40 @@ O *software* quer automatizar tudo.
 with key `F5` and a button "Say hello world" bound to running `echo hello world`.
 
 ```bash
+cargo run -p sw-gui -- examples/editor.sw    # the WYSIWYG editor
 cargo run -p sw-cli -- render examples/hello.sw
 cargo run -p sw-cli -- repl examples/hello.sw
 ```
+
+## The editor has no built-in keys
+
+The window does nothing by itself: every key, including typing letters and
+moving the cursor, does what the open document binds it to. Editing
+operations are actions of the language (`insert("a")`, `cursor_left()`,
+`undo()`, ...), and keys are bound like any other content:
+
+```
+let rec map = fn(f, xs) match xs with | [] => [] | Cons(x, rest) => Cons(f(x), map(f, rest)) end end;
+map(fn(c) key(c, insert(c)) end, chars("abcdefghijklmnopqrstuvwxyz"));
+key("Ctrl+Z", undo());
+```
+
+[`examples/editor.sw`](examples/editor.sw) binds a complete set of keys and
+explains itself; start new documents from a copy of it. In the window:
+
+* prose is edited in place; computed text (blue) is not, the cursor steps over it;
+* code cells without visible output appear as gray chips;
+* the document's `toggle_source()` action opens the source of the cell at the
+  cursor in place: every keystroke reparses it and, when it parses, replaces the
+  cell and re-evaluates the document live (`Ctrl+E` in the example);
+* if the cell holding the key bindings breaks, its last valid bindings stay
+  active, so it can always be fixed.
+
+Key names: a typed character is named by itself (`"a"`, `"ç"`, `" "`); other
+keys are `Enter`, `Backspace`, `Delete`, `Tab`, `Escape`, `Left`, `Right`,
+`Up`, `Down`, `Home`, `End`, `PageUp`, `PageDown`, `Insert`, `F1`…; modifiers
+are prefixes in the order `Ctrl+`, `Alt+`, `Shift+` (`"Ctrl+Shift+Z"`).
+`Shift+` is only used with named keys or together with `Ctrl+`/`Alt+`.
 
 ## Architecture
 
@@ -40,7 +71,31 @@ cargo run -p sw-cli -- repl examples/hello.sw
 | `sw-graph` | The program graph: an arena of nodes with stable `NodeId`s. Every change is an invertible `Edit` (undo/redo). |
 | `sw-syntax` | The textual format, only a view/serialization of the graph: parser and canonical printer (round trip). |
 | `sw-core` | Name resolution, Hindley-Milner type checking, the VM, macros and the incremental engine. |
+| `sw-editor` | Editing model independent of any GUI: the view (styled blocks plus cursor stops mapped to graph positions), the cursor, and the execution of editing actions. |
+| `sw-text` | The typographic stack, independent of any GUI: fontconfig (loaded at run time) matches fonts, finds a fallback font for every character the requested one lacks and dictates rendering options; HarfRust shapes; UAX #14 line breaking and grapheme clusters give lines and cursor positions; FreeType hints and rasterizes. |
+| `sw-gui` | The egui window: turns events into key names, draws the view (document text through `sw-text` and a glyph atlas), provides layout for vertical motion. |
 | `sw-cli` | `sw render`, `sw check`, `sw fmt`, `sw repl`. |
+
+### Text rendering
+
+Document text does not go through egui's text engine but through `sw-text`,
+the same pipeline Qt and Pango use on the desktop, so it looks like the rest
+of it:
+
+- Sizes are in points, converted with the desktop's font resolution (`Xft.dpi`).
+- Fonts come from fontconfig: the requested family and style (Liberation Sans
+  and Liberation Mono), and, for each grapheme the font lacks, the font
+  fontconfig picks for that character (what `fc-match "Liberation
+  Sans:charset=…"` answers), then any font of its sorted list that covers it.
+- Hinting, antialiasing and synthetic oblique/bold are those fontconfig
+  configures for each font (`hintstyle`, `antialias`, `matrix`, `embolden`).
+- Glyphs are positioned at quarter pixels horizontally, on whole pixels
+  vertically, and drawn 1:1 from a texture atlas.
+
+Not supported yet: color emoji (color fonts are skipped in favor of outline
+ones such as Noto Emoji), LCD subpixel rendering (`rgba` other than `none` is
+drawn in grayscale), bidirectional text, and the window's own widgets still
+use egui's text.
 
 ### Pipeline of a cell
 
@@ -129,8 +184,16 @@ actions when the user presses the key or button.
 | `text`, `code` | `Text -> Inline` |
 | `cat` | `List<Inline> -> Inline` |
 | `key`, `button` | `(Text, Action) -> Item` |
-| `command` | `Text -> Action` |
+| `command` | `Text -> Action` (run a shell command) |
+| `insert` | `Text -> Action` |
+| `seq` | `List<Action> -> Action` |
+| `delete_backward`, `delete_forward` | `() -> Action` |
+| `cursor_left`, `cursor_right`, `cursor_up`, `cursor_down` | `() -> Action` |
+| `cursor_line_start`, `cursor_line_end`, `cursor_doc_start`, `cursor_doc_end` | `() -> Action` |
+| `undo`, `redo`, `save`, `quit` | `() -> Action` |
+| `toggle_source`, `new_code_cell` | `() -> Action` |
 | `int_to_text` | `Int -> Text` |
+| `chars` | `Text -> List<Text>` |
 | `show` | `a -> Text` (any value, as source-like text) |
 | `show_inline` | `a -> Inline` (like `show`, but `Text` and `Inline` are kept as is) |
 
@@ -159,8 +222,9 @@ let cube = fn(y) splice { power(3, quote { y }) } end;   // expands to fn(y) y *
 
 Done: graph with undo/redo, text format with round trip, name resolution, HM
 types with ADTs, VM with closures and staged macros, incremental engine with
-early cutoff, CLI/REPL.
+early cutoff, CLI/REPL, WYSIWYG window with document-defined keys and buttons,
+desktop-quality text with automatic font fallback.
 
-Next: finer-grained incrementality (sub-expressions), exhaustiveness checking,
-records and type classes or effect tracking, a stable on-disk format with node
-identities, and the WYSIWYG GUI.
+Next: selection and clipboard actions, a structural code editor, color emoji,
+finer-grained incrementality (sub-expressions), exhaustiveness checking, and a
+stable on-disk format with node identities.

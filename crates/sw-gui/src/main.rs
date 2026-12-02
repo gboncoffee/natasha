@@ -1,0 +1,342 @@
+//! `sw-gui`: the WYSIWYG window of The Software.
+//!
+//! The window has no key bindings or buttons of its own: it turns input events
+//! into key names (see `sw_editor::keys`) and lets the document decide what
+//! they do. It draws the editor's view and provides layout for vertical motion.
+
+mod atlas;
+mod theme;
+
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
+use std::rc::Rc;
+use std::time::Duration;
+
+use eframe::egui::{self, Align2, CentralPanel, Color32, Event, FontId, Panel, Rect, ScrollArea, Sense, Shape, Stroke, Vec2, pos2};
+use sw_editor::keys::key_event_name;
+use sw_editor::{BlockKind, Editor, Layout, Pos, View};
+use sw_text::{FontStyle, FontSystem, Span, SpanStyle, TextLayout};
+use theme::palette;
+
+/// Vertical motion and line bounds from the laid out blocks.
+struct GuiLayout<'a> {
+    layouts: &'a [Rc<TextLayout>],
+}
+
+impl Layout for GuiLayout<'_> {
+    fn vertical(&self, block: usize, display: usize, delta: i32) -> Option<(usize, usize)> {
+        let l = self.layouts.get(block)?;
+        if let Some(d) = l.vertical(display, delta) {
+            return Some((block, d));
+        }
+        let x = l.caret(display).0;
+        if delta < 0 {
+            let prev = self.layouts.get(block.checked_sub(1)?)?;
+            Some((block - 1, prev.hit_line(prev.lines.len() - 1, x)))
+        } else {
+            let next = self.layouts.get(block + 1)?;
+            Some((block + 1, next.hit_line(0, x)))
+        }
+    }
+
+    fn row_bounds(&self, block: usize, display: usize) -> Option<(usize, usize)> {
+        Some(self.layouts.get(block)?.row_bounds(display))
+    }
+}
+
+struct App {
+    editor: Editor,
+    fonts: FontSystem,
+    atlas: atlas::Atlas,
+    /// Layouts of the last frame, one per view block.
+    layouts: Vec<Rc<TextLayout>>,
+    /// Layouts by block content, width and scale, reused across frames.
+    cache: HashMap<u64, Rc<TextLayout>>,
+    last_cursor: Option<Pos>,
+}
+
+const MAX_WIDTH: f32 = 760.0;
+
+/// Size of a block's text in points, and whether it is monospace.
+fn block_font(kind: BlockKind) -> (f32, bool) {
+    match kind {
+        BlockKind::Heading(1) => (24.0, false),
+        BlockKind::Heading(2) => (19.0, false),
+        BlockKind::Heading(3) => (15.0, false),
+        BlockKind::Heading(_) => (13.0, false),
+        BlockKind::Source | BlockKind::Output => (11.0, true),
+        BlockKind::Chips => (9.0, true),
+        BlockKind::Error => (10.5, false),
+        BlockKind::Paragraph => (12.0, false),
+    }
+}
+
+fn rgba(c: Color32) -> [u8; 4] {
+    c.to_srgba_unmultiplied()
+}
+
+impl App {
+    fn handle_input(&mut self, ctx: &egui::Context) {
+        let events = ctx.input(|i| i.events.clone());
+        let layout = GuiLayout { layouts: &self.layouts };
+        let mut fired = vec![];
+        for ev in events {
+            match ev {
+                Event::Text(t) => {
+                    let mods = ctx.input(|i| i.modifiers);
+                    if mods.ctrl || mods.alt || mods.mac_cmd {
+                        continue;
+                    }
+                    for c in t.chars() {
+                        self.editor.key(&c.to_string(), &layout);
+                    }
+                }
+                Event::Key { key, pressed: true, modifiers, .. } => {
+                    let ctrl = modifiers.ctrl || modifiers.mac_cmd;
+                    if let Some(name) = key_event_name(key.name(), ctrl, modifiers.alt, modifiers.shift) {
+                        self.editor.key(&name, &layout);
+                        fired.push(name);
+                    }
+                }
+                // Some platforms report these shortcuts only as clipboard events.
+                Event::Copy | Event::Cut | Event::Paste(_) => {
+                    let name = match ev {
+                        Event::Copy => "Ctrl+C",
+                        Event::Cut => "Ctrl+X",
+                        _ => "Ctrl+V",
+                    };
+                    if !fired.iter().any(|f| f == name) {
+                        self.editor.key(name, &layout);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Lays out a block (in physical pixels), reusing last frame's layout
+    /// when nothing changed.
+    fn layout_block(&mut self, view: &View, index: usize, width_px: f32, ppp: f32, next: &mut HashMap<u64, Rc<TextLayout>>) -> Rc<TextLayout> {
+        let block = &view.blocks[index];
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (block.kind, width_px.to_bits(), ppp.to_bits()).hash(&mut h);
+        for run in &block.runs {
+            (&run.text, run.style).hash(&mut h);
+        }
+        let key = h.finish();
+        if let Some(l) = self.cache.get(&key).or_else(|| next.get(&key)) {
+            let l = l.clone();
+            next.insert(key, l.clone());
+            return l;
+        }
+        let (points, mono) = block_font(block.kind);
+        let size = self.fonts.px(points, ppp);
+        let heading = matches!(block.kind, BlockKind::Heading(_));
+        let base_color = match block.kind {
+            BlockKind::Output => palette::GREEN,
+            BlockKind::Error => palette::RED,
+            _ => palette::FOREGROUND,
+        };
+        let spans: Vec<Span> = block
+            .runs
+            .iter()
+            .map(|run| {
+                let s = run.style;
+                let code = mono || s.code || s.chip;
+                let mut style = SpanStyle {
+                    font: FontStyle { mono: code, bold: s.bold || heading, italic: s.italic },
+                    // Inline code is a little smaller than the text around it.
+                    size: if code && !mono { (size * 0.85).round() } else { size },
+                    color: rgba(base_color),
+                    background: None,
+                };
+                if block.kind == BlockKind::Paragraph || heading {
+                    if s.computed {
+                        style.color = rgba(palette::BLUE);
+                    }
+                    if s.code {
+                        style.color = rgba(palette::ORANGE);
+                        style.background = Some(rgba(palette::SURFACE));
+                    }
+                }
+                if s.chip {
+                    style.color = rgba(palette::COMMENT);
+                    style.background = Some(rgba(palette::CURRENT_LINE));
+                }
+                Span { text: &run.text, style }
+            })
+            .collect();
+        let spans = if spans.is_empty() {
+            let font = FontStyle { mono, bold: heading, italic: false };
+            vec![Span { text: "", style: SpanStyle { font, size, color: rgba(base_color), background: None } }]
+        } else {
+            spans
+        };
+        let layout = Rc::new(TextLayout::new(&mut self.fonts, &spans, width_px));
+        next.insert(key, layout.clone());
+        layout
+    }
+
+    fn document(&mut self, ui: &mut egui::Ui) {
+        let view = self.editor.view().clone();
+        let width = ui.available_width().min(MAX_WIDTH);
+        let ppp = ui.ctx().pixels_per_point();
+        let cursor = self.editor.cursor_location();
+        let on_cell = matches!(self.editor.cursor, Some(Pos::Cell(_)));
+        let cursor_moved = self.editor.cursor != self.last_cursor;
+        self.last_cursor = self.editor.cursor;
+        let mut layouts = Vec::with_capacity(view.blocks.len());
+        let mut next_cache = HashMap::new();
+        let mut clicked = None;
+        // Whole physical pixels: glyphs must land on the pixel grid.
+        let snap = |v: f32| (v * ppp).round() / ppp;
+        for (i, block) in view.blocks.iter().enumerate() {
+            let pad = if block.kind == BlockKind::Source { 8.0 } else { 0.0 };
+            let layout = self.layout_block(&view, i, ((width - 2.0 * pad) * ppp).floor(), ppp, &mut next_cache);
+            let size = Vec2::new(layout.width / ppp, layout.height / ppp) + Vec2::splat(2.0 * pad);
+            let (rect, response) = ui.allocate_exact_size(Vec2::new(width.max(size.x), size.y.ceil()), Sense::click());
+            let origin = pos2(snap(rect.min.x + pad), snap(rect.min.y + pad));
+            let painter = ui.painter();
+            if block.kind == BlockKind::Source {
+                painter.rect_filled(rect, 4.0, palette::SURFACE);
+                painter.rect_stroke(rect, 4.0, Stroke::new(1.0, palette::SELECTION), egui::StrokeKind::Inside);
+            }
+            if block.kind == BlockKind::Output {
+                painter.rect_filled(rect.expand(4.0), 3.0, palette::SURFACE);
+            }
+            if ui.is_rect_visible(rect) {
+                for bg in &layout.backgrounds {
+                    let [x0, y0, x1, y1] = bg.rect;
+                    let r = Rect::from_min_max(pos2(x0 / ppp, y0 / ppp), pos2(x1 / ppp, y1 / ppp)).translate(origin.to_vec2());
+                    let [r_, g, b, a] = bg.color;
+                    painter.rect_filled(r.expand2(Vec2::new(1.0, 0.0)), 2.0, Color32::from_rgba_unmultiplied(r_, g, b, a));
+                }
+                let mesh = self.atlas.mesh(&self.fonts, ui.ctx(), &layout, origin, ppp);
+                ui.painter().add(Shape::mesh(mesh));
+            }
+            if let Some((b, d)) = cursor
+                && b == i
+            {
+                let (x, top, h) = layout.caret(d);
+                let min = origin + Vec2::new(x / ppp, top / ppp);
+                let caret = Rect::from_min_size(pos2(snap(min.x), min.y), Vec2::new(if on_cell { 3.0 } else { 1.5 }, h / ppp));
+                let color = if on_cell { palette::ORANGE } else { palette::FOREGROUND };
+                ui.painter().rect_filled(caret, 0.0, color);
+                if cursor_moved {
+                    ui.scroll_to_rect(caret.expand(24.0), None);
+                }
+            }
+            if response.clicked()
+                && let Some(p) = response.interact_pointer_pos()
+            {
+                let local = (p - origin) * ppp;
+                clicked = Some((i, layout.hit(local.x, local.y)));
+            }
+            ui.add_space(match block.kind {
+                BlockKind::Heading(_) => 10.0,
+                BlockKind::Chips => 6.0,
+                _ => 12.0,
+            });
+            layouts.push(layout);
+        }
+        self.atlas.upload(ui.ctx());
+        if let Some((b, d)) = clicked {
+            self.editor.click_at(b, d);
+        }
+        self.cache = next_cache;
+        self.layouts = layouts;
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.editor.poll();
+        self.handle_input(&ctx);
+        if self.editor.quit {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+
+        let buttons: Vec<String> = self.editor.engine.document().buttons.iter().map(|(l, _)| l.to_string()).collect();
+        if !buttons.is_empty() {
+            Panel::top("buttons").show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    for label in &buttons {
+                        if ui.button(label).clicked() {
+                            let layout = GuiLayout { layouts: &self.layouts };
+                            self.editor.click(label, &layout);
+                        }
+                    }
+                });
+            });
+        }
+
+        Panel::bottom("status").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let path = self.editor.path.as_ref().map_or("(no file)".into(), |p| p.display().to_string());
+                ui.colored_label(palette::COMMENT, path);
+                let errors = self.editor.engine.diagnostics().len();
+                if errors > 0 {
+                    ui.colored_label(palette::RED, format!("{errors} error(s)"));
+                }
+                if self.editor.source.is_some() {
+                    ui.colored_label(palette::YELLOW, "editing source");
+                }
+                ui.colored_label(palette::AQUA, &self.editor.status);
+            });
+        });
+
+        CentralPanel::default().show(ui, |ui| {
+            ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
+                ui.add_space(16.0);
+                self.document(ui);
+                if self.editor.view().blocks.is_empty() {
+                    ui.painter().text(
+                        ui.max_rect().center_top() + Vec2::new(0.0, 40.0),
+                        Align2::CENTER_TOP,
+                        "empty document",
+                        FontId::proportional(16.0),
+                        palette::COMMENT,
+                    );
+                }
+            });
+        });
+
+        // Output of shell commands arrives from other threads.
+        ctx.request_repaint_after(Duration::from_millis(300));
+    }
+}
+
+fn main() -> eframe::Result {
+    let Some(path) = std::env::args().nth(1) else {
+        eprintln!("usage: sw-gui <file.sw>\n\nThe window has no built-in keys: start from a document that binds them,\nfor instance a copy of examples/editor.sw.");
+        std::process::exit(2);
+    };
+    let editor = match Editor::open(&path) {
+        Ok(e) => e,
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+    };
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default().with_inner_size([900.0, 760.0]).with_title(format!("The Software — {path}")),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "The Software",
+        options,
+        Box::new(|cc| {
+            theme::install(&cc.egui_ctx);
+            let fonts = FontSystem::new(theme::SANS, theme::MONO)?;
+            Ok(Box::new(App {
+                editor,
+                fonts,
+                atlas: atlas::Atlas::new(),
+                layouts: vec![],
+                cache: HashMap::new(),
+                last_cursor: None,
+            }))
+        }),
+    )
+}

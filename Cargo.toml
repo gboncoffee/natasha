@@ -11,6 +11,8 @@ license = "MIT"
 sw-graph = { path = "crates/sw-graph" }
 sw-syntax = { path = "crates/sw-syntax" }
 sw-core = { path = "crates/sw-core" }
+sw-editor = { path = "crates/sw-editor" }
+sw-text = { path = "crates/sw-text" }
 slotmap = "1"
 rustc-hash = "2"
 rustyline = "15"

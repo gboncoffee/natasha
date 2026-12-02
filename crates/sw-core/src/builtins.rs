@@ -1,63 +1,114 @@
-//! Built-in functions. Their types live in [`crate::types::builtin_scheme`].
+//! Built-in functions.
 
 use std::rc::Rc;
 
+use crate::ir::TyCon;
+use crate::types::{Scheme, Ty};
 use crate::value::{Action, Block, Inline, Item, Value};
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum Builtin {
-    Title,
-    Paragraph,
-    Italic,
-    Bold,
-    Text,
-    Code,
-    Cat,
-    Key,
-    Button,
-    Command,
-    IntToText,
-    Show,
-    ShowInline,
+macro_rules! builtins {
+    ($($variant:ident => $name:literal),* $(,)?) => {
+        #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+        pub enum Builtin { $($variant),* }
+
+        impl Builtin {
+            pub const ALL: &'static [Builtin] = &[$(Builtin::$variant),*];
+
+            pub fn name(self) -> &'static str {
+                match self { $(Builtin::$variant => $name),* }
+            }
+        }
+    };
+}
+
+builtins! {
+    Title => "title",
+    Paragraph => "paragraph",
+    Italic => "italic",
+    Bold => "bold",
+    Text => "text",
+    Code => "code",
+    Cat => "cat",
+    Key => "key",
+    Button => "button",
+    IntToText => "int_to_text",
+    Show => "show",
+    ShowInline => "show_inline",
+    Chars => "chars",
+    // ---- actions
+    Command => "command",
+    Insert => "insert",
+    Seq => "seq",
+    DeleteBackward => "delete_backward",
+    DeleteForward => "delete_forward",
+    CursorLeft => "cursor_left",
+    CursorRight => "cursor_right",
+    CursorUp => "cursor_up",
+    CursorDown => "cursor_down",
+    CursorLineStart => "cursor_line_start",
+    CursorLineEnd => "cursor_line_end",
+    CursorDocStart => "cursor_doc_start",
+    CursorDocEnd => "cursor_doc_end",
+    Undo => "undo",
+    Redo => "redo",
+    Save => "save",
+    Quit => "quit",
+    ToggleSource => "toggle_source",
+    NewCodeCell => "new_code_cell",
 }
 
 impl Builtin {
-    pub const ALL: [Builtin; 13] = [
-        Builtin::Title,
-        Builtin::Paragraph,
-        Builtin::Italic,
-        Builtin::Bold,
-        Builtin::Text,
-        Builtin::Code,
-        Builtin::Cat,
-        Builtin::Key,
-        Builtin::Button,
-        Builtin::Command,
-        Builtin::IntToText,
-        Builtin::Show,
-        Builtin::ShowInline,
-    ];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Builtin::Title => "title",
-            Builtin::Paragraph => "paragraph",
-            Builtin::Italic => "italic",
-            Builtin::Bold => "bold",
-            Builtin::Text => "text",
-            Builtin::Code => "code",
-            Builtin::Cat => "cat",
-            Builtin::Key => "key",
-            Builtin::Button => "button",
-            Builtin::Command => "command",
-            Builtin::IntToText => "int_to_text",
-            Builtin::Show => "show",
-            Builtin::ShowInline => "show_inline",
-        }
+    pub fn lookup(name: &str) -> Option<Builtin> {
+        Builtin::ALL.iter().copied().find(|b| b.name() == name)
     }
 
-    pub fn lookup(name: &str) -> Option<Builtin> {
-        Builtin::ALL.into_iter().find(|b| b.name() == name)
+    /// Editing actions taking no argument.
+    fn nullary_action(self) -> Option<Action> {
+        Some(match self {
+            Builtin::DeleteBackward => Action::DeleteBackward,
+            Builtin::DeleteForward => Action::DeleteForward,
+            Builtin::CursorLeft => Action::CursorLeft,
+            Builtin::CursorRight => Action::CursorRight,
+            Builtin::CursorUp => Action::CursorUp,
+            Builtin::CursorDown => Action::CursorDown,
+            Builtin::CursorLineStart => Action::CursorLineStart,
+            Builtin::CursorLineEnd => Action::CursorLineEnd,
+            Builtin::CursorDocStart => Action::CursorDocStart,
+            Builtin::CursorDocEnd => Action::CursorDocEnd,
+            Builtin::Undo => Action::Undo,
+            Builtin::Redo => Action::Redo,
+            Builtin::Save => Action::Save,
+            Builtin::Quit => Action::Quit,
+            Builtin::ToggleSource => Action::ToggleSource,
+            Builtin::NewCodeCell => Action::NewCodeCell,
+            _ => return None,
+        })
+    }
+
+    pub fn scheme(self) -> Scheme {
+        use TyCon::*;
+        let c = Ty::con;
+        let f = |ps: Vec<Ty>, r: Ty| Ty::Fn(ps, Box::new(r));
+        let list = |t: Ty| Ty::Con(List, vec![t]);
+        if self.nullary_action().is_some() {
+            return Scheme::mono(f(vec![], c(Action)));
+        }
+        let ty = match self {
+            Builtin::Title => f(vec![c(Int), c(Inline)], c(Block)),
+            Builtin::Paragraph => f(vec![c(Inline)], c(Block)),
+            Builtin::Italic | Builtin::Bold => f(vec![c(Inline)], c(Inline)),
+            Builtin::Text | Builtin::Code => f(vec![c(Text)], c(Inline)),
+            Builtin::Cat => f(vec![list(c(Inline))], c(Inline)),
+            Builtin::Key | Builtin::Button => f(vec![c(Text), c(Action)], c(Item)),
+            Builtin::IntToText => f(vec![c(Int)], c(Text)),
+            Builtin::Show => return Scheme { vars: 1, ty: f(vec![Ty::Gen(0)], c(Text)) },
+            Builtin::ShowInline => return Scheme { vars: 1, ty: f(vec![Ty::Gen(0)], c(Inline)) },
+            Builtin::Chars => f(vec![c(Text)], list(c(Text))),
+            Builtin::Command | Builtin::Insert => f(vec![c(Text)], c(Action)),
+            Builtin::Seq => f(vec![list(c(Action))], c(Action)),
+            _ => unreachable!("nullary actions handled above"),
+        };
+        Scheme::mono(ty)
     }
 
     /// Applies the builtin. Arguments are already type checked.
@@ -74,6 +125,9 @@ impl Builtin {
             Value::Action(a) => Ok((**a).clone()),
             other => Err(format!("expected an action, found {other}")),
         };
+        if let Some(a) = self.nullary_action() {
+            return Ok(Value::Action(Rc::new(a)));
+        }
         Ok(match (self, args) {
             (Builtin::Title, [Value::Int(level), body]) => {
                 if !(1..=6).contains(level) {
@@ -84,7 +138,7 @@ impl Builtin {
             (Builtin::Paragraph, [body]) => Value::Block(Rc::new(Block::Paragraph(inline(body)?))),
             (Builtin::Italic, [body]) => Value::Inline(Rc::new(Inline::Italic(vec![inline(body)?]))),
             (Builtin::Bold, [body]) => Value::Inline(Rc::new(Inline::Bold(vec![inline(body)?]))),
-            (Builtin::Text, [t]) => Value::Inline(Rc::new(Inline::Text(text(t)?))),
+            (Builtin::Text, [t]) => Value::Inline(Rc::new(Inline::Text(text(t)?, None))),
             (Builtin::Code, [t]) => Value::Inline(Rc::new(Inline::Code(text(t)?))),
             (Builtin::Cat, [list]) => {
                 let items = list.as_list().ok_or("cat expects a list")?;
@@ -92,14 +146,20 @@ impl Builtin {
             }
             (Builtin::Key, [k, a]) => Value::Item(Rc::new(Item::Key(text(k)?, action(a)?))),
             (Builtin::Button, [l, a]) => Value::Item(Rc::new(Item::Button(text(l)?, action(a)?))),
-            (Builtin::Command, [c]) => Value::Action(Rc::new(Action::Command(text(c)?))),
             (Builtin::IntToText, [Value::Int(i)]) => Value::Text(i.to_string().into()),
             (Builtin::Show, [v]) => Value::Text(v.to_string().into()),
             (Builtin::ShowInline, [v]) => Value::Inline(Rc::new(match v {
                 Value::Inline(i) => (**i).clone(),
-                Value::Text(t) => Inline::Text(t.clone()),
-                other => Inline::Text(other.to_string().into()),
+                Value::Text(t) => Inline::Text(t.clone(), None),
+                other => Inline::Text(other.to_string().into(), None),
             })),
+            (Builtin::Chars, [t]) => Value::list(text(t)?.chars().map(|c| Value::Text(c.to_string().into())).collect()),
+            (Builtin::Command, [c]) => Value::Action(Rc::new(Action::Command(text(c)?))),
+            (Builtin::Insert, [t]) => Value::Action(Rc::new(Action::Insert(text(t)?))),
+            (Builtin::Seq, [list]) => {
+                let items = list.as_list().ok_or("seq expects a list")?;
+                Value::Action(Rc::new(Action::Seq(items.iter().map(action).collect::<Result<_, _>>()?)))
+            }
             (b, args) => return Err(format!("bad arguments to `{}`: {args:?}", b.name())),
         })
     }

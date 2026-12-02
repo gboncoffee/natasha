@@ -167,22 +167,7 @@ impl fmt::Display for CellType {
 
 /// Type of a builtin function.
 pub fn builtin_scheme(b: Builtin) -> Scheme {
-    use TyCon::*;
-    let c = Ty::con;
-    let f = |ps: Vec<Ty>, r: Ty| Ty::Fn(ps, Box::new(r));
-    let ty = match b {
-        Builtin::Title => f(vec![c(Int), c(Inline)], c(Block)),
-        Builtin::Paragraph => f(vec![c(Inline)], c(Block)),
-        Builtin::Italic | Builtin::Bold => f(vec![c(Inline)], c(Inline)),
-        Builtin::Text | Builtin::Code => f(vec![c(Text)], c(Inline)),
-        Builtin::Cat => f(vec![Ty::Con(List, vec![c(Inline)])], c(Inline)),
-        Builtin::Key | Builtin::Button => f(vec![c(Text), c(Action)], c(Item)),
-        Builtin::Command => f(vec![c(Text)], c(Action)),
-        Builtin::IntToText => f(vec![c(Int)], c(Text)),
-        Builtin::Show => return Scheme { vars: 1, ty: f(vec![Ty::Gen(0)], c(Text)) },
-        Builtin::ShowInline => return Scheme { vars: 1, ty: f(vec![Ty::Gen(0)], c(Inline)) },
-    };
-    Scheme::mono(ty)
+    b.scheme()
 }
 
 /// Type of a constructor, given the information about its data type.

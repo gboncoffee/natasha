@@ -133,7 +133,7 @@ impl Render {
 
     fn inline(&mut self, i: &Inline) {
         match i {
-            Inline::Text(t) => self.text(t),
+            Inline::Text(t, _) => self.text(t),
             Inline::Break => self.pending_space = true,
             Inline::Italic(xs) => self.styled("*", xs),
             Inline::Bold(xs) => self.styled("**", xs),

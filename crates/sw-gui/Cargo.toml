@@ -1,0 +1,11 @@
+[package]
+name = "sw-gui"
+description = "WYSIWYG window of The Software"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+sw-editor.workspace = true
+eframe = "0.38.0"
+sw-text.workspace = true
