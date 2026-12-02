@@ -57,6 +57,25 @@ struct CellState {
     last_items: Vec<Item>,
 }
 
+/// A prose cell merged into the prose cell before it: its text now starts at
+/// byte `offset` of the prose node `into`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProseMerge {
+    pub removed: CellId,
+    pub removed_node: NodeId,
+    pub into: NodeId,
+    pub offset: usize,
+}
+
+/// An empty prose cell that was removed; it followed the cell `after`
+/// (`None`: it was the first one).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EmptyProse {
+    pub cell: CellId,
+    pub node: NodeId,
+    pub after: Option<CellId>,
+}
+
 pub struct Engine {
     graph: Graph,
     doc: NodeId,
@@ -115,6 +134,11 @@ impl Engine {
             limits: Limits::default(),
             stats: Stats::default(),
         };
+        // A loaded document already has no adjacent or empty prose (not an
+        // undoable edit).
+        e.merge_adjacent_prose(None);
+        e.remove_empty_prose(None);
+        e.undo.clear();
         e.update();
         e
     }
@@ -197,6 +221,13 @@ impl Engine {
         inverse
     }
 
+    /// Forgets undo and redo history.
+    pub fn clear_history(&mut self) {
+        self.undo.clear();
+        self.redo.clear();
+        self.grouping = false;
+    }
+
     pub fn undo(&mut self) -> bool {
         self.end_group();
         let Some(group) = self.undo.pop() else { return false };
@@ -251,6 +282,62 @@ impl Engine {
         let edit = self.graph.remove_item(self.doc, index);
         self.apply(edit);
         Ok(())
+    }
+
+    /// Text of a pure prose cell (`/*...*/` alone) and its prose node.
+    pub fn prose_cell(&self, cell: CellId) -> Option<(NodeId, &str)> {
+        match self.graph.try_get(cell)? {
+            Node::ExprItem(e) => match self.graph.try_get(*e)? {
+                Node::Prose(t) => Some((*e, t.as_str())),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Removes pure prose cells without any text (except `keep`). Returns
+    /// them, with the cell each one followed, for positions to follow.
+    pub fn remove_empty_prose(&mut self, keep: Option<CellId>) -> Vec<EmptyProse> {
+        let mut removed = vec![];
+        let mut i = 0;
+        while i < self.items().len() {
+            let cell = self.items()[i];
+            match self.prose_cell(cell) {
+                Some((node, "")) if Some(cell) != keep => {
+                    let after = i.checked_sub(1).map(|j| self.items()[j]);
+                    let edit = self.graph.remove_item(self.doc, i);
+                    self.apply(edit);
+                    removed.push(EmptyProse { cell, node, after });
+                }
+                _ => i += 1,
+            }
+        }
+        removed
+    }
+
+    /// Keeps the invariant that no two pure prose cells follow each other:
+    /// each one following another is merged into it (texts concatenated).
+    /// `keep` is left alone (for instance a cell whose source is being
+    /// edited). Returns the merges, for positions to follow them.
+    pub fn merge_adjacent_prose(&mut self, keep: Option<CellId>) -> Vec<ProseMerge> {
+        let mut merges = vec![];
+        let mut i = 1;
+        while i < self.items().len() {
+            let (prev, cur) = (self.items()[i - 1], self.items()[i]);
+            let pair = (Some(prev) != keep && Some(cur) != keep)
+                .then(|| Some((self.prose_cell(prev)?, self.prose_cell(cur)?)))
+                .flatten()
+                .map(|((a, ta), (b, tb))| (a, ta.to_string(), b, tb.to_string()));
+            let Some((into, a, from, b)) = pair else {
+                i += 1;
+                continue;
+            };
+            self.apply(Edit::Replace { id: into, node: Node::Prose(format!("{a}{b}")) });
+            let edit = self.graph.remove_item(self.doc, i);
+            self.apply(edit);
+            merges.push(ProseMerge { removed: cur, removed_node: from, into, offset: a.len() });
+        }
+        merges
     }
 
     // ------------------------------------------------------------- queries

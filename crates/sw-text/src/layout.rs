@@ -77,6 +77,9 @@ pub struct TextLayout {
     boundary: Vec<bool>,
 }
 
+/// Columns between tab stops, in spaces.
+pub const TAB_WIDTH: usize = 4;
+
 /// A run of characters shaped together.
 struct Item {
     start: usize,
@@ -130,11 +133,31 @@ impl TextLayout {
         let mut glyphs: Vec<(usize, PlacedGlyph)> = vec![];
         let mut pen = 0.0f32;
         let mut next_char = 0;
-        for it in &items {
-            // Characters between items (controls) take no room.
-            for x in xs.iter_mut().take(it.start + 1).skip(next_char) {
-                *x = pen;
+        // Pen position where the current hard line starts (tab stops count from it).
+        let mut line_x = 0.0f32;
+        // Characters between items are controls: tabs go to the next tab
+        // stop, newlines start a hard line, the others take no room.
+        let mut controls = |fs: &mut FontSystem, from: usize, to: usize, pen: &mut f32, xs: &mut [f32]| {
+            for i in from..to {
+                xs[i] = *pen;
+                match chars[i] {
+                    '\t' => {
+                        let style = spans[span_of[i]].style;
+                        let face = fs.primary(style.font);
+                        let space = fs.shape(face, style.size, &[(' ', 0)]).first().map_or(style.size / 2.0, |g| g.advance);
+                        let stop = space * TAB_WIDTH as f32;
+                        if stop > 0.0 {
+                            *pen = line_x + ((*pen - line_x) / stop + 1e-3).floor() * stop + stop;
+                        }
+                    }
+                    '\n' => line_x = *pen,
+                    _ => {}
+                }
             }
+        };
+        for it in &items {
+            controls(fs, next_char, it.start, &mut pen, &mut xs);
+            xs[it.start] = pen;
             let style = spans[it.span].style;
             let input: Vec<(char, usize)> = (it.start..it.end).map(|i| (chars[i], i)).collect();
             let shaped = fs.shape(it.face, style.size, &input);
@@ -174,9 +197,8 @@ impl TextLayout {
             }
             next_char = it.end;
         }
-        for x in xs.iter_mut().skip(next_char) {
-            *x = pen;
-        }
+        controls(fs, next_char, n, &mut pen, &mut xs);
+        xs[n] = pen;
 
         // Line breaking.
         let byte_to_char = {

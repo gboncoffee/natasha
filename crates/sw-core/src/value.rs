@@ -24,8 +24,6 @@ pub struct Origin {
 #[derive(Clone, Debug, PartialEq, Hash)]
 pub enum Inline {
     Text(Rc<str>, Option<Origin>),
-    /// Paragraph break (a blank line inside prose).
-    Break,
     Italic(Vec<Inline>),
     Bold(Vec<Inline>),
     Code(Rc<str>),
@@ -48,6 +46,9 @@ pub enum Pos {
     Cell(NodeId),
     /// Inside the open source buffer, at a byte offset.
     Source(usize),
+    /// Between two cells, right after the given one (`None`: at the start of
+    /// the document). Typing there creates a prose cell.
+    Gap(Option<NodeId>),
 }
 
 /// Where a cursor goes (the `Motion` type of the language).
@@ -115,6 +116,8 @@ pub enum Action {
     AddCursor(Motion),
     /// Keep only the main cursor.
     SingleCursor,
+    /// Remove every cursor: nothing is being edited.
+    NoCursor,
     /// An event handler declines the event: the next handler, then the key
     /// bindings, get it.
     Pass,
@@ -300,7 +303,6 @@ impl fmt::Display for Inline {
         let seq = |f: &mut fmt::Formatter<'_>, xs: &[Inline]| xs.iter().try_for_each(|x| write!(f, "{x}"));
         match self {
             Inline::Text(t, _) => write!(f, "{t}"),
-            Inline::Break => write!(f, "\n\n"),
             Inline::Italic(xs) => {
                 write!(f, "*")?;
                 seq(f, xs)?;
@@ -338,6 +340,7 @@ impl fmt::Display for Action {
             Action::Extend(m) => return write!(f, "extend({m})"),
             Action::AddCursor(m) => return write!(f, "add_cursor({m})"),
             Action::SingleCursor => "single_cursor",
+            Action::NoCursor => "no_cursor",
             Action::Pass => "pass",
             Action::Undo => "undo",
             Action::Redo => "redo",
@@ -418,42 +421,9 @@ impl fmt::Debug for Value {
     }
 }
 
-/// Converts the text of a prose literal into rich text: blank lines become
-/// paragraph breaks; other whitespace is kept (collapsed when rendering).
-/// `node` is the prose node, recorded as the origin of each text piece.
+/// Converts the text of a prose literal into rich text: the text as it is,
+/// newlines and spaces included (prose is shown like in a plain text editor).
+/// `node` is the prose node, recorded as the origin of the text.
 pub fn prose_to_inline(text: &str, node: Option<NodeId>) -> Inline {
-    let lines: Vec<&str> = text.split('\n').collect();
-    let mut parts = vec![];
-    let mut cur = String::new();
-    let mut cur_start = 0;
-    let mut in_break = false;
-    let mut line_start = 0;
-    let piece = |s: String, start: usize| Inline::Text(s.into(), node.map(|node| Origin { node, start }));
-    for (i, line) in lines.iter().enumerate() {
-        let this_start = line_start;
-        line_start += line.len() + 1;
-        let interior = i > 0 && i + 1 < lines.len();
-        if interior && line.trim().is_empty() {
-            if !in_break {
-                if !cur.is_empty() {
-                    parts.push(piece(std::mem::take(&mut cur), cur_start));
-                }
-                parts.push(Inline::Break);
-                in_break = true;
-            }
-            continue;
-        }
-        if cur.is_empty() {
-            cur_start = if i > 0 { this_start - 1 } else { this_start };
-        }
-        if i > 0 {
-            cur.push('\n');
-        }
-        cur.push_str(line);
-        in_break = false;
-    }
-    if !cur.is_empty() {
-        parts.push(piece(cur, cur_start));
-    }
-    Inline::Seq(parts)
+    Inline::Text(text.into(), node.map(|node| Origin { node, start: 0 }))
 }

@@ -1,20 +1,23 @@
 use sw_core::Engine;
-use sw_editor::{Editor, NoLayout, Pos};
+use sw_core::Action;
+use sw_core::value::Motion;
+use sw_editor::{BlockKind, Editor, NoLayout, Pos};
 
 const KEYS: &str = r#"
 let rec map = fn(f, xs) match xs with | [] => [] | Cons(x, r) => Cons(f(x), map(f, r)) end end;
 map(fn(c) key(c, insert(c)) end, chars("abcdefghijklmnopqrstuvwxyz é"));
-[key("Enter", insert("\n\n")), key("Backspace", delete_backward()), key("Delete", delete_forward()),
+[key("Enter", insert("\n")), key("Backspace", delete_backward()), key("Delete", delete_forward()),
  key("Left", move(Left)), key("Right", move(Right)), key("Up", move(Up)), key("Down", move(Down)),
  key("Home", move(LineStart)), key("End", move(LineEnd)),
  key("Shift+Left", extend(Left)), key("Shift+Right", extend(Right)), key("Shift+Home", extend(LineStart)),
  key("Shift+End", extend(LineEnd)), key("Alt+Down", add_cursor(Down)), key("Escape", single_cursor()),
  key("Ctrl+Z", undo()), key("Ctrl+Y", redo()), key("Ctrl+E", toggle_source()), key("Ctrl+Enter", new_code_cell()),
- key("Ctrl+Q", quit())];
+ key("Ctrl+Q", quit()), key("Ctrl+Home", move(DocStart)), key("Ctrl+End", move(DocEnd))];
 on_event((), fn(s, ev) match ev with
   | Click("Left", _, p) => (s, move(To(p)))
   | Click("Shift+Left", _, p) => (s, extend(To(p)))
   | Click("Alt+Left", _, p) => (s, add_cursor(To(p)))
+  | ClickOutside("Left", _) => (s, no_cursor())
   | _ => (s, pass())
 end end);
 "#;
@@ -22,7 +25,10 @@ end end);
 fn editor(doc: &str) -> Editor {
     let engine = Engine::load(&format!("{doc}\n{KEYS}")).unwrap();
     assert!(engine.diagnostics().is_empty(), "{:?}", engine.diagnostics());
-    Editor::new(engine, None)
+    let mut e = Editor::new(engine, None);
+    // Documents open without a cursor; start at the beginning.
+    e.run(&Action::Move(Motion::DocStart), &NoLayout);
+    e
 }
 
 fn keys(e: &mut Editor, names: &[&str]) {
@@ -40,7 +46,12 @@ fn typing(e: &mut Editor, text: &str) {
 
 /// First line of the view (the document content before the binding chips).
 fn first_line(e: &Editor) -> String {
-    e.view().plain().lines().next().unwrap_or("").to_string()
+    text_blocks(e).into_iter().next().unwrap_or_default().lines().next().unwrap_or("").to_string()
+}
+
+/// Texts of the view's blocks, without the gaps between cells.
+fn text_blocks(e: &Editor) -> Vec<String> {
+    e.view().blocks.iter().filter(|b| b.kind != BlockKind::Gap).map(|b| b.text()).collect()
 }
 
 #[test]
@@ -69,7 +80,7 @@ fn typing_edits_the_prose_node() {
 }
 
 #[test]
-fn enter_starts_a_paragraph() {
+fn enter_starts_a_line() {
     let mut e = editor("/*one*/");
     keys(&mut e, &["End"]);
     typing(&mut e, "\ntwo");
@@ -125,36 +136,89 @@ fn clicking_computed_text_opens_its_source() {
 }
 
 #[test]
-fn closing_a_source_keeps_the_cursor_on_its_cell() {
+fn closing_a_source_puts_the_cursor_after_the_cell() {
+    // Followed by prose: at its start.
     let mut e = editor("/*a*/ show_inline(123) /*b*/");
     keys(&mut e, &["Right", "Right", "Ctrl+E"]);
     assert!(e.source.is_none());
-    assert_eq!(e.cursor(), Some(Pos::Cell(e.engine.items()[1])));
-    // Ctrl+E reopens it; typing after closing starts prose after the cell.
-    keys(&mut e, &["Ctrl+E"]);
-    assert!(e.source.is_some());
-    keys(&mut e, &["Ctrl+E"]);
+    let Some(Pos::Prose { offset: 0, .. }) = e.cursor() else { panic!("{:?}", e.cursor()) };
     typing(&mut e, "x");
     assert_eq!(first_line(&e), "a123xb");
-    assert!(e.source.is_none());
+
+    // Followed by code: in the gap after it.
+    let mut e = editor("let a = 1; let b = 2;");
+    keys(&mut e, &["Right", "Ctrl+E"]);
+    assert_eq!(e.cursor(), Some(Pos::Gap(Some(e.engine.items()[0]))));
+    typing(&mut e, "x");
+    assert!(e.engine.source().starts_with("let a = 1;\n/*x*/\nlet b = 2;\n"), "{}", e.engine.source());
+
+    // A removed (empty) cell: where it was.
+    let mut e = editor("let a = 1; let b = 2;");
+    keys(&mut e, &["Right", "End", "Shift+Home", "Backspace", "Ctrl+E"]);
+    assert!(e.engine.source().starts_with("let b = 2;"), "{}", e.engine.source());
+    assert_eq!(e.cursor(), Some(Pos::Gap(None)));
 }
 
 #[test]
-fn typing_in_an_empty_document_creates_prose() {
+fn new_code_cell_without_cursor_goes_at_the_end() {
     let engine = Engine::load(KEYS).unwrap();
     let mut e = Editor::new(engine, None);
+    let n = e.engine.items().len();
     keys(&mut e, &["Ctrl+Enter"]);
-    // A new code cell was opened; close it empty to remove it again.
+    assert_eq!(e.engine.items().len(), n + 1);
+    assert_eq!(e.source.as_ref().map(|s| s.cell), e.engine.items().last().copied());
+    // Closing it empty removes it again.
     keys(&mut e, &["Ctrl+E"]);
+    assert_eq!(e.engine.items().len(), n);
+}
+
+#[test]
+fn the_cursor_stops_between_cells() {
+    // A gap at the start, between the two code cells and at the end; none
+    // next to prose.
+    let mut e = Editor::new(Engine::load(&format!("{KEYS}\nlet a = 1;\nlet b = 2;\n/*text*/")).unwrap(), None);
+    let gaps: Vec<Pos> = e.view().stops.iter().filter(|s| matches!(s.pos, Pos::Gap(_))).map(|s| s.pos).collect();
+    let items = e.engine.items().to_vec();
+    assert_eq!(gaps.first(), Some(&Pos::Gap(None)));
+    assert!(gaps.contains(&Pos::Gap(Some(items[items.len() - 3]))), "between a and b");
+    assert!(!gaps.contains(&Pos::Gap(Some(items[items.len() - 1]))), "not after the prose");
+    assert!(!gaps.contains(&Pos::Gap(Some(items[items.len() - 2]))), "not before the prose");
+
+    // Typing in a gap creates a prose cell there.
+    e.run(&Action::Move(Motion::To(Pos::Gap(Some(items[items.len() - 3])))), &NoLayout);
+    assert!(e.source.is_none());
     typing(&mut e, "hi");
-    assert!(e.engine.source().contains("/*hi*/"), "{}", e.engine.source());
+    assert!(e.engine.source().ends_with("let a = 1;\n/*hi*/\nlet b = 2;\n/*text*/\n"), "{}", e.engine.source());
+    // Each key is an undo step; the first one also undoes the new cell.
+    keys(&mut e, &["Ctrl+Z", "Ctrl+Z"]);
+    assert!(e.engine.source().ends_with("let a = 1;\nlet b = 2;\n/*text*/\n"), "{}", e.engine.source());
+
+    // At the end of a document of code.
+    let mut c = Editor::new(Engine::load(&format!("{KEYS}\nlet a = 1;")).unwrap(), None);
+    keys(&mut c, &["Ctrl+End"]);
+    assert_eq!(c.cursor(), Some(Pos::Gap(Some(*c.engine.items().last().unwrap()))));
+    typing(&mut c, "end");
+    assert!(c.engine.source().ends_with("let a = 1;\n/*end*/\n"), "{}", c.engine.source());
+}
+
+#[test]
+fn text_typed_in_a_gap_before_prose_joins_it() {
+    // Between a code cell shown as a block and prose there is no gap: the
+    // text before the prose is the prose's start.
+    let mut e = editor("title(1, /*T*/); /*body*/");
+    assert!(!e.view().stops.iter().any(|s| s.pos == Pos::Gap(Some(e.engine.items()[0]))));
+    keys(&mut e, &["Ctrl+Home"]);
+    assert_eq!(e.cursor(), Some(Pos::Gap(None)));
+    typing(&mut e, "x");
+    assert!(e.engine.source().starts_with("/*x*/\ntitle(1, /*T*/);\n/*body*/"), "{}", e.engine.source());
 }
 
 #[test]
 fn source_editing_is_live() {
     let mut e = editor("let n = 5;\n/*Value: */ show_inline(n * 2)");
-    assert_eq!(e.view().plain().lines().take(2).collect::<Vec<_>>(), ["let n = 5;", "Value: 10"]);
-    // The cursor starts on the chip of `let n = 5;`, so its source is open.
+    assert_eq!(text_blocks(&e)[..2], [" let n ", "Value: 10"]);
+    // From the gap at the start, onto the chip of `let n = 5;`: its source opens.
+    keys(&mut e, &["Right"]);
     assert_eq!(e.source.as_ref().unwrap().buffer, "let n = 5;");
     keys(&mut e, &["End", "Left", "Backspace"]);
     // `let n = ;` does not parse: the graph keeps the last valid version.
@@ -177,7 +241,8 @@ fn source_editing_is_live() {
 #[test]
 fn source_cursor_follows_prose_position() {
     let mut e = editor("title(1, /*Big*/)");
-    keys(&mut e, &["Right", "Ctrl+E"]);
+    // From the gap before the title, into its text, after the "B".
+    keys(&mut e, &["Right", "Right", "Ctrl+E"]);
     let src = e.source.as_ref().unwrap();
     assert_eq!(src.buffer, "title(1, /*Big*/);");
     assert_eq!(e.cursor(), Some(Pos::Source("title(1, /*B".len())));
@@ -228,10 +293,10 @@ fn example_editor_document() {
     assert!(engine.diagnostics().is_empty(), "{:?}", engine.diagnostics());
     let mut e = Editor::new(engine, None);
     assert_eq!(first_line(&e), "The Software");
-    // The last cell is code: close its source to add prose after it.
-    keys(&mut e, &["Ctrl+End", "Ctrl+E"]);
+    // After the last cell (code) there is a gap to write in.
+    keys(&mut e, &["Ctrl+End"]);
     typing(&mut e, "Olá, ação! \"x\" \\ 1+1=2");
-    assert!(e.engine.source().contains(r#"/*Olá, ação! "x" \\ 1+1=2*/"#), "{}", e.engine.source());
+    assert!(e.engine.source().ends_with("key(\"F5\", command(\"date\"));\n/*Olá, ação! \"x\" \\\\ 1+1=2*/\n"), "{}", e.engine.source());
     assert!(e.view().plain().contains("The factorial of 10 is 3628800."));
 }
 
@@ -244,14 +309,15 @@ fn shift_selects_and_typing_replaces() {
     assert_eq!(first_line(&e), "Hello you");
     assert!(e.selections()[0].is_empty());
     keys(&mut e, &["Shift+Home", "Backspace"]);
-    assert_eq!(first_line(&e), "");
+    // All the text deleted: the empty prose cell is gone.
+    assert!(e.engine.prose_cell(e.engine.items()[0]).is_none());
     keys(&mut e, &["Ctrl+Z"]);
     assert_eq!(first_line(&e), "Hello you");
 }
 
 #[test]
 fn several_cursors_type_together_and_undo_as_one() {
-    let mut e = editor("/*ab\n\ncd*/");
+    let mut e = editor("/*ab\ncd*/");
     assert_eq!(e.view().plain().lines().take(2).collect::<Vec<_>>(), ["ab", "cd"]);
     keys(&mut e, &["Alt+Down"]);
     assert_eq!(e.selections().len(), 2);
@@ -303,4 +369,100 @@ fn handlers_keep_state_and_come_before_keys() {
     keys(&mut e, &["End", "q", "q", "q"]);
     // First q passes to the key binding (inserts q); the second is handled.
     assert_eq!(first_line(&e), "xqQq");
+}
+
+#[test]
+fn adjacent_prose_cells_are_merged() {
+    // On load.
+    let e = editor("/*a*/ /*b*/");
+    assert!(e.engine.source().starts_with("/*ab*/\n"), "{}", e.engine.source());
+
+    // When removing the code between them, as one undo step.
+    let mut e = editor("/*a*/ let x = 1; /*b*/");
+    keys(&mut e, &["End", "Right"]);
+    assert!(e.source.is_some());
+    keys(&mut e, &["End", "Shift+Home", "Backspace", "Ctrl+E"]);
+    assert!(e.engine.source().starts_with("/*ab*/\n"), "{}", e.engine.source());
+    assert_eq!(e.cursor(), Some(Pos::Prose { node: prose_node(&e, 0), offset: 1 }));
+    keys(&mut e, &["Ctrl+Z"]);
+    assert!(e.engine.source().starts_with("/*a*/\nlet x = 1;\n/*b*/\n"), "{}", e.engine.source());
+
+    // When typing after a code cell that precedes prose: the text joins it.
+    let mut e = editor("let x = 1;\n/*b*/");
+    keys(&mut e, &["Right", "Ctrl+E"]);
+    typing(&mut e, "a");
+    typing(&mut e, "c");
+    assert!(e.engine.source().starts_with("let x = 1;\n/*acb*/\n"), "{}", e.engine.source());
+}
+
+fn prose_node(e: &Editor, index: usize) -> sw_graph::NodeId {
+    match e.engine.graph().get(e.engine.items()[index]) {
+        sw_graph::Node::ExprItem(n) => *n,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn prose_shows_as_written() {
+    let e = editor("/*one  two\n\n  three*/");
+    assert_eq!(e.view().blocks[0].text(), "one  two\n\n  three");
+}
+
+#[test]
+fn documents_open_without_a_cursor() {
+    let engine = Engine::load(&format!("/*Hello*/\n{KEYS}")).unwrap();
+    let mut e = Editor::new(engine, None);
+    assert_eq!(e.cursor(), None);
+    assert!(e.selections().is_empty());
+    // Typing without a cursor does nothing.
+    keys(&mut e, &["a"]);
+    assert_eq!(first_line(&e), "Hello");
+    // A motion starts a cursor: Right at the start, End at the end of the first line.
+    keys(&mut e, &["End"]);
+    assert_eq!(e.cursor_location(), Some((0, 5)));
+    // A click outside the text removes it (as the handler says).
+    e.pointer_outside("Left", 1, &NoLayout);
+    assert_eq!(e.cursor(), None);
+    keys(&mut e, &["Right"]);
+    assert_eq!(e.cursor_location(), Some((0, 0)));
+}
+
+#[test]
+fn removing_the_cursor_closes_the_source() {
+    let mut e = editor("let x = 1;");
+    keys(&mut e, &["Right"]);
+    assert!(e.source.is_some());
+    e.pointer_outside("Left", 1, &NoLayout);
+    assert!(e.source.is_none());
+    assert_eq!(e.cursor(), None);
+    assert!(e.engine.source().starts_with("let x = 1;"));
+}
+
+#[test]
+fn hello_has_no_cursor() {
+    let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/hello.sw")).unwrap();
+    let e = Editor::new(Engine::load(&src).unwrap(), None);
+    assert_eq!(e.cursor(), None);
+    assert!(e.source.is_none());
+}
+
+
+#[test]
+fn empty_prose_is_removed() {
+    // On load.
+    let e = editor("let a = 1; /**/ let b = 2;");
+    assert!(e.engine.source().starts_with("let a = 1;\nlet b = 2;\n"), "{}", e.engine.source());
+
+    // When its last character is deleted: the cursor stays in the gap left.
+    let mut e = editor("let a = 1; /*x*/ let b = 2;");
+    let a = e.engine.items()[0];
+    keys(&mut e, &["Right", "End", "Right", "Right", "Backspace"]);
+    assert!(e.engine.source().starts_with("let a = 1;\nlet b = 2;\n"), "{}", e.engine.source());
+    assert_eq!(e.cursor(), Some(Pos::Gap(Some(a))));
+    // Typing again brings a prose cell back there.
+    typing(&mut e, "y");
+    assert!(e.engine.source().starts_with("let a = 1;\n/*y*/\nlet b = 2;\n"), "{}", e.engine.source());
+    // Undo goes back through the deletion.
+    keys(&mut e, &["Ctrl+Z", "Ctrl+Z"]);
+    assert!(e.engine.source().starts_with("let a = 1;\n/*x*/\nlet b = 2;\n"), "{}", e.engine.source());
 }

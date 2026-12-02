@@ -50,7 +50,9 @@ key("Ctrl+Z", undo());
 [`examples/editor.sw`](examples/editor.sw) binds a complete set of keys and
 explains itself; start new documents from a copy of it. In the window:
 
-* prose is edited in place;
+* prose is edited in place and shown like in a plain text editor with a
+  proportional font (as org-mode with `variable-pitch-mode`): newlines and
+  spaces are kept, long lines wrap;
 * code shows as its result: computed text (blue), outputs, or gray chips for
   cells without visible content;
 * putting the cursor on code (moving onto it or clicking it) opens the cell's
@@ -58,9 +60,13 @@ explains itself; start new documents from a copy of it. In the window:
   every keystroke reparses it and, when it parses, replaces the cell and
   re-evaluates the document live. Moving out closes it again; an empty source
   removes its cell, one that does not parse keeps the last valid version;
-* the document's `toggle_source()` action closes the source on the spot, leaving
-  the cursor on the cell (typing there starts new prose after it), or opens the
+* the document's `toggle_source()` action closes the source on the spot, putting
+  the cursor right after the cell (at the start of the prose that follows, or in
+  the gap between cells, where typing starts new prose), or opens the
   source of the cell under the cursor, prose included (`Ctrl+E` in the example);
+* the cursor can also stop between two cells that are not prose (and before
+  the first or after the last one): typing there creates a new prose cell in
+  that place. Between cells shown as blocks the gap is an empty line;
 * there can be several cursors, each possibly selecting text; typing,
   deleting and moving apply to all of them, and one action undoes as one step;
 * if the cell holding the key bindings breaks, its last valid bindings stay
@@ -75,9 +81,13 @@ Everything about input is decided by the document:
 * `move(m)`, `extend(m)` (keep the anchor: select) and `add_cursor(m)` take a
   `Motion`: `Left`, `Right`, `Up`, `Down`, `LineStart`, `LineEnd`, `DocStart`,
   `DocEnd` or `To(p)` for a `Position` `p`; `single_cursor()` keeps the main one;
+* there may be no cursor at all: documents open without one, and `no_cursor()`
+  removes them all (closing an open source). A motion then starts a cursor
+  (from the start of the document, or its end for `Left` and `Up`);
 * `on_event(init, handle)` declares an event handler with a state, kept in
   memory: `handle(state, ev)` returns the new state and an action. Events are
-  `Key(name)` and `Click(button, count, position)`; buttons are named like keys
+  `Key(name)`, `Click(button, count, position)` and `ClickOutside(button, count)`
+  (a click off the document's text); buttons are named like keys
   (`"Left"`, `"Shift+Left"`, `"Ctrl+Right"`…) and `count` is 2 or 3 for double
   and triple clicks;
 * every event goes through the handlers in document order until one returns
@@ -91,6 +101,7 @@ on_event((), fn(s, ev) match ev with
   | Click("Left", _, p) => (s, move(To(p)))
   | Click("Shift+Left", _, p) => (s, extend(To(p)))
   | Click("Alt+Left", _, p) => (s, add_cursor(To(p)))
+  | ClickOutside("Left", _) => (s, no_cursor())
   | _ => (s, pass())
 end end);
 ```
@@ -166,8 +177,12 @@ Errors are local: a broken cell only blocks the cells that depend on it.
 ### Lexical structure
 
 * `/* ... */` is a **prose literal** of type `Inline` (rich text). Inside it, `\`
-  escapes the next character (`\*/`). A blank line inside prose is a paragraph
-  break.
+  escapes the next character (`\*/`). Its text is kept exactly as written:
+  spaces and newlines are shown as they are (there are no paragraphs, only
+  lines, wrapped when too long). Two pure prose cells never follow each other:
+  when an edit (or a loaded file) would leave them adjacent, they are merged
+  into one. A prose cell left without any text is removed (the cursor stays in
+  the gap between cells it leaves).
 * `"..."` is a `Text` literal; integers are `Int`; `true`/`false` are `Bool`.
 * Items are separated by optional `;`.
 
@@ -199,7 +214,7 @@ quote { e }    splice { e }
 `Int`, `Bool`, `Text`, `()`, `Inline`, `Block`, `Item`, `Action`, `List<a>`,
 `Code<a>`, tuples `(A, B)`, functions `(A, B) -> C` / `A -> B`, and user ADTs.
 `List` has constructors `Nil` and `Cons(a, List<a>)`. The editor's types are
-`Event` (`Key(Text)`, `Click(Text, Int, Position)`), `Motion` (`Left`,
+`Event` (`Key(Text)`, `Click(Text, Int, Position)`, `ClickOutside(Text, Int)`), `Motion` (`Left`,
 `Right`, `Up`, `Down`, `LineStart`, `LineEnd`, `DocStart`, `DocEnd`,
 `To(Position)`) and the opaque `Position`.
 
@@ -207,8 +222,8 @@ quote { e }    splice { e }
 
 Expression cells produce document content according to their value:
 
-* `Inline` is appended to the current paragraph;
-* `Block` (from `title`, `paragraph`) ends the paragraph and adds a block;
+* `Inline` is appended to the current run of text;
+* `Block` (from `title`, `paragraph`) ends the run of text and adds a block;
 * `Item` (from `key`, `button`, `on_event`) declares an interface binding;
 * a non-empty `List` of those adds each element;
 * `()` adds nothing; any other value is shown as an output block (`3 : Int`).
@@ -229,7 +244,7 @@ actions when the user presses the key or button.
 | `seq` | `List<Action> -> Action` |
 | `delete_backward`, `delete_forward` | `() -> Action` |
 | `move`, `extend`, `add_cursor` | `Motion -> Action` |
-| `single_cursor`, `pass` | `() -> Action` |
+| `single_cursor`, `no_cursor`, `pass` | `() -> Action` |
 | `on_event` | `(s, (s, Event) -> (s, Action)) -> Item` |
 | `undo`, `redo`, `save`, `quit` | `() -> Action` |
 | `toggle_source`, `new_code_cell` | `() -> Action` |

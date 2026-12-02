@@ -141,6 +141,7 @@ impl CtorRef {
             "Cons" => Some(CtorRef::cons()),
             "Key" => make(TyCon::Event, 0, 1),
             "Click" => make(TyCon::Event, 1, 3),
+            "ClickOutside" => make(TyCon::Event, 2, 2),
             _ => {
                 let tag = crate::value::Motion::NAMES.iter().position(|n| *n == name)?;
                 make(TyCon::Motion, tag, usize::from(name == "To"))

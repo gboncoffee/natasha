@@ -40,7 +40,7 @@ impl Document {
                 DocBlock::Heading(level, inline) => {
                     format!("{} {}", "#".repeat(*level as usize), render_inlines(std::slice::from_ref(inline)))
                 }
-                DocBlock::Paragraph(xs) => render_inlines(xs),
+                DocBlock::Paragraph(xs) => render_inlines(xs).trim().to_string(),
                 DocBlock::Output { value, ty } => format!("```\n{value} : {ty}\n```"),
                 DocBlock::Error(e) => format!("> **error:** {e}"),
             });
@@ -50,7 +50,7 @@ impl Document {
 }
 
 /// Accumulates cell results into a [`Document`]: consecutive inline content
-/// forms paragraphs; blocks and paragraph breaks end them.
+/// forms a run of text (its newlines are kept); blocks end it.
 #[derive(Default)]
 pub struct DocumentBuilder {
     doc: Document,
@@ -61,7 +61,6 @@ impl DocumentBuilder {
     pub fn inline(&mut self, i: &Inline) {
         match i {
             Inline::Seq(xs) => xs.iter().for_each(|x| self.inline(x)),
-            Inline::Break => self.flush(),
             other => self.para.push(other.clone()),
         }
     }
@@ -89,7 +88,7 @@ impl DocumentBuilder {
 
     fn flush(&mut self) {
         let para = std::mem::take(&mut self.para);
-        if !render_inlines(&para).is_empty() {
+        if !render_inlines(&para).trim().is_empty() {
             self.doc.blocks.push(DocBlock::Paragraph(para));
         }
     }
@@ -100,64 +99,28 @@ impl DocumentBuilder {
     }
 }
 
-struct Render {
-    out: String,
-    pending_space: bool,
-    at_start: bool,
-}
-
-impl Render {
-    fn text(&mut self, t: &str) {
-        for c in t.chars() {
-            if c.is_whitespace() {
-                self.pending_space = true;
-            } else {
-                if self.pending_space && !self.at_start {
-                    self.out.push(' ');
-                }
-                self.out.push(c);
-                self.pending_space = false;
-                self.at_start = false;
-            }
+fn render_inline(out: &mut String, i: &Inline) {
+    match i {
+        Inline::Text(t, _) => out.push_str(t),
+        Inline::Italic(xs) | Inline::Bold(xs) => {
+            let marker = if matches!(i, Inline::Italic(_)) { "*" } else { "**" };
+            out.push_str(marker);
+            xs.iter().for_each(|x| render_inline(out, x));
+            out.push_str(marker);
         }
-    }
-
-    fn styled(&mut self, marker: &str, xs: &[Inline]) {
-        if self.pending_space && !self.at_start {
-            self.out.push(' ');
+        Inline::Code(c) => {
+            out.push('`');
+            out.push_str(c);
+            out.push('`');
         }
-        self.out.push_str(marker);
-        self.pending_space = false;
-        self.at_start = true;
-        xs.iter().for_each(|x| self.inline(x));
-        self.out.push_str(marker);
-        self.at_start = false;
-    }
-
-    fn inline(&mut self, i: &Inline) {
-        match i {
-            Inline::Text(t, _) => self.text(t),
-            Inline::Break => self.pending_space = true,
-            Inline::Italic(xs) => self.styled("*", xs),
-            Inline::Bold(xs) => self.styled("**", xs),
-            Inline::Code(c) => {
-                if self.pending_space && !self.at_start {
-                    self.out.push(' ');
-                }
-                self.out.push('`');
-                self.out.push_str(c);
-                self.out.push('`');
-                self.pending_space = false;
-                self.at_start = false;
-            }
-            Inline::Seq(xs) => xs.iter().for_each(|x| self.inline(x)),
-        }
+        Inline::Seq(xs) => xs.iter().for_each(|x| render_inline(out, x)),
     }
 }
 
-/// Renders rich text as Markdown, collapsing whitespace runs into one space.
+/// Renders rich text as Markdown. Text is kept as it is: its newlines are
+/// the document's.
 pub fn render_inlines(xs: &[Inline]) -> String {
-    let mut r = Render { out: String::new(), pending_space: false, at_start: true };
-    xs.iter().for_each(|x| r.inline(x));
-    r.out
+    let mut out = String::new();
+    xs.iter().for_each(|x| render_inline(&mut out, x));
+    out
 }

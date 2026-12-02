@@ -24,7 +24,7 @@ struct GuiLayout<'a> {
 }
 
 impl Layout for GuiLayout<'_> {
-    fn vertical(&self, block: usize, display: usize, delta: i32) -> Option<(usize, usize)> {
+    fn vertical(&self, _: &View, block: usize, display: usize, delta: i32) -> Option<(usize, usize)> {
         let l = self.layouts.get(block)?;
         if let Some(d) = l.vertical(display, delta) {
             return Some((block, d));
@@ -39,7 +39,7 @@ impl Layout for GuiLayout<'_> {
         }
     }
 
-    fn row_bounds(&self, block: usize, display: usize) -> Option<(usize, usize)> {
+    fn row_bounds(&self, _: &View, block: usize, display: usize) -> Option<(usize, usize)> {
         Some(self.layouts.get(block)?.row_bounds(display))
     }
 }
@@ -66,9 +66,33 @@ fn block_font(kind: BlockKind) -> (f32, bool) {
         BlockKind::Heading(_) => (13.0, false),
         BlockKind::Source | BlockKind::Output => (11.0, true),
         BlockKind::Chips => (9.0, true),
+        // A gap between cells is as tall as the space between blocks.
+        BlockKind::Gap => (8.0, false),
         BlockKind::Error => (10.5, false),
         BlockKind::Paragraph => (12.0, false),
     }
+}
+
+/// Name (like a key: `"Shift+Left"`) and click count of a click on a widget.
+fn click_of(response: &egui::Response, modifiers: egui::Modifiers) -> Option<(String, u32)> {
+    for (button, name) in [
+        (egui::PointerButton::Primary, "Left"),
+        (egui::PointerButton::Secondary, "Right"),
+        (egui::PointerButton::Middle, "Middle"),
+    ] {
+        if response.clicked_by(button) {
+            let count = if response.triple_clicked_by(button) {
+                3
+            } else if response.double_clicked_by(button) {
+                2
+            } else {
+                1
+            };
+            let ctrl = modifiers.ctrl || modifiers.mac_cmd;
+            return key_event_name(name, ctrl, modifiers.alt, modifiers.shift).map(|n| (n, count));
+        }
+    }
+    None
 }
 
 fn rgba(c: Color32) -> [u8; 4] {
@@ -182,7 +206,6 @@ impl App {
         let width = ui.available_width().min(MAX_WIDTH);
         let ppp = ui.ctx().pixels_per_point();
         let cursor = self.editor.cursor_location();
-        let on_cell = matches!(self.editor.cursor(), Some(Pos::Cell(_)));
         let cursor_moved = self.editor.cursor() != self.last_cursor;
         self.last_cursor = self.editor.cursor();
         let carets: Vec<(usize, usize)> = self.editor.selections().iter().filter_map(|s| self.editor.location(s.head)).collect();
@@ -191,6 +214,8 @@ impl App {
         let mut layouts = Vec::with_capacity(view.blocks.len());
         let mut next_cache = HashMap::new();
         let mut clicked = None;
+        // Clicks that land on no block are outside the document's text.
+        let outside = ui.interact(ui.clip_rect(), ui.scope_id().with("outside"), Sense::click());
         // Whole physical pixels: glyphs must land on the pixel grid.
         let snap = |v: f32| (v * ppp).round() / ppp;
         for (i, block) in view.blocks.iter().enumerate() {
@@ -230,37 +255,23 @@ impl App {
                 let primary = cursor == Some((b, d));
                 let (x, top, h) = layout.caret(d);
                 let min = origin + Vec2::new(x / ppp, top / ppp);
-                let wide = primary && on_cell;
-                let caret = Rect::from_min_size(pos2(snap(min.x), min.y), Vec2::new(if wide { 3.0 } else { 1.5 }, h / ppp));
-                let color = if wide { palette::ORANGE } else { palette::FOREGROUND };
-                ui.painter().rect_filled(caret, 0.0, color);
+                let caret = Rect::from_min_size(pos2(snap(min.x), min.y), Vec2::new(1.5, h / ppp));
+                ui.painter().rect_filled(caret, 0.0, palette::FOREGROUND);
                 if primary && cursor_moved {
                     ui.scroll_to_rect(caret.expand(24.0), None);
                 }
             }
-            if let Some(p) = response.interact_pointer_pos() {
-                for (button, name) in [
-                    (egui::PointerButton::Primary, "Left"),
-                    (egui::PointerButton::Secondary, "Right"),
-                    (egui::PointerButton::Middle, "Middle"),
-                ] {
-                    if response.clicked_by(button) {
-                        let count = if response.triple_clicked_by(button) {
-                            3
-                        } else if response.double_clicked_by(button) {
-                            2
-                        } else {
-                            1
-                        };
-                        let ctrl = modifiers.ctrl || modifiers.mac_cmd;
-                        if let Some(name) = key_event_name(name, ctrl, modifiers.alt, modifiers.shift) {
-                            let local = (p - origin) * ppp;
-                            clicked = Some((name, count, i, layout.hit(local.x, local.y)));
-                        }
-                    }
-                }
+            if let Some((name, count)) = click_of(&response, modifiers)
+                && let Some(p) = response.interact_pointer_pos()
+            {
+                let local = (p - origin) * ppp;
+                clicked = Some((name, count, i, layout.hit(local.x, local.y)));
             }
+            // A gap line takes the place of the space between blocks.
+            let next_is_gap = view.blocks.get(i + 1).is_some_and(|b| b.kind == BlockKind::Gap);
             ui.add_space(match block.kind {
+                _ if next_is_gap => 0.0,
+                BlockKind::Gap => 0.0,
                 BlockKind::Heading(_) => 10.0,
                 BlockKind::Chips => 6.0,
                 _ => 12.0,
@@ -270,9 +281,11 @@ impl App {
         self.atlas.upload(ui.ctx());
         self.cache = next_cache;
         self.layouts = layouts;
+        let layout = GuiLayout { layouts: &self.layouts };
         if let Some((name, count, b, d)) = clicked {
-            let layout = GuiLayout { layouts: &self.layouts };
             self.editor.pointer(&name, count, b, d, &layout);
+        } else if let Some((name, count)) = click_of(&outside, modifiers) {
+            self.editor.pointer_outside(&name, count, &layout);
         }
     }
 }

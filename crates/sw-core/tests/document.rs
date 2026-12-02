@@ -13,12 +13,12 @@ fn user_example_renders() {
 }
 
 #[test]
-fn paragraphs_and_outputs() {
+fn text_is_kept_as_written_and_outputs() {
     let e = ok(r#"
-        /* First   paragraph
-           continues here.
+        /*First   line
+of text.
 
-           Second */ bold(/*paragraph*/) /*.*/
+Second */ bold(/*line*/) /*.*/
         1 + 2;
         let greet = fn(name) cat([/*Hello, */, text(name), /*!*/]) end;
         greet("world");
@@ -28,7 +28,7 @@ fn paragraphs_and_outputs() {
     "#);
     assert_eq!(
         e.document().to_markdown(),
-        "First paragraph continues here.\n\nSecond **paragraph**.\n\n```\n3 : Int\n```\n\nHello, world!\n\n`x`\n\n## A\n\n### B"
+        "First   line\nof text.\n\nSecond **line**.\n\n```\n3 : Int\n```\n\nHello, world!\n\n`x`\n\n## A\n\n### B"
     );
 }
 
@@ -60,14 +60,8 @@ fn prose_records_its_origin() {
     let prose_cell = e.items()[0];
     let sw_graph::Node::ExprItem(node) = e.graph().get(prose_cell) else { panic!() };
     let sw_core::Value::Inline(i) = e.cell_value(prose_cell).unwrap() else { panic!() };
-    assert_eq!(
-        **i,
-        Inline::Seq(vec![
-            Inline::Text("ab".into(), Some(Origin { node: *node, start: 0 })),
-            Inline::Break,
-            Inline::Text("\ncd".into(), Some(Origin { node: *node, start: 3 })),
-        ])
-    );
+    // Prose is kept as it is, newlines included.
+    assert_eq!(**i, Inline::Text("ab\n\ncd".into(), Some(Origin { node: *node, start: 0 })));
     let sw_core::Value::Inline(i) = e.cell_value(e.items()[1]).unwrap() else { panic!() };
     assert_eq!(**i, Inline::Text("x".into(), None));
 }

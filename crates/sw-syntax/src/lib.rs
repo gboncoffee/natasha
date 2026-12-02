@@ -142,4 +142,22 @@ button("Say hello world", command("echo hello world"));
         let err = parse_document(&mut g, "a;\n/* open").unwrap_err();
         assert_eq!(err.line, 2);
     }
+
+    #[test]
+    fn long_code_is_laid_out_on_lines() {
+        let printed = roundtrip(
+            "let rec len = fn(xs) match xs with | [] => 0 | Cons(_, r) => 1 + len(r) end end;\n\
+             [key(\"Enter\", insert(\"x\")), key(\"Backspace\", delete_backward()), key(\"Delete\", delete_forward())];\n\
+             f(1, 2);",
+        );
+        assert_eq!(
+            printed,
+            "let rec len = fn(xs)\n  match xs with\n  | [] => 0\n  | Cons(_, r) => 1 + len(r)\n  end\nend;\n\
+             [\n  key(\"Enter\", insert(\"x\")),\n  key(\"Backspace\", delete_backward()),\n  key(\"Delete\", delete_forward())\n];\n\
+             f(1, 2);\n"
+        );
+        for line in printed.lines() {
+            assert!(line.chars().count() <= printer::WIDTH, "{line}");
+        }
+    }
 }

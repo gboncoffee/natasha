@@ -186,7 +186,11 @@ fn builtin_info(ty: &TyCon) -> Option<TypeInfo> {
         TyCon::Event => TypeInfo {
             name: "Event".into(),
             params: 0,
-            ctors: vec![("Key".into(), vec![c(TyCon::Text)]), ("Click".into(), vec![c(TyCon::Text), c(TyCon::Int), c(TyCon::Position)])],
+            ctors: vec![
+                ("Key".into(), vec![c(TyCon::Text)]),
+                ("Click".into(), vec![c(TyCon::Text), c(TyCon::Int), c(TyCon::Position)]),
+                ("ClickOutside".into(), vec![c(TyCon::Text), c(TyCon::Int)]),
+            ],
         },
         TyCon::Motion => TypeInfo {
             name: "Motion".into(),

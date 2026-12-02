@@ -174,3 +174,16 @@ fn range_rects_cover_selected_lines() {
     assert_eq!(r[1][0], 0.0);
     assert_eq!(r[1][2], l.caret(4).0);
 }
+
+#[test]
+fn tabs_reach_tab_stops() {
+    let mut fs = fs();
+    let mono = SpanStyle { font: FontStyle { mono: true, ..Default::default() }, size: 16.0, color: [255; 4], background: None };
+    let l = TextLayout::new(&mut fs, &[Span { text: "\tx\nab\tx\n    x", style: mono }], 1000.0);
+    let x_after_tab = l.caret(1).0;
+    let space = l.caret(12).0 / 4.0;
+    assert!(x_after_tab > 0.0);
+    assert!((x_after_tab - 4.0 * space).abs() < 0.5, "{x_after_tab} vs {space}");
+    // "ab\t" also ends at the first tab stop.
+    assert!((l.caret(6).0 - x_after_tab).abs() < 0.5);
+}

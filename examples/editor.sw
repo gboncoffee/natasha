@@ -1,5 +1,5 @@
 title(1, /*The Software*/);
-/*This document is its own editor. No key does anything unless a cell of the document binds it: the bindings are the code cells shown as small gray chips. Moving the cursor onto code, or clicking it, opens its source right there; edits take effect while you type, and moving out closes it. Ctrl+E closes the source without moving (type then to add text after the code) or opens the source of the text under the cursor. Closing an empty source removes the cell.*/
+/*This document is its own editor. No key does anything unless a cell of the document binds it: the bindings are the code cells shown as small gray chips. Moving the cursor onto code, or clicking it, opens its source right there; edits take effect while you type, and moving out closes it. Ctrl+E closes the source and puts the cursor right after the code or opens the source of the text under the cursor. The cursor also stops between cells of code, where typing starts new text. Closing an empty source removes the cell.*/
 
 title(2, /*Typing*/);
 /*Every printable character is bound to inserting itself, by the code below.*/
@@ -8,12 +8,11 @@ let printable = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 
 map(fn(c) key(c, insert(c)) end, chars(printable));
 
 title(2, /*Editing and moving*/);
-/*Enter starts a new paragraph (Shift+Enter inserts a single line break, useful in code). Ctrl+Enter adds a new code cell after the cursor. Ctrl+Z and Ctrl+Y undo and redo, Ctrl+S saves and Ctrl+Q quits.
+/*Text is shown as it is written, like in a plain text editor: Enter starts a new line, and long lines wrap. Ctrl+Enter adds a new code cell after the cursor. Ctrl+Z and Ctrl+Y undo and redo, Ctrl+S saves and Ctrl+Q quits.
 
 Shift with the arrows, Home and End selects text; typing replaces the selection. Alt+Up and Alt+Down add a cursor on the line above or below, and every cursor types; Escape goes back to a single cursor.*/
 [
-  key("Enter", insert("\n\n")),
-  key("Shift+Enter", insert("\n")),
+  key("Enter", insert("\n")),
   key("Tab", insert("  ")),
   key("Backspace", delete_backward()),
   key("Delete", delete_forward()),
@@ -46,11 +45,12 @@ Shift with the arrows, Home and End selects text; typing replaces the selection.
 ];
 
 title(2, /*The mouse*/);
-/*The mouse is also the document's business: clicks arrive as events to the handler below, which gets the button (named like keys, with modifiers), the number of clicks and the position. A click places the cursor, Shift+click selects up to it and Alt+click adds a cursor. Other events pass on to the key bindings.*/
+/*The mouse is also the document's business: clicks arrive as events to the handler below, which gets the button (named like keys, with modifiers), the number of clicks and the position. A click places the cursor, Shift+click selects up to it, Alt+click adds a cursor, and a click outside the text leaves no cursor at all (as when the document opens). Other events pass on to the key bindings.*/
 on_event((), fn(state, ev) match ev with
   | Click("Left", _, p) => (state, move(To(p)))
   | Click("Shift+Left", _, p) => (state, extend(To(p)))
   | Click("Alt+Left", _, p) => (state, add_cursor(To(p)))
+  | ClickOutside("Left", _) => (state, no_cursor())
   | _ => (state, pass())
 end end);
 

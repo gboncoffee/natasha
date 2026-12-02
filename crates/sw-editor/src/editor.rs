@@ -29,22 +29,56 @@ pub struct SourceView {
 /// Geometry the host provides for vertical movement and visual lines.
 pub trait Layout {
     /// Position `delta` visual lines above (negative) or below (positive).
-    fn vertical(&self, block: usize, display: usize, delta: i32) -> Option<(usize, usize)>;
+    fn vertical(&self, view: &View, block: usize, display: usize, delta: i32) -> Option<(usize, usize)>;
     /// Display range of the visual line containing the position.
-    fn row_bounds(&self, block: usize, display: usize) -> Option<(usize, usize)>;
+    fn row_bounds(&self, view: &View, block: usize, display: usize) -> Option<(usize, usize)>;
 }
 
-/// Layout without geometry: blocks are lines.
+/// Layout without geometry (no wrapping): lines are the text's own lines,
+/// and columns are characters.
 pub struct NoLayout;
 
+/// `(start, end)` of each line of a block, `end` before its newline.
+fn hard_lines(view: &View, block: usize) -> Vec<(usize, usize)> {
+    let mut lines = vec![];
+    let mut start = 0;
+    for (i, c) in view.blocks[block].text().chars().enumerate() {
+        if c == '\n' {
+            lines.push((start, i));
+            start = i + 1;
+        }
+    }
+    lines.push((start, view.blocks[block].len));
+    lines
+}
+
 impl Layout for NoLayout {
-    fn vertical(&self, block: usize, display: usize, delta: i32) -> Option<(usize, usize)> {
-        let b = block as i64 + delta as i64;
-        (b >= 0).then_some((b as usize, display))
+    fn vertical(&self, view: &View, block: usize, display: usize, delta: i32) -> Option<(usize, usize)> {
+        let lines = hard_lines(view, block);
+        let line = lines.iter().position(|&(s, e)| display >= s && display <= e)?;
+        let column = display - lines[line].0;
+        let (block, lines, target) = match line as i64 + delta as i64 {
+            t if t < 0 => {
+                let b = block.checked_sub(1)?;
+                let l = hard_lines(view, b);
+                let last = l.len() - 1;
+                (b, l, last)
+            }
+            t if t as usize >= lines.len() => {
+                let b = block + 1;
+                if b >= view.blocks.len() {
+                    return None;
+                }
+                (b, hard_lines(view, b), 0)
+            }
+            t => (block, lines, t as usize),
+        };
+        let (s, e) = lines[target];
+        Some((block, (s + column).min(e)))
     }
 
-    fn row_bounds(&self, _: usize, _: usize) -> Option<(usize, usize)> {
-        None
+    fn row_bounds(&self, view: &View, block: usize, display: usize) -> Option<(usize, usize)> {
+        hard_lines(view, block).into_iter().find(|&(s, e)| display >= s && display <= e)
     }
 }
 
@@ -75,9 +109,6 @@ pub struct Editor {
     pub path: Option<PathBuf>,
     pub status: String,
     pub quit: bool,
-    /// A cell whose source was closed on purpose: the cursor rests on it
-    /// without reopening it, until it moves.
-    dismissed: Option<CellId>,
     /// State of each event handler of the document, kept in memory.
     handler_states: Vec<(Rc<Handler>, Value)>,
     /// The source buffer changed during the current action.
@@ -108,17 +139,13 @@ impl Editor {
             path,
             status: String::new(),
             quit: false,
-            dismissed: None,
             handler_states: vec![],
             source_dirty: false,
             view: View::default(),
             messages: channel(),
         };
+        // No cursor until the document places one (a click, a key).
         e.refresh();
-        if let Some(s) = e.view.stops.first() {
-            e.selections = vec![Selection::caret(s.pos)];
-        }
-        e.settle(true);
         e
     }
 
@@ -193,6 +220,7 @@ impl Editor {
             Pos::Source(_) => self.source.as_ref().map(|s| s.cell),
             Pos::Cell(c) => Some(c),
             Pos::Prose { node, .. } => self.engine.graph().cell_of(self.engine.doc(), node),
+            Pos::Gap(_) => None,
         }
     }
 
@@ -227,6 +255,12 @@ impl Editor {
             },
         };
         let event = data("Click", vec![Value::text(button), Value::Int(count as i64), Value::Pos(pos)]);
+        self.dispatch(event, layout)
+    }
+
+    /// Delivers a click outside the document's text (`ClickOutside`).
+    pub fn pointer_outside(&mut self, button: &str, count: u32, layout: &dyn Layout) -> bool {
+        let event = data("ClickOutside", vec![Value::text(button), Value::Int(count as i64)]);
         self.dispatch(event, layout)
     }
 
@@ -302,7 +336,37 @@ impl Editor {
         if std::mem::take(&mut self.source_dirty) {
             self.reparse();
         }
+        self.merge_prose();
         self.engine.end_group();
+    }
+
+    /// Merges prose cells that became adjacent and removes empty ones (the
+    /// cell whose source is open is left alone until it closes), moving
+    /// cursors along.
+    fn merge_prose(&mut self) {
+        let keep = self.source.as_ref().map(|s| s.cell);
+        let merges = self.engine.merge_adjacent_prose(keep);
+        let empty = self.engine.remove_empty_prose(keep);
+        if merges.is_empty() && empty.is_empty() {
+            return;
+        }
+        // Cursors in a removed empty cell go to the gap it leaves.
+        for r in &empty {
+            self.map(|q| match q {
+                Pos::Prose { node, .. } if node == r.node => Pos::Gap(r.after),
+                Pos::Cell(c) if c == r.cell => Pos::Gap(r.after),
+                q => q,
+            });
+        }
+        for m in &merges {
+            self.map(|q| match q {
+                Pos::Prose { node, offset } if node == m.removed_node => Pos::Prose { node: m.into, offset: m.offset + offset },
+                Pos::Cell(c) if c == m.removed => Pos::Prose { node: m.into, offset: m.offset },
+                q => q,
+            });
+        }
+        self.refresh();
+        self.normalize();
     }
 
     fn exec(&mut self, action: &Action, layout: &dyn Layout) {
@@ -316,6 +380,11 @@ impl Editor {
             Action::Move(m) => self.motion(*m, MotionKind::Move, layout),
             Action::Extend(m) => self.motion(*m, MotionKind::Extend, layout),
             Action::AddCursor(m) => self.motion(*m, MotionKind::Add, layout),
+            Action::NoCursor => {
+                self.selections.clear();
+                self.primary = 0;
+                self.settle(true);
+            }
             Action::SingleCursor => {
                 if let Some(s) = self.selections.get(self.primary).copied() {
                     self.selections = vec![s];
@@ -361,12 +430,12 @@ impl Editor {
             Motion::Up | Motion::Down => {
                 let (block, display) = self.location(p)?;
                 let delta = if m == Motion::Up { -1 } else { 1 };
-                let (b, d) = layout.vertical(block, display, delta)?;
+                let (b, d) = layout.vertical(&self.view, block, display, delta)?;
                 self.view.nearest(b, d).and_then(stop)
             }
             Motion::LineStart | Motion::LineEnd => {
                 let (block, display) = self.location(p)?;
-                let (lo, hi) = layout.row_bounds(block, display).unwrap_or((0, usize::MAX));
+                let (lo, hi) = layout.row_bounds(&self.view, block, display).unwrap_or((0, usize::MAX));
                 let row = self.view.stops.iter().filter(|s| s.block == block && s.display >= lo && s.display <= hi);
                 let s = if m == Motion::LineEnd { row.max_by_key(|s| s.display) } else { row.min_by_key(|s| s.display) };
                 s.map(|s| s.pos)
@@ -380,6 +449,23 @@ impl Editor {
     fn motion(&mut self, m: Motion, kind: MotionKind, layout: &dyn Layout) {
         let before = self.cursor();
         match kind {
+            // Without cursors, a motion starts one: where it leads from the
+            // start of the document (from its end for Left and Up).
+            MotionKind::Move | MotionKind::Extend if self.selections.is_empty() => {
+                let n = self.view.stops.len();
+                let at = match m {
+                    Motion::Left | Motion::Up => n.checked_sub(1).and_then(|i| self.view.stops.get(i)),
+                    _ => self.view.stops.first(),
+                }
+                .map(|s| s.pos);
+                let to = match m {
+                    Motion::Left | Motion::Right | Motion::Up | Motion::Down => at,
+                    _ => at.and_then(|p| self.target(p, m, layout)),
+                };
+                if let Some(p) = to {
+                    self.set_caret(p);
+                }
+            }
             MotionKind::Move => {
                 for i in 0..self.selections.len() {
                     let s = self.selections[i];
@@ -415,9 +501,6 @@ impl Editor {
             }
         }
         self.normalize();
-        if self.cursor() != before {
-            self.dismissed = None;
-        }
         let forward = match (before.and_then(|p| self.order(p)), self.cursor().and_then(|p| self.order(p))) {
             (Some(a), Some(b)) => b >= a,
             _ => true,
@@ -453,6 +536,7 @@ impl Editor {
                 _ => false,
             },
             Pos::Cell(c) => e.engine.cell_index(c).is_some() && e.order(p).is_some(),
+            Pos::Gap(after) => after.is_none_or(|c| e.engine.cell_index(c).is_some()) && e.order(p).is_some(),
         };
         let mut sels: Vec<(usize, usize, Selection)> = self
             .selections
@@ -492,9 +576,6 @@ impl Editor {
         self.selections = merged.into_iter().map(|(_, _, s)| s).collect();
         if self.selections.is_empty() {
             self.primary = 0;
-            if let Some(s) = self.view.stops.first() {
-                self.selections.push(Selection::caret(s.pos));
-            }
         } else {
             self.primary = new_primary.unwrap_or(self.selections.len() - 1);
         }
@@ -517,10 +598,17 @@ impl Editor {
     /// forward, at its end when moving back), and a source the main cursor
     /// left is closed.
     fn settle(&mut self, forward: bool) {
-        let Some(sel) = self.selections.get(self.primary).copied() else { return };
+        let Some(sel) = self.selections.get(self.primary).copied() else {
+            // No cursor: nothing is being edited.
+            if self.source.is_some() {
+                self.finish_source();
+                self.refresh();
+            }
+            return;
+        };
         match sel.head {
             Pos::Source(_) if self.source.is_some() => {}
-            Pos::Cell(c) if self.dismissed != Some(c) && sel.is_empty() => {
+            Pos::Cell(c) if sel.is_empty() => {
                 if self.source.as_ref().is_some_and(|s| s.cell != c) {
                     self.finish_source();
                 }
@@ -580,6 +668,22 @@ impl Editor {
                     Pos::Prose { node: m, offset: o } if m == node && o >= offset => Pos::Prose { node, offset: o + n },
                     q => q,
                 });
+            }
+            Pos::Gap(after) => {
+                // Text started between cells is a new prose cell there.
+                let index = match after {
+                    None => 0,
+                    Some(c) => match self.engine.cell_index(c) {
+                        Some(i) => i + 1,
+                        None => return,
+                    },
+                };
+                if self.engine.insert_items(index, &format!("/*{}*/", sw_syntax::escape_prose(t))).is_err() {
+                    return;
+                }
+                let Some((node, _)) = self.engine.prose_cell(self.engine.items()[index]) else { return };
+                let n = t.len();
+                self.map(|q| if q == p { Pos::Prose { node, offset: n } } else { q });
             }
             Pos::Cell(_) => {}
         }
@@ -654,21 +758,6 @@ impl Editor {
     }
 
     fn insert(&mut self, t: &str) {
-        // A single caret on a cell (its source closed): start new prose after it.
-        if self.selections.len() == 1
-            && let Some(Pos::Cell(cell)) = self.cursor()
-        {
-            let index = self.engine.cell_index(cell).map_or(usize::MAX, |i| i + 1).min(self.engine.items().len());
-            let src = format!("/*{}*/", sw_syntax::escape_prose(t));
-            if self.engine.insert_items(index, &src).is_ok() {
-                let item = self.engine.items()[index];
-                if let Node::ExprItem(node) = self.engine.graph().get(item) {
-                    self.set_caret(Pos::Prose { node: *node, offset: t.len() });
-                }
-                self.refresh();
-            }
-            return;
-        }
         for i in 0..self.selections.len() {
             let s = self.selections[i];
             if !s.is_empty() {
@@ -705,7 +794,7 @@ impl Editor {
                     if backward { prev_boundary(&text, offset) } else { next_boundary(&text, offset) }
                         .map(|o| Pos::Prose { node, offset: o })
                 }),
-                Pos::Cell(_) => None,
+                Pos::Cell(_) | Pos::Gap(_) => None,
             };
             if let Some(o) = other {
                 self.delete_between(s.head, o);
@@ -741,30 +830,44 @@ impl Editor {
         };
         self.source = Some(SourceView { cell, buffer, error: None });
         self.set_caret(Pos::Source(offset.unwrap_or(0)));
-        self.dismissed = None;
         self.refresh();
     }
 
     /// Closes the source on request, leaving the cursor on its cell (which
     /// stays closed until the cursor moves).
     fn close_source(&mut self) {
-        let Some(cell) = self.finish_source() else { return };
+        let Some(cell) = self.source.as_ref().map(|s| s.cell) else { return };
+        let prev = self.engine.cell_index(cell).and_then(|i| i.checked_sub(1)).map(|i| self.engine.items()[i]);
+        self.finish_source();
         self.refresh();
-        match self.engine.cell_index(cell).map(|_| Pos::Cell(cell)).filter(|p| self.order(*p).is_some()) {
-            Some(p) => {
-                self.set_caret(p);
-                self.dismissed = Some(cell);
-            }
-            None => match self.view.stops.first().map(|s| s.pos) {
-                Some(p) => {
-                    self.set_caret(p);
-                    if let Pos::Cell(c) = p {
-                        self.dismissed = Some(c);
-                    }
-                }
-                None => self.selections.clear(),
-            },
+        // The cursor goes right after the cell (or where it was, if removed).
+        let after = if self.engine.cell_index(cell).is_some() { Some(cell) } else { prev };
+        let p = self.after_cell(after);
+        match p.filter(|p| self.order(*p).is_some()) {
+            Some(p) => self.set_caret(p),
+            None => self.selections.clear(),
         }
+    }
+
+    /// The place right after a cell (`None`: the start of the document): the
+    /// start of the prose that follows, the end of the cell if it is prose,
+    /// or else the gap between cells.
+    fn after_cell(&self, cell: Option<CellId>) -> Option<Pos> {
+        let next = match cell {
+            None => 0,
+            Some(c) => self.engine.cell_index(c)? + 1,
+        };
+        if let Some(&n) = self.engine.items().get(next)
+            && let Some((node, _)) = self.engine.prose_cell(n)
+        {
+            return Some(Pos::Prose { node, offset: 0 });
+        }
+        if let Some(c) = cell
+            && let Some((node, text)) = self.engine.prose_cell(c)
+        {
+            return Some(Pos::Prose { node, offset: text.len() });
+        }
+        Some(Pos::Gap(cell))
     }
 
     /// Takes the source view down: an empty buffer removes its cell, one
@@ -823,8 +926,16 @@ impl Editor {
             Some(s) => Some(s.cell),
             None => self.cursor().and_then(|p| self.cell_of(p)),
         };
+        let gap = match self.cursor() {
+            Some(Pos::Gap(after)) => Some(after),
+            _ => None,
+        };
         self.finish_source();
-        let index = anchor_cell.and_then(|c| self.engine.cell_index(c)).map_or(usize::MAX, |i| i + 1);
+        let index = match gap {
+            Some(None) => 0,
+            Some(Some(c)) => self.engine.cell_index(c).map_or(usize::MAX, |i| i + 1),
+            None => anchor_cell.and_then(|c| self.engine.cell_index(c)).map_or(usize::MAX, |i| i + 1),
+        };
         let index = index.min(self.engine.items().len());
         if self.engine.insert_items(index, "();").is_err() {
             return;
@@ -832,7 +943,6 @@ impl Editor {
         let cell = self.engine.items()[index];
         self.source = Some(SourceView { cell, buffer: String::new(), error: None });
         self.set_caret(Pos::Source(0));
-        self.dismissed = None;
         self.refresh();
     }
 

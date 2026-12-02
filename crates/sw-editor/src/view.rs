@@ -42,6 +42,9 @@ pub enum BlockKind {
     Source,
     /// A row of chips standing for consecutive cells without visible content.
     Chips,
+    /// An empty line between two cells shown as blocks, where text can be
+    /// started (its only stop is a [`Pos::Gap`]).
+    Gap,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -117,6 +120,7 @@ impl View {
                 .max_by_key(|(_, o)| *o)
                 .map(|(i, _)| i),
             Pos::Cell(c) => self.stops.iter().position(|s| s.cell == c),
+            Pos::Gap(_) => None,
         }
     }
 
@@ -137,11 +141,40 @@ impl View {
     }
 }
 
+/// How a cell shows: as a chip, inside the running text, or as blocks.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Shape {
+    Chip,
+    Inline,
+    Block,
+}
+
+fn shape(engine: &Engine, cell: CellId, source: Option<&SourceView>) -> Shape {
+    if source.is_some_and(|s| s.cell == cell) || !engine.cell_errors(cell).is_empty() {
+        return Shape::Block;
+    }
+    match engine.graph().get(cell) {
+        Node::LetItem(_) | Node::TypeItem(_) => Shape::Chip,
+        _ => match engine.cell_value(cell) {
+            Some(Value::Unit | Value::Item(_)) => Shape::Chip,
+            Some(Value::Inline(_)) => Shape::Inline,
+            Some(v) => match v.as_list() {
+                Some(xs) if !xs.is_empty() && xs.iter().all(|x| matches!(x, Value::Item(_))) => Shape::Chip,
+                Some(xs) if !xs.is_empty() && xs.iter().all(|x| matches!(x, Value::Inline(_))) => Shape::Inline,
+                _ => Shape::Block,
+            },
+            None => Shape::Block,
+        },
+    }
+}
+
 enum Piece {
     Text { text: Rc<str>, origin: Option<Origin>, style: Style, cell: CellId },
     Chip { label: String, cell: CellId },
     /// A zero-width stop on a cell.
     Mark(CellId),
+    /// A zero-width stop between two cells.
+    Gap(Option<CellId>),
 }
 
 #[derive(Default)]
@@ -154,7 +187,17 @@ struct Builder {
 /// is shown as its editable source.
 pub fn build(engine: &Engine, source: Option<&SourceView>) -> View {
     let mut b = Builder::default();
+    // Between two cells that are not prose (and at the ends of the document)
+    // the cursor can stop, to start new text there.
+    let mut prev: Option<CellId> = None;
+    let mut prev_prose = false;
     for &cell in engine.items() {
+        let prose = engine.prose_cell(cell).is_some() && !source.is_some_and(|s| s.cell == cell);
+        if !prose && !prev_prose {
+            b.gap(prev, shape(engine, cell, source));
+        }
+        prev = Some(cell);
+        prev_prose = prose;
         let errors = engine.cell_errors(cell);
         let error_text = (!errors.is_empty())
             .then(|| errors.iter().map(|d| engine.format_diagnostic(cell, d)).collect::<Vec<_>>().join("; "));
@@ -181,6 +224,9 @@ pub fn build(engine: &Engine, source: Option<&SourceView>) -> View {
             _ => {}
         }
     }
+    if !prev_prose {
+        b.gap(prev, Shape::Block);
+    }
     b.flush_any();
     b.view
 }
@@ -195,6 +241,25 @@ fn items_label(items: &[&Item]) -> String {
 }
 
 impl Builder {
+    /// A gap stop before a cell of the given shape: inside the current row
+    /// of chips or text when the cell continues it, else a line of its own.
+    fn gap(&mut self, after: Option<CellId>, next: Shape) {
+        let continues = match next {
+            Shape::Chip => self.has_chips(),
+            Shape::Inline => !self.para.is_empty() && !self.has_chips(),
+            Shape::Block => false,
+        };
+        if continues {
+            self.para.push(Piece::Gap(after));
+            return;
+        }
+        self.flush_any();
+        let block = self.view.blocks.len();
+        let cell = after.unwrap_or_default();
+        self.view.stops.push(Stop { block, display: 0, pos: Pos::Gap(after), cell });
+        self.view.blocks.push(ViewBlock { kind: BlockKind::Gap, runs: vec![], len: 0 });
+    }
+
     fn has_chips(&self) -> bool {
         self.para.iter().any(|p| matches!(p, Piece::Chip { .. }))
     }
@@ -225,8 +290,13 @@ impl Builder {
             Value::Unit => self.chip("()".into(), cell),
             Value::Item(i) => self.chip(items_label(&[i]), cell),
             Value::Inline(i) => {
+                // Text ends a row of chips: flush it first, so that `start`
+                // indexes this text's pieces.
+                if self.has_chips() {
+                    self.flush(BlockKind::Chips);
+                }
                 let start = self.para.len();
-                self.inline(i, cell, Style::default(), true);
+                self.inline(i, cell, Style::default());
                 self.ensure_stop(start, cell);
             }
             Value::Block(bl) => {
@@ -235,7 +305,7 @@ impl Builder {
                     Block::Heading(l, i) => (BlockKind::Heading(*l), i),
                     Block::Paragraph(i) => (BlockKind::Paragraph, i),
                 };
-                self.inline(inline, cell, Style::default(), false);
+                self.inline(inline, cell, Style::default());
                 self.ensure_stop(0, cell);
                 self.flush(kind);
             }
@@ -272,26 +342,19 @@ impl Builder {
         }
     }
 
-    fn inline(&mut self, i: &Inline, cell: CellId, style: Style, breaks: bool) {
+    fn inline(&mut self, i: &Inline, cell: CellId, style: Style) {
         match i {
             Inline::Text(t, origin) => {
                 let style = Style { computed: origin.is_none(), ..style };
                 self.push(Piece::Text { text: t.clone(), origin: *origin, style, cell });
             }
-            Inline::Break => {
-                if breaks {
-                    self.flush_any();
-                } else {
-                    self.push(Piece::Text { text: " ".into(), origin: None, style, cell });
-                }
-            }
-            Inline::Italic(xs) => xs.iter().for_each(|x| self.inline(x, cell, Style { italic: true, ..style }, breaks)),
-            Inline::Bold(xs) => xs.iter().for_each(|x| self.inline(x, cell, Style { bold: true, ..style }, breaks)),
+            Inline::Italic(xs) => xs.iter().for_each(|x| self.inline(x, cell, Style { italic: true, ..style })),
+            Inline::Bold(xs) => xs.iter().for_each(|x| self.inline(x, cell, Style { bold: true, ..style })),
             Inline::Code(c) => {
                 let style = Style { code: true, computed: true, ..style };
                 self.push(Piece::Text { text: c.clone(), origin: None, style, cell });
             }
-            Inline::Seq(xs) => xs.iter().for_each(|x| self.inline(x, cell, style, breaks)),
+            Inline::Seq(xs) => xs.iter().for_each(|x| self.inline(x, cell, style)),
         }
     }
 
@@ -329,45 +392,37 @@ impl Builder {
         }
     }
 
-    /// Lays out the pending pieces as one block, collapsing whitespace runs
-    /// into one space and recording the stops.
+    /// Lays out the pending pieces as one block, recording the stops. Text
+    /// is shown as it is, like in a plain text editor: every space and
+    /// newline counts.
     fn flush(&mut self, kind: BlockKind) {
         let pieces = std::mem::take(&mut self.para);
         let block = self.view.blocks.len();
-        let mut out = Layout { block, runs: vec![], stops: vec![], computed: vec![], len: 0, pending: None, at_start: true };
+        let mut out = Layout { block, runs: vec![], stops: vec![], computed: vec![], len: 0 };
         for p in &pieces {
             match p {
                 Piece::Text { text, origin, style, cell } => {
                     for (i, ch) in text.char_indices() {
                         let pos = origin.map(|o| Pos::Prose { node: o.node, offset: o.start + i });
-                        if ch.is_whitespace() {
-                            if out.pending.is_none() && !out.at_start {
-                                out.pending = Some((*style, pos, *cell));
-                            }
-                        } else {
-                            out.emit_pending();
-                            out.char(ch, *style, pos, *cell);
-                            out.at_start = false;
-                        }
+                        out.char(ch, *style, pos, *cell);
                     }
                     if let Some(o) = origin {
                         out.stop(Pos::Prose { node: o.node, offset: o.start + text.len() }, *cell);
                     }
                 }
                 Piece::Chip { label, cell } => {
-                    out.emit_pending();
+                    // Chips are separated by a plain space.
+                    if out.len > 0 {
+                        out.char(' ', Style::default(), None, *cell);
+                    }
                     out.stop(Pos::Cell(*cell), *cell);
-                    // Padded inside (the chip's background) and separated by a plain space.
+                    // Padded inside (the chip's background).
                     for ch in format!(" {label} ").chars() {
                         out.char(ch, Style { chip: true, code: true, computed: true, ..Style::default() }, None, *cell);
                     }
-                    out.at_start = false;
-                    out.pending = Some((Style::default(), None, *cell));
                 }
-                Piece::Mark(cell) => {
-                    out.emit_pending();
-                    out.stop(Pos::Cell(*cell), *cell);
-                }
+                Piece::Mark(cell) => out.stop(Pos::Cell(*cell), *cell),
+                Piece::Gap(after) => out.stop(Pos::Gap(*after), after.unwrap_or_default()),
             }
         }
         if out.len > 0 || !out.stops.is_empty() {
@@ -384,8 +439,6 @@ struct Layout {
     stops: Vec<Stop>,
     computed: Vec<CellSpan>,
     len: usize,
-    pending: Option<(Style, Option<Pos>, CellId)>,
-    at_start: bool,
 }
 
 impl Layout {
@@ -395,8 +448,8 @@ impl Layout {
         // position is at the same place.
         if let Some(last) = self.stops.last_mut()
             && last.display == self.len
-            && !matches!(pos, Pos::Cell(_))
-            && !matches!(last.pos, Pos::Cell(_))
+            && !matches!(pos, Pos::Cell(_) | Pos::Gap(_))
+            && !matches!(last.pos, Pos::Cell(_) | Pos::Gap(_))
         {
             // Two stops at the same place: keep the earliest source position.
             if let (Pos::Prose { node: a, offset: x }, Pos::Prose { node: b, offset: y }) = (last.pos, pos)
@@ -425,11 +478,5 @@ impl Layout {
             _ => self.runs.push(Run { text: ch.to_string(), style }),
         }
         self.len += 1;
-    }
-
-    fn emit_pending(&mut self) {
-        if let Some((style, pos, cell)) = self.pending.take() {
-            self.char(' ', style, pos, cell);
-        }
     }
 }
