@@ -783,6 +783,13 @@ impl<'a> Machine<'a> {
                 }
                 _ => fail(span, "bad arguments to `write_file`"),
             },
+            Value::Builtin(Builtin::Rename) => match args.as_slice() {
+                [Value::Text(p)] if !p.is_empty() => {
+                    let path = crate::files::resolve(self.base_dir.as_deref(), &p.to_string());
+                    Ok(Value::Action(Rc::new(crate::value::Action::Rename(path.into()))))
+                }
+                _ => fail(span, "`rename` needs a name"),
+            },
             Value::Builtin(Builtin::Command) => match args.as_slice() {
                 [Value::Text(c), Value::Text(p)] => {
                     let p = p.to_string();

@@ -533,7 +533,7 @@ fn visiting_a_document_and_returning() {
     assert!(e.engine.diagnostics().is_empty(), "{:?}", e.engine.diagnostics());
     assert!(e.click("Other", &NoLayout));
     assert_eq!(e.depth(), 1);
-    assert!(e.path.as_ref().unwrap().ends_with("other.sw"), "{:?}", e.path);
+    assert!(e.name.as_ref().unwrap().ends_with("other.sw"), "{:?}", e.name);
     // The visited document is edited and saved; going back, what uses it follows.
     e.run(&Action::Move(Motion::DocStart), &NoLayout);
     assert!(e.key("F1", &NoLayout));
@@ -544,12 +544,12 @@ fn visiting_a_document_and_returning() {
     e.engine.update();
     assert!(e.key("Ctrl+S", &NoLayout));
     assert!(e.key("F1", &NoLayout));
-    assert!(e.path.as_ref().unwrap().ends_with("doc.sw"));
+    assert!(e.name.as_ref().unwrap().ends_with("doc.sw"));
     assert!(e.engine.document().to_markdown().contains("2 : Int"), "{}", e.engine.document().to_markdown());
     // A document that does not exist yet is a new one.
     assert!(e.click("New", &NoLayout));
     assert!(e.engine.items().is_empty());
-    assert!(e.path.as_ref().unwrap().ends_with("new.sw"));
+    assert!(e.name.as_ref().unwrap().ends_with("new.sw"));
     assert!(e.status.starts_with("visiting"), "{}", e.status);
     // It has no keys of its own: returning is up to the documents.
     e.run(&Action::Return, &NoLayout);
@@ -658,6 +658,30 @@ fn running_a_command_in_a_window_of_its_own() {
         w.poll();
     }
     assert!(w.view().plain().contains("Run again"));
+}
+
+#[test]
+fn renaming_a_document_moves_where_it_lives() {
+    let dir = std::env::temp_dir().join(format!("sw-editor-rename-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let doc = dir.join("doc.sw");
+    std::fs::write(&doc, "let fs = import \"std/fs\";\nbutton(\"Anon\", rename(\"mem:renamed/doc\"));\nbutton(\"Save\", save());\nfs.read_or(\"./note\", \"none\");\n").unwrap();
+    std::fs::write(dir.join("note"), "on disk").unwrap();
+    let mut e = Editor::open(&doc).unwrap();
+    assert!(e.engine.document().to_markdown().contains("on disk"));
+    assert!(e.click("Anon", &NoLayout));
+    assert_eq!(e.name.as_deref(), Some(std::path::Path::new("mem:renamed/doc")));
+    // Relative names are now next to the new name: in memory.
+    assert!(e.engine.document().to_markdown().contains("none"), "{}", e.engine.document().to_markdown());
+    sw_core::files::write(std::path::Path::new("mem:renamed/note"), b"in memory").unwrap();
+    e.poll();
+    assert!(e.engine.document().to_markdown().contains("in memory"));
+    // Saving keeps it in memory; the file on disk is left alone.
+    let before = std::fs::read_to_string(&doc).unwrap();
+    assert!(e.click("Save", &NoLayout));
+    assert_eq!(std::fs::read_to_string(&doc).unwrap(), before);
+    assert_eq!(sw_core::files::read_text(std::path::Path::new("mem:renamed/doc")).unwrap(), e.engine.source());
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 // ------------------------------------------------------- structural editing

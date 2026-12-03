@@ -196,6 +196,9 @@ pub enum Action {
     Copy,
     Cut,
     Paste,
+    /// Give the document being edited another name: where it is saved, and
+    /// where its relative names are found (absolute, or with a protocol).
+    Rename(Rc<std::path::Path>),
     /// Edit a document (a file, absolute) in a new window.
     OpenWindow(Rc<std::path::Path>),
 }
@@ -600,6 +603,7 @@ impl fmt::Display for Action {
             Action::Either(a, b) => return write!(f, "either({a}, {b})"),
             Action::Visit(p) => return write!(f, "visit({})", sw_syntax::escape_str(&p.to_string_lossy())),
             Action::Return => "return",
+            Action::Rename(p) => return write!(f, "rename({})", sw_syntax::escape_str(&p.to_string_lossy())),
             Action::Copy => "copy",
             Action::Cut => "cut",
             Action::Paste => "paste",

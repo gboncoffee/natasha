@@ -386,3 +386,42 @@ fn anonymous_files_live_in_memory() {
     assert_eq!(val(&e, 2), "5");
     assert_eq!(last("let m = import \"mem:test/doc\"; m.n + 1;"), "6");
 }
+
+#[test]
+fn names_pick_their_backend() {
+    use std::path::Path;
+    use sw_core::files;
+    let d = dir(&[("a.txt", "disk")]);
+    let on_disk = format!("file:{}", d.join("a.txt").display());
+    assert_eq!(files::read_text(Path::new(&on_disk)).unwrap(), "disk");
+    assert_eq!(files::protocol(Path::new("mem:x")).as_deref(), Some("mem"));
+    // A name with an unknown protocol is a file on disk like any other.
+    assert_eq!(files::protocol(Path::new("notes:x")), None);
+    // Names with a protocol are absolute, and normalized.
+    assert_eq!(files::resolve(Some(Path::new("mem:a/b")), "../c/./d"), Path::new("mem:a/c/d"));
+    assert_eq!(files::resolve(Some(Path::new("/x")), "mem:y"), Path::new("mem:y"));
+    // Relative names of an anonymous document stay anonymous.
+    files::write(Path::new("mem:names/lib.sw"), b"let k = 3;").unwrap();
+    files::write(Path::new("mem:names/doc.sw"), b"let lib = import \"./lib\";\nlib.k + 1;").unwrap();
+    let e = sw_core::Engine::open(Path::new("mem:names/doc.sw")).unwrap();
+    assert!(e.diagnostics().is_empty(), "{:?}", e.diagnostics());
+    assert_eq!(val(&e, 1), "4");
+    // Custom backends.
+    struct Upper;
+    impl files::Backend for Upper {
+        fn read(&self, path: &Path) -> std::io::Result<Vec<u8>> {
+            Ok(path.to_string_lossy().to_uppercase().into_bytes())
+        }
+        fn write(&self, _: &Path, _: &[u8]) -> std::io::Result<()> {
+            Err(std::io::ErrorKind::PermissionDenied.into())
+        }
+        fn append(&self, _: &Path, _: &[u8]) -> std::io::Result<()> {
+            Err(std::io::ErrorKind::PermissionDenied.into())
+        }
+        fn stamp(&self, _: &Path) -> Option<files::Stamp> {
+            Some(files::Stamp { len: 0, modified: None, version: 0 })
+        }
+    }
+    files::register("upper", std::sync::Arc::new(Upper));
+    assert_eq!(last("let fs = import \"std/fs\"; fs.read_or(\"upper:hi\", \"\");"), "\"UPPER:HI\"");
+}

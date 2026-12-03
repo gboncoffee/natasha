@@ -462,7 +462,7 @@ impl eframe::App for App {
         }
         let mut windows = std::mem::take(&mut self.windows);
         windows.retain_mut(|(id, pane)| {
-            let title = format!("The Software — {}", pane.editor.path.as_ref().map_or("(no file)".into(), |p| p.display().to_string()));
+            let title = format!("The Software — {}", pane.editor.name.as_ref().map_or("(no file)".into(), |p| p.display().to_string()));
             let builder = egui::ViewportBuilder::default().with_inner_size([760.0, 640.0]).with_title(title);
             ctx.show_viewport_immediate(*id, builder, |ui, _| {
                 self.swap(pane);
@@ -500,7 +500,7 @@ impl App {
 
         Panel::bottom("status").show(ui, |ui| {
             ui.horizontal(|ui| {
-                let path = self.editor.path.as_ref().map_or("(no file)".into(), |p| p.display().to_string());
+                let path = self.editor.name.as_ref().map_or("(no file)".into(), |p| p.display().to_string());
                 ui.colored_label(palette::COMMENT, path);
                 let depth = self.editor.depth();
                 if depth > 0 {

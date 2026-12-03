@@ -46,6 +46,7 @@ let copy = builtin.copy;
 let cut = builtin.cut;
 let paste = builtin.paste;
 let open_window = builtin.open_window;
+let rename = builtin.rename;
 let toggle_source = builtin.toggle_source;
 let new_code_cell = builtin.new_code_cell;
 let expansion = builtin.expansion;

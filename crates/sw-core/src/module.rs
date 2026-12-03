@@ -71,11 +71,10 @@ pub fn key_of(path: &str, base: Option<&Path>) -> ModKey {
     if path == "builtin" {
         return ModKey::Builtin;
     }
-    // An anonymous document (see `files`): in memory, by its name.
-    if path.starts_with("mem:") {
-        return ModKey::File(PathBuf::from(if path.ends_with(".sw") { path.to_string() } else { format!("{path}.sw") }));
-    }
-    let mut p = if path.starts_with('/') {
+    // A name with a protocol (see `files`) is absolute.
+    let mut p = if crate::files::protocol(Path::new(path)).is_some() {
+        PathBuf::from(path)
+    } else if path.starts_with('/') {
         PathBuf::from(path)
     } else if path.starts_with("./") || path.starts_with("../") {
         base.map_or_else(PathBuf::new, Path::to_path_buf).join(path)
@@ -86,6 +85,9 @@ pub fn key_of(path: &str, base: Option<&Path>) -> ModKey {
         let mut s = OsString::from(p);
         s.push(".sw");
         p = PathBuf::from(s);
+    }
+    if crate::files::protocol(&p).is_some() {
+        return ModKey::File(crate::files::normalize(&p));
     }
     ModKey::File(std::fs::canonicalize(&p).unwrap_or(p))
 }

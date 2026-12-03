@@ -251,16 +251,29 @@ impl Engine {
     /// Reads, parses and evaluates the document in the file `path`.
     pub fn open(path: &Path) -> Result<Engine, String> {
         let src = crate::files::read_text(path)?;
-        let dir = if crate::files::is_memory(path) {
-            None
-        } else {
-            std::fs::canonicalize(path).ok().and_then(|p| p.parent().map(Path::to_path_buf))
-        };
+        let dir = crate::files::dir_of(path);
         Engine::load_in(&src, dir).map_err(|e| format!("{}:{e}", path.display()))
     }
 
     pub fn base_dir(&self) -> Option<&Path> {
         self.base_dir.as_deref()
+    }
+
+    /// Moves the document to another directory: its relative names (imports,
+    /// loads, files) are found there from now on.
+    pub fn set_base_dir(&mut self, dir: Option<PathBuf>) {
+        if dir != self.base_dir {
+            self.base_dir = dir;
+            // Everything is resolved and evaluated again (modules and files
+            // are found anew).
+            self.dirty.extend(self.items().to_vec());
+            for c in self.items().to_vec() {
+                if let Some(st) = self.cells.get_mut(&c) {
+                    st.value_inputs = None;
+                }
+            }
+            self.update();
+        }
     }
 
     pub fn graph(&self) -> &Graph {

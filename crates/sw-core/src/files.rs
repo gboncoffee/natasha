@@ -1,86 +1,203 @@
-//! Files read during evaluation. A file read by a cell is one of its inputs,
-//! like a dependency: when the file changes, the cell is evaluated again.
+//! Files, by name. A document, a module or a file read by a cell is named
+//! by a path, and the name decides where it lives: like Emacs' TRAMP, a
+//! name starting with `protocol:` is handled by the backend of that
+//! protocol, and any other name is a file on disk.
 //!
-//! Files whose path starts with `mem:` (`mem:notes`, `mem:out/ls.log`) are
-//! *anonymous*: they live in memory, shared by the whole program (every
-//! window, commands writing to them), and are never saved to disk. They are
-//! files like any other otherwise: read, written, loaded or edited as
-//! documents.
+//! * `mem:notes`, `mem:run/ls.log`: *anonymous* files, in memory, shared by
+//!   the whole program (every window, commands writing to them), never
+//!   written to disk;
+//! * `file:/etc/hosts`: a file on disk, explicitly;
+//! * anything else: a file on disk.
+//!
+//! More backends can be added with [`register`]. Names with a protocol are
+//! absolute: a relative name (`./x`) read from a document named
+//! `mem:a/doc.sw` is `mem:a/x`.
+//!
+//! A file read by a cell is one of its inputs, like a dependency: when the
+//! file changes, the cell is evaluated again.
 
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
-use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex};
+use std::io;
+use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex, RwLock};
 use std::time::SystemTime;
 
 use rustc_hash::FxHasher;
-
-/// The anonymous files: their bytes and how many times they were written.
-static MEMORY: LazyLock<Mutex<HashMap<PathBuf, (Vec<u8>, u64)>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
-
-/// Whether a path is that of an anonymous file.
-pub fn is_memory(path: &Path) -> bool {
-    path.to_str().is_some_and(|p| p.starts_with("mem:"))
-}
-
-/// Whether a file exists (an anonymous one once it was written).
-pub fn exists(path: &Path) -> bool {
-    if is_memory(path) { MEMORY.lock().unwrap().contains_key(path) } else { path.exists() }
-}
-
-/// Writes a whole file.
-pub fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    if is_memory(path) {
-        let mut m = MEMORY.lock().unwrap();
-        let e = m.entry(path.to_path_buf()).or_default();
-        e.0 = bytes.to_vec();
-        e.1 += 1;
-        return Ok(());
-    }
-    std::fs::write(path, bytes)
-}
-
-/// Adds bytes at the end of a file.
-pub fn append(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    if is_memory(path) {
-        let mut m = MEMORY.lock().unwrap();
-        let e = m.entry(path.to_path_buf()).or_default();
-        e.0.extend_from_slice(bytes);
-        e.1 += 1;
-        return Ok(());
-    }
-    use std::io::Write;
-    std::fs::OpenOptions::new().append(true).create(true).open(path)?.write_all(bytes)
-}
-
-/// Reads a whole file.
-pub fn read(path: &Path) -> std::io::Result<Vec<u8>> {
-    if is_memory(path) {
-        let m = MEMORY.lock().unwrap();
-        return m.get(path).map(|e| e.0.clone()).ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound));
-    }
-    std::fs::read(path)
-}
 
 /// Cheap summary of a file's state, compared before reading it again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Stamp {
     pub len: u64,
     pub modified: Option<SystemTime>,
-    /// Writes of an anonymous file.
+    /// For backends without modification times: a counter of writes.
     pub version: u64,
 }
 
 impl Stamp {
     pub fn of(path: &Path) -> Option<Stamp> {
-        if is_memory(path) {
-            let m = MEMORY.lock().unwrap();
-            let (bytes, version) = m.get(path)?;
-            return Some(Stamp { len: bytes.len() as u64, modified: None, version: *version });
-        }
-        let m = std::fs::metadata(path).ok()?;
+        let (b, p) = backend(path);
+        b.stamp(&p)
+    }
+}
+
+/// Where the files of a protocol live. Paths given to a backend are the
+/// whole names, protocol included.
+pub trait Backend: Send + Sync {
+    fn read(&self, path: &Path) -> io::Result<Vec<u8>>;
+    fn write(&self, path: &Path, bytes: &[u8]) -> io::Result<()>;
+    /// Adds bytes at the end of the file (creating it).
+    fn append(&self, path: &Path, bytes: &[u8]) -> io::Result<()>;
+    /// `None` when the file does not exist.
+    fn stamp(&self, path: &Path) -> Option<Stamp>;
+}
+
+/// Files on disk (`file:` names, and names without a protocol).
+struct Disk;
+
+fn on_disk(path: &Path) -> &Path {
+    path.to_str().and_then(|p| p.strip_prefix("file:")).map_or(path, Path::new)
+}
+
+impl Backend for Disk {
+    fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
+        std::fs::read(on_disk(path))
+    }
+
+    fn write(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        std::fs::write(on_disk(path), bytes)
+    }
+
+    fn append(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        use std::io::Write;
+        std::fs::OpenOptions::new().append(true).create(true).open(on_disk(path))?.write_all(bytes)
+    }
+
+    fn stamp(&self, path: &Path) -> Option<Stamp> {
+        let m = std::fs::metadata(on_disk(path)).ok()?;
         Some(Stamp { len: m.len(), modified: m.modified().ok(), version: 0 })
     }
+}
+
+/// Anonymous files (`mem:` names): their bytes and how many times they were written.
+#[derive(Default)]
+struct Memory(Mutex<HashMap<PathBuf, (Vec<u8>, u64)>>);
+
+impl Backend for Memory {
+    fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
+        let m = self.0.lock().unwrap();
+        m.get(path).map(|e| e.0.clone()).ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
+    }
+
+    fn write(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        let mut m = self.0.lock().unwrap();
+        let e = m.entry(path.to_path_buf()).or_default();
+        e.0 = bytes.to_vec();
+        e.1 += 1;
+        Ok(())
+    }
+
+    fn append(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        let mut m = self.0.lock().unwrap();
+        let e = m.entry(path.to_path_buf()).or_default();
+        e.0.extend_from_slice(bytes);
+        e.1 += 1;
+        Ok(())
+    }
+
+    fn stamp(&self, path: &Path) -> Option<Stamp> {
+        let m = self.0.lock().unwrap();
+        let (bytes, version) = m.get(path)?;
+        Some(Stamp { len: bytes.len() as u64, modified: None, version: *version })
+    }
+}
+
+type Backends = HashMap<String, Arc<dyn Backend>>;
+
+static BACKENDS: LazyLock<RwLock<Backends>> = LazyLock::new(|| {
+    let mut b: Backends = HashMap::new();
+    b.insert("mem".into(), Arc::new(Memory::default()));
+    b.insert("file".into(), Arc::new(Disk));
+    RwLock::new(b)
+});
+
+/// Makes names starting with `protocol:` files of `backend`.
+pub fn register(protocol: &str, backend: Arc<dyn Backend>) {
+    BACKENDS.write().unwrap().insert(protocol.to_string(), backend);
+}
+
+/// The protocol of a name, if it has one with a backend.
+pub fn protocol(path: &Path) -> Option<String> {
+    let s = path.to_str()?;
+    let (proto, _) = s.split_once(':')?;
+    let valid = !proto.is_empty() && proto.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    (valid && BACKENDS.read().unwrap().contains_key(proto)).then(|| proto.to_string())
+}
+
+/// The backend of a name, and the name as the backend knows it (normalized).
+fn backend(path: &Path) -> (Arc<dyn Backend>, PathBuf) {
+    match protocol(path) {
+        Some(p) => (BACKENDS.read().unwrap()[&p].clone(), normalize(path)),
+        None => (Arc::new(Disk), path.to_path_buf()),
+    }
+}
+
+/// Whether a name is that of an anonymous file (in memory).
+pub fn is_memory(path: &Path) -> bool {
+    protocol(path).as_deref() == Some("mem")
+}
+
+/// Removes `.` and resolves `..` in a name with a protocol (they have no
+/// file system to do it).
+pub fn normalize(path: &Path) -> PathBuf {
+    if protocol(path).is_none() {
+        return path.to_path_buf();
+    }
+    let mut out: Vec<&std::ffi::OsStr> = vec![];
+    for c in path.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir if out.len() > 1 => {
+                out.pop();
+            }
+            Component::ParentDir => {}
+            other => out.push(other.as_os_str()),
+        }
+    }
+    let mut p = PathBuf::new();
+    out.iter().for_each(|c| p.push(c));
+    p
+}
+
+/// Whether a file exists.
+pub fn exists(path: &Path) -> bool {
+    Stamp::of(path).is_some()
+}
+
+/// Writes a whole file.
+pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let (b, p) = backend(path);
+    b.write(&p, bytes)
+}
+
+/// Adds bytes at the end of a file.
+pub fn append(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let (b, p) = backend(path);
+    b.append(&p, bytes)
+}
+
+/// Reads a whole file.
+pub fn read(path: &Path) -> io::Result<Vec<u8>> {
+    let (b, p) = backend(path);
+    b.read(&p)
+}
+
+/// The directory of a document named `name`, where its relative names are.
+pub fn dir_of(name: &Path) -> Option<PathBuf> {
+    if protocol(name).is_some() {
+        return name.parent().map(Path::to_path_buf);
+    }
+    std::fs::canonicalize(name).ok().unwrap_or_else(|| name.to_path_buf()).parent().map(Path::to_path_buf)
 }
 
 /// A file read during an evaluation, and what was found.
@@ -112,11 +229,11 @@ pub fn hash_result(r: &Result<String, String>) -> u64 {
 /// Resolves `path` against `base` (the directory of the module reading it).
 pub fn resolve(base: Option<&Path>, path: &str) -> PathBuf {
     let p = Path::new(path);
-    if is_memory(p) {
-        return p.to_path_buf();
+    if protocol(p).is_some() {
+        return normalize(p);
     }
     match base {
-        Some(b) if p.is_relative() => b.join(p),
+        Some(b) if p.is_relative() => normalize(&b.join(p)),
         _ => p.to_path_buf(),
     }
 }

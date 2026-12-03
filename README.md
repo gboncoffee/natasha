@@ -316,6 +316,7 @@ actions when the user presses the key or button.
 | `key`, `button` | `(Text, Action) -> Item` |
 | `command` | `(Text, Text) -> Action` (run a shell command, writing its output to the file as it comes: a cell reading the file follows it live; `""`: the last line of the output shows in the status bar) |
 | `open_window` | `Doc -> Action` (edit a document in a new window) |
+| `rename` | `Text -> Action` (give the document another name, see [Names and backends](#names-and-backends)) |
 | `inline_button` | `(Text, Action) -> Inline` (a button inside the text) |
 | `copy`, `cut`, `paste` | `() -> Action` |
 | `export` | `(Text, List<Content> -> Text) -> Action` (render the document with a backend into a file) |
@@ -355,12 +356,28 @@ The rich text builtins are only typography: fonts, sizes, styles and colors
 `title(level, body)` (a paragraph of large bold text) and `code(text)`
 (monospace, colored, on a lifted background).
 
-Files whose path starts with `mem:` (`mem:notes`, `mem:run/ls.log`) are
-**anonymous**: they live in memory, shared by every window, and are never
-written to disk. Otherwise they are files like any other: read, written,
-loaded, imported or edited as documents (saving an anonymous document keeps
-it in memory). `command("make", "mem:build")` with a cell reading
-`mem:build` shows the build's output as it runs.
+### Names and backends
+
+Documents, modules and files are identified by their **name**, a path, and
+the name decides where they live. As with Emacs' TRAMP, a name starting
+with `protocol:` belongs to the backend of that protocol; any other name is
+a file on disk:
+
+* `mem:notes`, `mem:run/ls.log`: **anonymous** files, in memory, shared by
+  every window, never written to disk;
+* `file:/etc/hosts`: a file on disk, explicitly.
+
+Everything that reads, writes, saves, imports, loads or visits uses the
+name, so naming something `mem:foo` is all it takes for it to have no
+counterpart on disk. Names with a protocol are absolute: in a document named
+`mem:a/doc.sw`, `./x` is `mem:a/x`. `rename(name)` gives the document being
+edited another name: it is saved there from then on, and its relative names
+are found next to it (`rename("mem:scratch")` detaches a document from its
+file). Backends for other protocols are added from Rust with
+`sw_core::files::register`.
+
+`command("make", "mem:build")` with a cell reading `mem:build` shows the
+build's output as it runs.
 
 `read_file` runs while the document is evaluated, and the file becomes an
 input of the cell that read it, like a dependency: when the file changes on

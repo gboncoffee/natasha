@@ -53,6 +53,7 @@ builtins! {
     // ---- actions
     Command => "command",
     OpenWindow => "open_window",
+    Rename => "rename",
     InlineButton => "inline_button",
     Copy => "copy",
     Cut => "cut",
@@ -171,6 +172,7 @@ impl Builtin {
             Builtin::Insert => f(vec![c(Text)], c(Action)),
             Builtin::Command => f(vec![c(Text), c(Text)], c(Action)),
             Builtin::OpenWindow => f(vec![c(Doc)], c(Action)),
+            Builtin::Rename => f(vec![c(Text)], c(Action)),
             Builtin::InlineButton => f(vec![c(Text), c(Action)], c(Inline)),
             Builtin::Seq => f(vec![list(c(Action))], c(Action)),
             Builtin::Move | Builtin::Extend | Builtin::AddCursor => f(vec![c(Motion)], c(Action)),

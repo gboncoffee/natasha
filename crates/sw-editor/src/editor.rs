@@ -111,7 +111,9 @@ pub struct Editor {
     pub structure: Option<StructView>,
     /// Index of the selected suggestion (see [`Editor::suggestions`]).
     suggestion: usize,
-    pub path: Option<PathBuf>,
+    /// The document's name: where it is saved (see `sw_core::files`: a
+    /// name with a protocol, like `mem:notes`, picks where it lives).
+    pub name: Option<PathBuf>,
     pub status: String,
     pub quit: bool,
     /// State of each event handler of the document, kept in memory.
@@ -145,7 +147,7 @@ fn data(ctor: &str, fields: Vec<Value>) -> Value {
 }
 
 impl Editor {
-    pub fn new(engine: Engine, path: Option<PathBuf>) -> Editor {
+    pub fn new(engine: Engine, name: Option<PathBuf>) -> Editor {
         let mut e = Editor {
             engine,
             selections: vec![],
@@ -153,7 +155,7 @@ impl Editor {
             source: None,
             structure: None,
             suggestion: 0,
-            path,
+            name,
             status: String::new(),
             quit: false,
             handler_states: vec![],
@@ -569,6 +571,7 @@ impl Editor {
             Action::Quit => self.quit = true,
             Action::Visit(path) => self.visit(path),
             Action::OpenWindow(path) => self.new_windows.push(path.to_path_buf()),
+            Action::Rename(name) => self.rename(name),
             Action::Copy | Action::Cut => {
                 let text = self.selected_text();
                 if text.is_empty() {
@@ -1663,7 +1666,7 @@ impl Editor {
         self.engine.end_group();
         let mut parent = *parent;
         std::mem::swap(&mut parent.messages, &mut self.messages);
-        let left = self.path.clone();
+        let left = self.name.clone();
         *self = parent;
         if let Some(p) = left {
             self.status = format!("back from {}", p.display());
@@ -1674,13 +1677,22 @@ impl Editor {
         }
     }
 
+    /// Gives the document another name: it is saved there from now on (in
+    /// memory, for a `mem:` name), and its relative names are found next to it.
+    fn rename(&mut self, name: &Path) {
+        self.name = Some(name.to_path_buf());
+        self.engine.set_base_dir(sw_core::files::dir_of(name));
+        self.refresh();
+        self.status = format!("renamed to {}", name.display());
+    }
+
     /// How many documents were visited to reach this one.
     pub fn depth(&self) -> usize {
         self.parent.as_ref().map_or(0, |p| 1 + p.depth())
     }
 
     fn save(&mut self) {
-        let Some(path) = &self.path else {
+        let Some(path) = &self.name else {
             self.status = "no file to save to".into();
             return;
         };
