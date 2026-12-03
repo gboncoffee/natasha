@@ -99,7 +99,9 @@ its own until they are filled, and errors stay local.
   hole, a name to give), deleting a hole removes it from its list (arguments,
   elements, parameters, arms) or selects its parent, and deleting the whole
   cell removes it. `add_sibling()` adds a hole after the selected element (or a
-  new cell after the selected one), and `new_code_cell()` starts a cell as a hole.
+  new cell after the selected one), and `new_code_cell()` starts a cell as a hole
+  (in the middle of a text, the text is split there and the cell goes between
+  its halves).
 * In **prose**, expansions are typed after a backslash: `\it` offers the prose
   expansion `it`, and expanding it splits the text at the cursor around the
   template (`/*ab*/ italic(/*|*/) /*cd*/`, the cursor in its first empty prose
@@ -120,7 +122,9 @@ prose_expansion("it", "italic(/**/)");
 ```
 
 `std/editor` defines a set of them (definitions, functions, conditionals,
-`match`, operators, lists…; `\it`, `\bf`, `\u`, `\st`, `\code`, `\title`, `\section`…) and
+`match`, operators, lists…; `\it`, `\bf`, `\u`, `\st`, `\code`, `\title`, `\section`…,
+and `\cell`, `\let`, `\fn`, `\key`, `\button`, which start code right where
+the cursor is in the text) and
 binds `Tab` (expand), `Ctrl+N`/`Ctrl+P` (choose), `Ctrl+Up` (select the
 parent), `Alt+Enter` (add an element) and `Ctrl+U` (unwrap).
 

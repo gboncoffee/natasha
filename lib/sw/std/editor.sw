@@ -86,7 +86,7 @@ let code_expansions = [
   expansion("||", "? || ?")
 ];
 
-/*In prose, expansions start with a backslash: \\it then Tab makes the text that follows italic (the text is split around it), and Ctrl+U makes it plain again.*/
+/*In prose, expansions start with a backslash: \\it then Tab makes the text that follows italic (the text is split around it), and Ctrl+U makes it plain again. \\cell starts code right where the cursor is (as Ctrl+Enter does), and \\let, \\fn, \\key and \\button start a definition, a function, a key or a button there.*/
 let prose_expansions = [
   prose_expansion("it", "italic(/**/)"),
   prose_expansion("bf", "bold(/**/)"),
@@ -95,7 +95,12 @@ let prose_expansions = [
   prose_expansion("code", "code(?)"),
   prose_expansion("title", "title(1, /**/)"),
   prose_expansion("section", "title(2, /**/)"),
-  prose_expansion("subsection", "title(3, /**/)")
+  prose_expansion("subsection", "title(3, /**/)"),
+  prose_expansion("cell", "?"),
+  prose_expansion("let", "let ? = ?"),
+  prose_expansion("fn", "let ? = fn(?) ? end"),
+  prose_expansion("key", "key(?, ?)"),
+  prose_expansion("button", "button(?, ?)")
 ];
 
 /*A click places the cursor, a double click selects the word and a triple click the line; Shift+click selects up to it, Alt+click adds a cursor, and a click outside the text leaves no cursor. Dragging selects from where the button was pressed.*/

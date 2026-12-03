@@ -1205,6 +1205,33 @@ impl Editor {
             Some(Pos::Gap(after)) => Some(after),
             _ => None,
         };
+        // Inside the text of a prose cell, the text is split there and the
+        // code goes between its two halves.
+        if self.source.is_none()
+            && self.structure.is_none()
+            && let Some(Pos::Prose { node, offset }) = self.cursor()
+            && let Some(cell) = anchor_cell
+            && self.engine.prose_cell(cell).is_some_and(|(n, _)| n == node)
+            && let Some(text) = self.prose_text(node)
+            && offset > 0
+            && offset < text.len()
+            && let Some(index) = self.engine.cell_index(cell)
+        {
+            let (before, after) = (text[..offset].to_string(), text[offset..].to_string());
+            self.engine.apply(Edit::Replace { id: node, node: Node::Prose(before) });
+            let (hole_cell, rest) = self.engine.detached(|g| {
+                let h = g.add(Node::Hole);
+                let hc = g.add(Node::ExprItem(h));
+                let p = g.add(Node::Prose(after));
+                (hc, g.add(Node::ExprItem(p)))
+            });
+            self.engine.insert_cells(index + 1, &[hole_cell, rest]);
+            let Node::ExprItem(hole) = *self.engine.graph().get(hole_cell) else { return };
+            self.structure = Some(StructView { cell: hole_cell, token: None });
+            self.set_caret(Pos::Slot(Slot::Node(hole)));
+            self.refresh();
+            return;
+        }
         // Where the new cell goes, before closing what is open (which may
         // remove an empty cell).
         let index = match gap {

@@ -684,6 +684,43 @@ fn renaming_a_document_moves_where_it_lives() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+#[test]
+fn code_starts_where_the_cursor_is_in_the_text() {
+    // Ctrl+Enter in the middle of the text splits it around a new cell.
+    let mut e = std_editor("/*before after*/");
+    keys(&mut e, &["Ctrl+Right", "Right"]);
+    keys(&mut e, &["Ctrl+Enter"]);
+    assert!(e.structure.is_some());
+    typing(&mut e, "1 + 1");
+    keys(&mut e, &["Enter"]);
+    assert!(e.engine.source().starts_with("/*before */\n1 + 1;\n/*after*/\n"), "{}", e.engine.source());
+    // At the end of the text, it goes after it.
+    let mut e = std_editor("/*text*/");
+    keys(&mut e, &["End", "Ctrl+Enter"]);
+    assert!(e.engine.source().starts_with("/*text*/\n?;\n"), "{}", e.engine.source());
+
+    // The \let macro starts a definition there.
+    let mut e = std_editor("/*ab*/");
+    keys(&mut e, &["Right"]);
+    typing(&mut e, "\\let");
+    assert!(e.suggestions().iter().any(|x| &*x.name == "let"));
+    keys(&mut e, &["Tab"]);
+    assert!(e.engine.source().starts_with("/*a*/\nlet ? = ?;\n/*b*/\n"), "{}", e.engine.source());
+    typing(&mut e, "x");
+    keys(&mut e, &["Right"]);
+    typing(&mut e, "42");
+    keys(&mut e, &["Enter"]);
+    assert!(e.engine.source().starts_with("/*a*/\nlet x = 42;\n/*b*/\n"), "{}", e.engine.source());
+    // \cell: any code.
+    let mut e = std_editor("/*ab*/");
+    keys(&mut e, &["End"]);
+    typing(&mut e, "\\cell");
+    keys(&mut e, &["Tab"]);
+    typing(&mut e, "show(3)");
+    keys(&mut e, &["Enter"]);
+    assert!(e.engine.source().starts_with("/*ab*/\nshow(3);\n"), "{}", e.engine.source());
+}
+
 // ------------------------------------------------------- structural editing
 
 #[test]
