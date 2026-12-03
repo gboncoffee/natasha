@@ -8,6 +8,8 @@ let slice = builtin.text_slice;
 let chars = builtin.chars;
 let from_int = builtin.int_to_text;
 let to_int = builtin.text_to_int;
+/*Every occurrence of a part replaced by another (from must not be empty).*/
+let replace = builtin.text_replace;
 let char_at = fn(t, i) if i < 0 || i >= length(t) then None else Some(slice(t, i, i + 1)) end;
 let concat = fn(ts) list.fold_left(fn(acc, t) acc ++ t end, "", ts) end;
 let from_chars = concat;
@@ -50,6 +52,8 @@ end;
 let rec last_non_space = fn(t, i)
   if i > 0 && is_space(slice(t, i - 1, i)) then last_non_space(t, i - 1) else i
 end;
+let trim_start = fn(t) slice(t, first_non_space(t, 0), length(t)) end;
+let trim_end = fn(t) slice(t, 0, last_non_space(t, length(t))) end;
 let trim = fn(t)
   let start = first_non_space(t, 0) in
   slice(t, start, last_non_space(t, length(t)))

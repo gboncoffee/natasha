@@ -275,6 +275,7 @@ pub fn escape_str(text: &str) -> String {
             '\\' => s.push_str("\\\\"),
             '\n' => s.push_str("\\n"),
             '\t' => s.push_str("\\t"),
+            '\r' => s.push_str("\\r"),
             c => s.push(c),
         }
     }

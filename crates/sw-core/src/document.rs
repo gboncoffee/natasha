@@ -2,11 +2,10 @@
 
 use std::rc::Rc;
 
-use crate::value::{Action, Block, Expansion, Handler, Inline, Item};
+use crate::value::{Action, Block, Expansion, Handler, Inline, Item, Value};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum DocBlock {
-    Heading(u8, Inline),
     Paragraph(Vec<Inline>),
     /// The value of an expression cell that is not document content.
     Output { value: String, ty: String },
@@ -34,14 +33,27 @@ impl Document {
         self.buttons.iter().rev().find(|(l, _)| &**l == label).map(|(_, a)| a)
     }
 
+    /// The content as a value of the language (`List<Content>`), for render
+    /// backends.
+    pub fn content_value(&self) -> Value {
+        let text = |t: &str| Value::Text(t.into());
+        Value::list(
+            self.blocks
+                .iter()
+                .map(|b| match b {
+                    DocBlock::Paragraph(xs) => Value::data("Paragraph", vec![Value::list(xs.iter().flat_map(Inline::to_rich).collect())]),
+                    DocBlock::Output { value, ty } => Value::data("Output", vec![text(value), text(ty)]),
+                    DocBlock::Error(e) => Value::data("Error", vec![text(e)]),
+                })
+                .collect(),
+        )
+    }
+
     /// Renders the document content as Markdown (bindings are not included).
     pub fn to_markdown(&self) -> String {
         let mut out = vec![];
         for b in &self.blocks {
             out.push(match b {
-                DocBlock::Heading(level, inline) => {
-                    format!("{} {}", "#".repeat(*level as usize), render_inlines(std::slice::from_ref(inline)))
-                }
                 DocBlock::Paragraph(xs) => render_inlines(xs).trim().to_string(),
                 DocBlock::Output { value, ty } => format!("```\n{value} : {ty}\n```"),
                 DocBlock::Error(e) => format!("> **error:** {e}"),
@@ -70,7 +82,6 @@ impl DocumentBuilder {
     pub fn block(&mut self, b: &Block) {
         self.flush();
         self.doc.blocks.push(match b {
-            Block::Heading(l, i) => DocBlock::Heading(*l, i.clone()),
             Block::Paragraph(i) => DocBlock::Paragraph(vec![i.clone()]),
         });
     }
@@ -105,16 +116,11 @@ impl DocumentBuilder {
 fn render_inline(out: &mut String, i: &Inline) {
     match i {
         Inline::Text(t, _) => out.push_str(t),
-        Inline::Italic(xs) | Inline::Bold(xs) => {
-            let marker = if matches!(i, Inline::Italic(_)) { "*" } else { "**" };
+        Inline::Styled(attr, xs) => {
+            let marker = attr.markdown();
             out.push_str(marker);
             xs.iter().for_each(|x| render_inline(out, x));
             out.push_str(marker);
-        }
-        Inline::Code(c) => {
-            out.push('`');
-            out.push_str(c);
-            out.push('`');
         }
         Inline::Seq(xs) => xs.iter().for_each(|x| render_inline(out, x)),
     }

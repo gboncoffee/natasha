@@ -15,7 +15,7 @@ use std::time::Duration;
 use eframe::egui::{self, Align2, CentralPanel, Color32, Event, FontId, Panel, Rect, ScrollArea, Sense, Shape, Stroke, Vec2, pos2};
 use sw_editor::keys::key_event_name;
 use sw_editor::{BlockKind, Editor, Highlight, Layout, Pos, View};
-use sw_text::{FontStyle, FontSystem, Span, SpanStyle, TextLayout};
+use sw_text::{FamilyId, FontStyle, FontSystem, Span, SpanStyle, TextLayout};
 use theme::palette;
 
 /// Vertical motion and line bounds from the laid out blocks.
@@ -75,10 +75,6 @@ fn syntax_color(kind: Highlight) -> Color32 {
 
 fn block_font(kind: BlockKind) -> (f32, bool) {
     match kind {
-        BlockKind::Heading(1) => (24.0, false),
-        BlockKind::Heading(2) => (19.0, false),
-        BlockKind::Heading(3) => (15.0, false),
-        BlockKind::Heading(_) => (13.0, false),
         BlockKind::Source | BlockKind::Output => (11.0, true),
         BlockKind::Chips => (9.0, true),
         // A gap between cells is as tall as the space between blocks.
@@ -160,7 +156,7 @@ impl App {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         (block.kind, width_px.to_bits(), ppp.to_bits()).hash(&mut h);
         for run in &block.runs {
-            (&run.text, run.style).hash(&mut h);
+            (&run.text, &run.style).hash(&mut h);
         }
         let key = h.finish();
         if let Some(l) = self.cache.get(&key).or_else(|| next.get(&key)) {
@@ -170,7 +166,7 @@ impl App {
         }
         let (points, mono) = block_font(block.kind);
         let size = self.fonts.px(points, ppp);
-        let heading = matches!(block.kind, BlockKind::Heading(_));
+        let base_family = if mono { FamilyId::MONO } else { FamilyId::SANS };
         let base_color = match block.kind {
             BlockKind::Output => palette::GREEN,
             BlockKind::Error => palette::RED,
@@ -180,19 +176,35 @@ impl App {
             .runs
             .iter()
             .map(|run| {
-                let s = run.style;
+                let s = &run.style;
                 let code = mono || s.code || s.chip;
-                let mut style = SpanStyle {
-                    font: FontStyle { mono: code, bold: s.bold || heading, italic: s.italic },
-                    // Inline code is a little smaller than the text around it.
-                    size: if code && !mono { (size * 0.85).round() } else { size },
-                    color: rgba(base_color),
-                    background: None,
+                let family = match &s.font {
+                    _ if code => FamilyId::MONO,
+                    Some(name) => self.fonts.family_id(name),
+                    None => base_family,
                 };
-                if block.kind == BlockKind::Paragraph || heading {
+                let size = match s.size {
+                    _ if code && !mono => (size * 0.85).round(),
+                    Some(points) => self.fonts.px(points as f32, ppp).round(),
+                    None => size,
+                };
+                let mut style = SpanStyle {
+                    font: FontStyle { family, bold: s.bold, italic: s.italic },
+                    size,
+                    color: rgba(base_color),
+                    background: s.background,
+                    underline: s.underline,
+                    strike: s.strike,
+                };
+                if block.kind == BlockKind::Paragraph {
+                    // Text computed by code is told apart unless the document colors it.
                     if s.computed {
                         style.color = rgba(palette::BLUE);
                     }
+                    if let Some(c) = s.color {
+                        style.color = c;
+                    }
+                    // Code of an open cell shown inside text.
                     if s.code {
                         style.color = rgba(palette::ORANGE);
                         style.background = Some(rgba(palette::SURFACE));
@@ -209,8 +221,9 @@ impl App {
             })
             .collect();
         let spans = if spans.is_empty() {
-            let font = FontStyle { mono, bold: heading, italic: false };
-            vec![Span { text: "", style: SpanStyle { font, size, color: rgba(base_color), background: None } }]
+            let font = FontStyle { family: base_family, bold: false, italic: false };
+            let style = SpanStyle { font, size, color: rgba(base_color), background: None, underline: false, strike: false };
+            vec![Span { text: "", style }]
         } else {
             spans
         };
@@ -267,6 +280,12 @@ impl App {
                 }
                 let mesh = self.atlas.mesh(&self.fonts, ui.ctx(), &layout, origin, ppp);
                 ui.painter().add(Shape::mesh(mesh));
+                for d in &layout.decorations {
+                    let [x0, y0, x1, y1] = d.rect;
+                    let r = Rect::from_min_max(pos2(x0 / ppp, y0 / ppp), pos2(x1 / ppp, y1 / ppp)).translate(origin.to_vec2());
+                    let [r_, g, b, a] = d.color;
+                    ui.painter().rect_filled(r, 0.0, Color32::from_rgba_unmultiplied(r_, g, b, a));
+                }
             }
             for &(b, d) in &carets {
                 if b != i {
@@ -295,7 +314,6 @@ impl App {
             ui.add_space(match block.kind {
                 _ if next_is_gap => 0.0,
                 BlockKind::Gap => 0.0,
-                BlockKind::Heading(_) => 10.0,
                 BlockKind::Chips => 6.0,
                 _ => 12.0,
             });

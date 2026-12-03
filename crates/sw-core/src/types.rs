@@ -205,6 +205,38 @@ fn builtin_info(ty: &TyCon) -> Option<TypeInfo> {
             params: 1,
             ctors: vec![("None".into(), vec![]), ("Some".into(), vec![Ty::Gen(0)])],
         },
+        TyCon::Attr => TypeInfo {
+            name: "Attr".into(),
+            params: 0,
+            ctors: crate::ir::ATTRS
+                .iter()
+                .map(|(n, field)| {
+                    let fields = match (*field, *n) {
+                        (false, _) => vec![],
+                        (true, "Size") => vec![c(TyCon::Int)],
+                        (true, _) => vec![c(TyCon::Text)],
+                    };
+                    (n.to_string().into(), fields)
+                })
+                .collect(),
+        },
+        TyCon::Rich => TypeInfo {
+            name: "Rich".into(),
+            params: 0,
+            ctors: vec![
+                ("Plain".into(), vec![c(TyCon::Text)]),
+                ("Styled".into(), vec![c(TyCon::Attr), Ty::Con(TyCon::List, vec![c(TyCon::Rich)])]),
+            ],
+        },
+        TyCon::Content => TypeInfo {
+            name: "Content".into(),
+            params: 0,
+            ctors: vec![
+                ("Paragraph".into(), vec![Ty::Con(TyCon::List, vec![c(TyCon::Rich)])]),
+                ("Output".into(), vec![c(TyCon::Text), c(TyCon::Text)]),
+                ("Error".into(), vec![c(TyCon::Text)]),
+            ],
+        },
         TyCon::Result => TypeInfo {
             name: "Result".into(),
             params: 2,
@@ -448,7 +480,7 @@ impl Infer<'_> {
 
     fn ctor_type(&mut self, r: &CtorRef, span: Span) -> TResult<Ty> {
         let scheme = match &r.ty {
-            TyCon::List | TyCon::Event | TyCon::Motion | TyCon::Option | TyCon::Result => builtin_info(&r.ty).and_then(|info| ctor_scheme(&info, r)),
+            TyCon::List | TyCon::Event | TyCon::Motion | TyCon::Option | TyCon::Result | TyCon::Attr | TyCon::Rich | TyCon::Content => builtin_info(&r.ty).and_then(|info| ctor_scheme(&info, r)),
             TyCon::User(cell, _) => match self.globals.cell_type(*cell) {
                 Some(CellType::TypeDef(info)) => ctor_scheme(info, r),
                 _ => None,

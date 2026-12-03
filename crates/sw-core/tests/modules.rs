@@ -201,10 +201,12 @@ fn stdlib_functions() {
         ("import std.text; text.split(\"a,,b\", \",\");", "[\"a\", \"\", \"b\"]"),
         ("import std.text; text.lines(\"a\\nb\");", "[\"a\", \"b\"]"),
         ("import std.text; text.trim(\"  a b \\n\");", "\"a b\""),
+        ("import std.text; (text.trim(\"r\"), text.trim_start(\" \\r\\na \"), text.trim_end(\" a\\r \"));", "(\"r\", \"a \", \" a\")"),
+        ("import std.text; text.replace(\"a-b-c\", \"-\", \"+\");", "\"a+b+c\""),
         ("import std.text; (text.starts_with(\"abc\", \"ab\"), text.ends_with(\"abc\", \"bc\"), text.contains(\"abc\", \"x\"));", "(true, true, false)"),
         ("import std.text; (text.index_of(\"abcb\", \"b\"), text.repeat(\"ab\", 2), text.from_chars([\"o\", \"i\"]));", "(Some(1), \"abab\", \"oi\")"),
-        ("import std.inline; inline.join(inline.from_text(\", \"), [/*a*/, inline.bold(/*b*/)]);", "/*a, **b***/"),
-        ("import std.inline; inline.from_lines([\"a\", \"b\"]);", "/*a\nb*/"),
+        ("import std.hypertext; hypertext.join(hypertext.from_text(\", \"), [/*a*/, hypertext.bold(/*b*/)]);", "/*a, **b***/"),
+        ("import std.hypertext; hypertext.from_lines([\"a\", \"b\"]);", "/*a\nb*/"),
     ];
     for (src, expected) in cases {
         assert_eq!(last(src), expected, "{src}");

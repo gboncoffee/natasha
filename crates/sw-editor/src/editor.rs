@@ -455,6 +455,15 @@ impl Editor {
             Action::Pass => {}
             Action::Command(cmd) => self.command(cmd),
             Action::WriteFile(path, text) => self.write_file(path, text),
+            Action::Export(path, backend) => match self.engine.export(&backend.0) {
+                Ok(text) => {
+                    self.write_file(path, &text);
+                    if self.status.starts_with("wrote ") {
+                        self.status = self.status.replacen("wrote", "exported", 1);
+                    }
+                }
+                Err(e) => self.status = format!("cannot export {path}: {e}"),
+            },
             Action::Insert(t) => self.insert(t),
             Action::DeleteBackward => self.delete(true),
             Action::DeleteForward => self.delete(false),

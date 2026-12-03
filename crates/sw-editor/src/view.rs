@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use sw_core::Engine;
 use sw_core::ir::CellId;
-use sw_core::value::{Block, Inline, Item, Origin, Value};
+use sw_core::value::{Attr, Block, Inline, Item, Origin, Value};
 use sw_graph::{Node, Slot};
 use sw_syntax::{Highlight, HighlightSpan};
 
@@ -15,11 +15,21 @@ use crate::structure::{self, StructView};
 /// A cursor position in the document model (also the language's `Position`).
 pub use sw_core::value::Pos;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Style {
+    // ---- typography, from the document (see `sw_core::value::Attr`)
+    /// Font family (the window's default when `None`).
+    pub font: Option<Rc<str>>,
+    /// Size in points (the block's when `None`).
+    pub size: Option<u16>,
     pub italic: bool,
     pub bold: bool,
-    /// Monospace text (inline code, outputs, source).
+    pub underline: bool,
+    pub strike: bool,
+    pub color: Option<[u8; 4]>,
+    pub background: Option<[u8; 4]>,
+    // ---- what the editor shows
+    /// Code shown by the editor (outputs, sources, structures): monospace.
     pub code: bool,
     /// A compact marker standing for a cell without visible content.
     pub chip: bool,
@@ -68,7 +78,6 @@ pub struct Run {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BlockKind {
-    Heading(u8),
     Paragraph,
     /// Value of an expression cell that is not document content.
     Output,
@@ -400,13 +409,10 @@ impl Builder {
             }
             Value::Block(bl) => {
                 self.flush_any();
-                let (kind, inline) = match &**bl {
-                    Block::Heading(l, i) => (BlockKind::Heading(*l), i),
-                    Block::Paragraph(i) => (BlockKind::Paragraph, i),
-                };
+                let Block::Paragraph(inline) = &**bl;
                 self.inline(inline, cell, Style::default());
                 self.ensure_stop(0, cell);
-                self.flush(kind);
+                self.flush(BlockKind::Paragraph);
             }
             other => {
                 let Some(xs) = other.as_list() else { return false };
@@ -447,13 +453,21 @@ impl Builder {
                 let style = Style { computed: origin.is_none(), ..style };
                 self.push(Piece::Text { text: t.clone(), origin: *origin, style, cell });
             }
-            Inline::Italic(xs) => xs.iter().for_each(|x| self.inline(x, cell, Style { italic: true, ..style })),
-            Inline::Bold(xs) => xs.iter().for_each(|x| self.inline(x, cell, Style { bold: true, ..style })),
-            Inline::Code(c) => {
-                let style = Style { code: true, computed: true, ..style };
-                self.push(Piece::Text { text: c.clone(), origin: None, style, cell });
+            Inline::Styled(attr, xs) => {
+                let mut style = style;
+                match attr {
+                    Attr::Font(f) => style.font = Some(f.clone()),
+                    Attr::Size(s) => style.size = Some(*s),
+                    Attr::Italic => style.italic = true,
+                    Attr::Bold => style.bold = true,
+                    Attr::Underline => style.underline = true,
+                    Attr::Strike => style.strike = true,
+                    Attr::Color(c) => style.color = Some(*c),
+                    Attr::Background(c) => style.background = Some(*c),
+                }
+                xs.iter().for_each(|x| self.inline(x, cell, style.clone()));
             }
-            Inline::Seq(xs) => xs.iter().for_each(|x| self.inline(x, cell, style)),
+            Inline::Seq(xs) => xs.iter().for_each(|x| self.inline(x, cell, style.clone())),
         }
     }
 
@@ -577,7 +591,7 @@ impl Builder {
                 Piece::Text { text, origin, style, cell } => {
                     for (i, ch) in text.char_indices() {
                         let pos = origin.map(|o| Pos::Prose { node: o.node, offset: o.start + i });
-                        out.char(ch, *style, pos, *cell);
+                        out.char(ch, style, pos, *cell);
                     }
                     if let Some(o) = origin {
                         out.stop(Pos::Prose { node: o.node, offset: o.start + text.len() }, *cell);
@@ -586,12 +600,12 @@ impl Builder {
                 Piece::Chip { label, cell } => {
                     // Chips are separated by a plain space.
                     if out.len > 0 {
-                        out.char(' ', Style::default(), None, *cell);
+                        out.char(' ', &Style::default(), None, *cell);
                     }
                     out.stop(Pos::Cell(*cell), *cell);
                     // Padded inside (the chip's background).
                     for ch in format!(" {label} ").chars() {
-                        out.char(ch, Style { chip: true, code: true, computed: true, ..Style::default() }, None, *cell);
+                        out.char(ch, &Style { chip: true, code: true, computed: true, ..Style::default() }, None, *cell);
                     }
                 }
                 Piece::Mark(cell) => out.stop(Pos::Cell(*cell), *cell),
@@ -640,7 +654,7 @@ impl Layout {
         self.stops.push(new);
     }
 
-    fn char(&mut self, ch: char, style: Style, pos: Option<Pos>, cell: CellId) {
+    fn char(&mut self, ch: char, style: &Style, pos: Option<Pos>, cell: CellId) {
         if let Some(p) = pos {
             self.stop(p, cell);
         }
@@ -651,8 +665,8 @@ impl Layout {
             }
         }
         match self.runs.last_mut() {
-            Some(r) if r.style == style => r.text.push(ch),
-            _ => self.runs.push(Run { text: ch.to_string(), style }),
+            Some(r) if r.style == *style => r.text.push(ch),
+            _ => self.runs.push(Run { text: ch.to_string(), style: style.clone() }),
         }
         self.len += 1;
     }

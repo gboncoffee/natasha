@@ -7,7 +7,7 @@ use sw_core::Action;
 fn user_example_renders() {
     let e = ok(include_str!("../../../examples/hello.sw"));
     let doc = e.document();
-    assert_eq!(doc.to_markdown(), "# O Software\n\nO *software* quer automatizar tudo.");
+    assert_eq!(doc.to_markdown(), "**O Software**\n\nO *software* quer automatizar tudo.");
     assert_eq!(doc.key("F5"), Some(&Action::Command("echo hello world".into())));
     assert_eq!(doc.button("Say hello world"), Some(&Action::Command("echo hello world".into())));
 }
@@ -28,7 +28,7 @@ Second */ bold(/*line*/) /*.*/
     "#);
     assert_eq!(
         e.document().to_markdown(),
-        "First   line\nof text.\n\nSecond **line**.\n\n```\n3 : Int\n```\n\nHello, world!\n\n`x`\n\n## A\n\n### B"
+        "First   line\nof text.\n\nSecond **line**.\n\n```\n3 : Int\n```\n\nHello, world!\n\nx\n\n**A**\n\n**B**"
     );
 }
 
@@ -51,6 +51,37 @@ fn computed_values_inline() {
         e.document().to_markdown(),
         "O fatorial de 5 é 120; a lista é [1, 2], o nome é Ana.\n\n```\n\"(1, true)\" : Text\n```"
     );
+}
+
+#[test]
+fn hypertext_builds_meaning_from_attributes() {
+    use sw_core::value::{Attr, Block, Inline};
+    let e = ok("title(2, /*A*/); code(\"x\"); underline(strike(color(\"#ff000080\", /*y*/)));");
+    let text = |t: &str| Inline::Text(t.into(), None);
+    let styled = |a: Attr, i: Inline| Inline::Styled(a, vec![i]);
+    let sw_core::Value::Block(b) = e.cell_value(e.items()[0]).unwrap() else { panic!() };
+    let Block::Paragraph(Inline::Styled(Attr::Size(19), xs)) = &**b else { panic!("{b:?}") };
+    assert!(matches!(&xs[..], [Inline::Styled(Attr::Bold, _)]), "{xs:?}");
+    let sw_core::Value::Inline(i) = e.cell_value(e.items()[1]).unwrap() else { panic!() };
+    let code = styled(
+        Attr::Font("Liberation Mono".into()),
+        styled(Attr::Color([0xe7, 0x8c, 0x45, 255]), styled(Attr::Background([0x14, 0x14, 0x14, 255]), text("x"))),
+    );
+    assert_eq!(**i, code);
+    assert_eq!(e.document().to_markdown().lines().last(), Some("x~~y~~"));
+}
+
+#[test]
+fn bad_attributes_are_errors() {
+    for (src, err) in [
+        ("color(\"red\", /*a*/);", "bad color"),
+        ("background(\"#12345\", /*a*/);", "bad color"),
+        ("size(0, /*a*/);", "size must be between"),
+        ("font(\"\", /*a*/);", "needs a family name"),
+    ] {
+        let md = engine(src).document().to_markdown();
+        assert!(md.contains(err), "{src}: {md}");
+    }
 }
 
 #[test]

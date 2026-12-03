@@ -75,6 +75,12 @@ pub enum TyCon {
     Option,
     /// `Ok(a) | Err(e)`.
     Result,
+    /// A typographic attribute of rich text, as data.
+    Attr,
+    /// Rich text as data: `Plain(Text) | Styled(Attr, List<Rich>)`.
+    Rich,
+    /// Rendered document content, as data (what render backends get).
+    Content,
     /// User declared algebraic data type: the declaring cell and its name.
     User(CellId, Rc<str>),
 }
@@ -97,6 +103,9 @@ impl TyCon {
             "Position" => (TyCon::Position, 0),
             "Option" => (TyCon::Option, 1),
             "Result" => (TyCon::Result, 2),
+            "Attr" => (TyCon::Attr, 0),
+            "Rich" => (TyCon::Rich, 0),
+            "Content" => (TyCon::Content, 0),
             _ => return None,
         })
     }
@@ -118,10 +127,25 @@ impl TyCon {
             TyCon::Position => "Position",
             TyCon::Option => "Option",
             TyCon::Result => "Result",
+            TyCon::Attr => "Attr",
+            TyCon::Rich => "Rich",
+            TyCon::Content => "Content",
             TyCon::User(_, n) => n,
         }
     }
 }
+
+/// Constructors of `Attr`, in tag order, and whether they have a field.
+pub const ATTRS: [(&str, bool); 8] = [
+    ("Font", true),
+    ("Size", true),
+    ("Italic", false),
+    ("Bold", false),
+    ("Underline", false),
+    ("Strike", false),
+    ("Color", true),
+    ("Background", true),
+];
 
 /// A reference to a data constructor.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
@@ -154,6 +178,15 @@ impl CtorRef {
             "Some" => make(TyCon::Option, 1, 1),
             "Ok" => make(TyCon::Result, 0, 1),
             "Err" => make(TyCon::Result, 1, 1),
+            "Plain" => make(TyCon::Rich, 0, 1),
+            "Styled" => make(TyCon::Rich, 1, 2),
+            "Paragraph" => make(TyCon::Content, 0, 1),
+            "Output" => make(TyCon::Content, 1, 2),
+            "Error" => make(TyCon::Content, 2, 1),
+            _ if ATTRS.iter().any(|(n, _)| *n == name) => {
+                let tag = ATTRS.iter().position(|(n, _)| *n == name)?;
+                make(TyCon::Attr, tag, usize::from(ATTRS[tag].1))
+            }
             _ => {
                 let tag = crate::value::Motion::NAMES.iter().position(|n| *n == name)?;
                 make(TyCon::Motion, tag, usize::from(name == "To"))

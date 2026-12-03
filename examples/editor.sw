@@ -18,11 +18,17 @@ let rec fact = fn(n) if n == 0 then 1 else n * fact(n - 1) end;
 
 title(2, /*Files*/);
 import std.fs;
-import std.inline;
-/*This document's directory has */ inline.show(length(chars(fs.read_or("hello.sw", "")))) /* characters in hello.sw, read while the document is evaluated: edit that file elsewhere and the number follows. The button below writes a file.*/
+import std.hypertext;
+/*This document's directory has */ hypertext.show(length(chars(fs.read_or("hello.sw", "")))) /* characters in hello.sw, read while the document is evaluated: edit that file elsewhere and the number follows. The button below writes a file.*/
 button("Write note.txt", fs.write("note.txt", "Written by The Software: olá!\n"));
 
 title(2, /*Buttons and commands*/);
 /*Buttons, like keys, come from the document. This one runs a shell command; its output shows in the status bar.*/
 button("Say hello", command("echo hello from The Software"));
 key("F5", command("date"));
+
+title(2, /*Exporting*/);
+/*The window is one way to show a document; render backends are others. A backend is a function of the document's content, written in the language: these buttons render this document as Markdown and as HTML, next to it. From the command line, sw export std.hypertext.render.html editor.sw does the same.*/
+import std.hypertext.render;
+button("Export Markdown", export("editor.md", render.markdown));
+button("Export HTML", export("editor.html", render.html));

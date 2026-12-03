@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use crate::ir::TyCon;
 use crate::types::{Scheme, Ty};
-use crate::value::{Action, Block, Expansion, Handler, Inline, Item, Motion, Value};
+use crate::value::{Action, Attr, Block, Expansion, Handler, Inline, Item, Motion, Value};
 
 macro_rules! builtins {
     ($($variant:ident => $name:literal),* $(,)?) => {
@@ -22,13 +22,19 @@ macro_rules! builtins {
 }
 
 builtins! {
-    Title => "title",
     Paragraph => "paragraph",
+    Text => "text",
+    Cat => "cat",
+    // ---- typographic attributes of rich text (meaning lives in std.hypertext)
+    Font => "font",
+    Size => "size",
     Italic => "italic",
     Bold => "bold",
-    Text => "text",
-    Code => "code",
-    Cat => "cat",
+    Underline => "underline",
+    Strike => "strike",
+    Color => "color",
+    Background => "background",
+    Rich => "rich",
     Key => "key",
     Button => "button",
     IntToText => "int_to_text",
@@ -38,9 +44,11 @@ builtins! {
     TextLength => "text_length",
     TextSlice => "text_slice",
     TextToInt => "text_to_int",
+    TextReplace => "text_replace",
     // ---- files (run by the machine, which knows the module's directory)
     ReadFile => "read_file",
     WriteFile => "write_file",
+    Export => "export",
     // ---- actions
     Command => "command",
     Insert => "insert",
@@ -70,6 +78,23 @@ builtins! {
     // ---- expansions
     ExpansionItem => "expansion",
     ProseExpansionItem => "prose_expansion",
+}
+
+/// Largest text size, in points.
+const MAX_SIZE: i64 = 200;
+
+fn styled(attr: Attr, body: Inline) -> Value {
+    Value::Inline(Rc::new(Inline::Styled(attr, vec![body])))
+}
+
+/// `#rrggbb` or `#rrggbbaa` as RGBA.
+fn parse_color(c: &str) -> Option<[u8; 4]> {
+    let hex = c.trim().strip_prefix('#')?;
+    if !(hex.len() == 6 || hex.len() == 8) || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let byte = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).ok();
+    Some([byte(0)?, byte(2)?, byte(4)?, if hex.len() == 8 { byte(6)? } else { 255 }])
 }
 
 impl Builtin {
@@ -110,10 +135,11 @@ impl Builtin {
             return Scheme::mono(f(vec![], c(Action)));
         }
         let ty = match self {
-            Builtin::Title => f(vec![c(Int), c(Inline)], c(Block)),
             Builtin::Paragraph => f(vec![c(Inline)], c(Block)),
-            Builtin::Italic | Builtin::Bold => f(vec![c(Inline)], c(Inline)),
-            Builtin::Text | Builtin::Code => f(vec![c(Text)], c(Inline)),
+            Builtin::Italic | Builtin::Bold | Builtin::Underline | Builtin::Strike => f(vec![c(Inline)], c(Inline)),
+            Builtin::Font | Builtin::Color | Builtin::Background => f(vec![c(Text), c(Inline)], c(Inline)),
+            Builtin::Size => f(vec![c(Int), c(Inline)], c(Inline)),
+            Builtin::Text => f(vec![c(Text)], c(Inline)),
             Builtin::Cat => f(vec![list(c(Inline))], c(Inline)),
             Builtin::Key | Builtin::Button => f(vec![c(Text), c(Action)], c(Item)),
             Builtin::ExpansionItem | Builtin::ProseExpansionItem => f(vec![c(Text), c(Text)], c(Item)),
@@ -125,8 +151,11 @@ impl Builtin {
             Builtin::TextLength => f(vec![c(Text)], c(Int)),
             Builtin::TextSlice => f(vec![c(Text), c(Int), c(Int)], c(Text)),
             Builtin::TextToInt => f(vec![c(Text)], Ty::Con(Option, vec![c(Int)])),
+            Builtin::TextReplace => f(vec![c(Text), c(Text), c(Text)], c(Text)),
             Builtin::ReadFile => f(vec![c(Text)], Ty::Con(Result, vec![c(Text), c(Text)])),
             Builtin::WriteFile => f(vec![c(Text), c(Text)], c(Action)),
+            Builtin::Export => f(vec![c(Text), f(vec![list(c(Content))], c(Text))], c(Action)),
+            Builtin::Rich => f(vec![c(Inline)], list(c(Rich))),
             Builtin::Command | Builtin::Insert => f(vec![c(Text)], c(Action)),
             Builtin::Seq => f(vec![list(c(Action))], c(Action)),
             Builtin::Move | Builtin::Extend | Builtin::AddCursor => f(vec![c(Motion)], c(Action)),
@@ -158,17 +187,36 @@ impl Builtin {
             return Ok(Value::Action(Rc::new(a)));
         }
         Ok(match (self, args) {
-            (Builtin::Title, [Value::Int(level), body]) => {
-                if !(1..=6).contains(level) {
-                    return Err(format!("title level must be between 1 and 6, got {level}"));
-                }
-                Value::Block(Rc::new(Block::Heading(*level as u8, inline(body)?)))
-            }
             (Builtin::Paragraph, [body]) => Value::Block(Rc::new(Block::Paragraph(inline(body)?))),
-            (Builtin::Italic, [body]) => Value::Inline(Rc::new(Inline::Italic(vec![inline(body)?]))),
-            (Builtin::Bold, [body]) => Value::Inline(Rc::new(Inline::Bold(vec![inline(body)?]))),
+            (Builtin::Italic | Builtin::Bold | Builtin::Underline | Builtin::Strike, [body]) => {
+                let attr = match self {
+                    Builtin::Italic => Attr::Italic,
+                    Builtin::Bold => Attr::Bold,
+                    Builtin::Underline => Attr::Underline,
+                    _ => Attr::Strike,
+                };
+                styled(attr, inline(body)?)
+            }
+            (Builtin::Font, [name, body]) => {
+                let name = text(name)?;
+                if name.trim().is_empty() {
+                    return Err("a font needs a family name".into());
+                }
+                styled(Attr::Font(name), inline(body)?)
+            }
+            (Builtin::Size, [Value::Int(points), body]) => {
+                if !(1..=MAX_SIZE).contains(points) {
+                    return Err(format!("size must be between 1 and {MAX_SIZE} points, got {points}"));
+                }
+                styled(Attr::Size(*points as u16), inline(body)?)
+            }
+            (Builtin::Color | Builtin::Background, [c, body]) => {
+                let c = text(c)?;
+                let rgba = parse_color(&c).ok_or_else(|| format!("bad color {c:?}: expected #rrggbb or #rrggbbaa"))?;
+                styled(if self == Builtin::Color { Attr::Color(rgba) } else { Attr::Background(rgba) }, inline(body)?)
+            }
+            (Builtin::Rich, [body]) => Value::list(inline(body)?.to_rich()),
             (Builtin::Text, [t]) => Value::Inline(Rc::new(Inline::Text(text(t)?, None))),
-            (Builtin::Code, [t]) => Value::Inline(Rc::new(Inline::Code(text(t)?))),
             (Builtin::Cat, [list]) => {
                 let items = list.as_list().ok_or("cat expects a list")?;
                 Value::Inline(Rc::new(Inline::Seq(items.iter().map(inline).collect::<Result<_, _>>()?)))
@@ -197,6 +245,10 @@ impl Builtin {
                 let clamp = |i: i64| i.clamp(0, t.len() as i64) as usize;
                 let (start, end) = (clamp(*start), clamp(*end));
                 Value::Text(if start >= end { Default::default() } else { t.chars()[start..end].to_vec().into() })
+            }
+            (Builtin::TextReplace, [t, from, to]) => {
+                let (t, from, to) = (text(t)?, text(from)?, text(to)?);
+                if from.is_empty() { Value::text(&t) } else { Value::text(&t.replace(&*from, &to)) }
             }
             (Builtin::TextToInt, [t]) => match text(t)?.trim().parse::<i64>() {
                 Ok(i) => Value::some(Value::Int(i)),

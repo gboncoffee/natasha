@@ -318,7 +318,7 @@ fn example_editor_document() {
     // After the last cell (code) there is a gap to write in.
     keys(&mut e, &["Ctrl+End"]);
     typing(&mut e, "Olá, ação! \"x\" \\ 1+1=2");
-    assert!(e.engine.source().ends_with("key(\"F5\", command(\"date\"));\n/*Olá, ação! \"x\" \\\\ 1+1=2*/\n"), "{}", e.engine.source());
+    assert!(e.engine.source().ends_with("button(\"Export HTML\", export(\"editor.html\", render.html));\n/*Olá, ação! \"x\" \\\\ 1+1=2*/\n"), "{}", e.engine.source());
     assert!(e.view().plain().contains("The factorial of 10 is 3628800."));
 }
 
@@ -500,6 +500,21 @@ fn write_file_writes_utf8_next_to_the_document() {
     assert!(e.key("a", &NoLayout), "keys come from std.editor");
     assert!(e.click("Write", &NoLayout));
     assert_eq!(std::fs::read(dir.join("out.txt")).unwrap(), "olá 😀".as_bytes());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn export_renders_the_document_with_a_backend() {
+    let dir = std::env::temp_dir().join(format!("sw-editor-export-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let doc = dir.join("doc.sw");
+    let src = "import std.hypertext.render;\ntitle(1, /*Hi*/);\n/*Some text.*/\nbutton(\"Export\", export(\"out.md\", render.markdown));\n";
+    std::fs::write(&doc, src).unwrap();
+    let mut e = Editor::open(&doc).unwrap();
+    assert!(e.engine.diagnostics().is_empty(), "{:?}", e.engine.diagnostics());
+    assert!(e.click("Export", &NoLayout));
+    assert_eq!(std::fs::read_to_string(dir.join("out.md")).unwrap(), "# Hi\n\nSome text.\n");
+    assert!(e.status.starts_with("exported "), "{}", e.status);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

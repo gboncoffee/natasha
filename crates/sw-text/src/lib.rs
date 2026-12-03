@@ -24,7 +24,7 @@ use freetype::face::LoadFlag;
 use freetype::render_mode::RenderMode;
 use harfrust::{Buffer, Direction, ShapeOptions, ShaperFont};
 
-pub use layout::{Line, PlacedGlyph, Span, SpanStyle, TextLayout};
+pub use layout::{Background, Line, PlacedGlyph, Span, SpanStyle, TextLayout};
 
 /// Font file contents shared by FreeType and HarfRust.
 #[derive(Clone)]
@@ -36,10 +36,21 @@ impl Borrow<[u8]> for Bytes {
     }
 }
 
+/// A font family known to a [`FontSystem`] (see [`FontSystem::family`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct FamilyId(u32);
+
+impl FamilyId {
+    /// The proportional family the font system was created with.
+    pub const SANS: FamilyId = FamilyId(0);
+    /// The monospace family the font system was created with.
+    pub const MONO: FamilyId = FamilyId(1);
+}
+
 /// Style of text, resolved by fontconfig.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct FontStyle {
-    pub mono: bool,
+    pub family: FamilyId,
     pub bold: bool,
     pub italic: bool,
 }
@@ -58,6 +69,8 @@ struct Face {
     ascender: f32,
     descender: f32,
     height: f32,
+    underline_position: f32,
+    underline_thickness: f32,
 }
 
 /// Vertical metrics of a face at a size, in pixels.
@@ -66,6 +79,12 @@ pub struct Metrics {
     pub ascent: f32,
     pub descent: f32,
     pub line_gap: f32,
+    /// Distance from the baseline down to the center of an underline.
+    pub underline_offset: f32,
+    /// Distance from the baseline up to the center of a strikethrough line.
+    pub strike_offset: f32,
+    /// Thickness of underlines and strikethrough lines.
+    pub line_thickness: f32,
 }
 
 /// A glyph out of the shaper, in pixels.
@@ -99,7 +118,8 @@ pub const SUBPIXEL_STEPS: u32 = 4;
 pub struct FontSystem {
     fc: Fontconfig,
     ft: freetype::Library,
-    families: [String; 2],
+    /// Family names, indexed by [`FamilyId`].
+    families: Vec<String>,
     /// Logical font resolution: a point is `dpi / 72` logical pixels.
     pub dpi: f32,
     faces: Vec<Face>,
@@ -126,7 +146,7 @@ impl FontSystem {
         let mut fs = FontSystem {
             fc,
             ft,
-            families: [sans.to_string(), mono.to_string()],
+            families: vec![sans.to_string(), mono.to_string()],
             dpi: font_dpi(),
             faces: vec![],
             face_keys: HashMap::new(),
@@ -142,13 +162,23 @@ impl FontSystem {
         Ok(fs)
     }
 
+    /// The family named `name` (any family fontconfig knows; one that is not
+    /// installed is replaced by fontconfig's closest match).
+    pub fn family_id(&mut self, name: &str) -> FamilyId {
+        if let Some(i) = self.families.iter().position(|f| f == name) {
+            return FamilyId(i as u32);
+        }
+        self.families.push(name.to_string());
+        FamilyId(self.families.len() as u32 - 1)
+    }
+
     /// Pixels of a size in points, at `scale` physical pixels per logical one.
     pub fn px(&self, points: f32, scale: f32) -> f32 {
         points * self.dpi / 72.0 * scale
     }
 
     fn list(&mut self, style: FontStyle) -> &FallbackList {
-        let family = self.families[style.mono as usize].clone();
+        let family = self.families[style.family.0 as usize].clone();
         let fc = &self.fc;
         self.lists.entry(style).or_insert_with(|| fc.fallbacks(&Request { family, bold: style.bold, italic: style.italic }))
     }
@@ -189,6 +219,8 @@ impl FontSystem {
         }
         let units_per_em = ft.em_size() as f32;
         let (ascender, descender, height) = (ft.ascender() as f32, ft.descender() as f32, ft.height() as f32);
+        let underline_position = ft.underline_position() as f32;
+        let underline_thickness = ft.underline_thickness() as f32;
         let id = FaceId(self.faces.len() as u32);
         self.faces.push(Face {
             family: m.family,
@@ -200,6 +232,8 @@ impl FontSystem {
             ascender,
             descender,
             height,
+            underline_position,
+            underline_thickness,
         });
         self.face_keys.insert(key, id);
         Some(id)
@@ -236,7 +270,7 @@ impl FontSystem {
         let found = if self.has_all(primary, grapheme) {
             Some(primary)
         } else {
-            let family = self.families[style.mono as usize].clone();
+            let family = self.families[style.family.0 as usize].clone();
             let req = Request { family, bold: style.bold, italic: style.italic };
             match self.fc.match_char(&req, first).and_then(|m| self.load(m)) {
                 Some(f) if self.has_all(f, grapheme) => Some(f),
@@ -290,7 +324,18 @@ impl FontSystem {
         let k = size / f.units_per_em;
         let ascent = f.ascender * k;
         let descent = -f.descender * k;
-        Metrics { ascent, descent, line_gap: (f.height * k - ascent - descent).max(0.0) }
+        // Fonts without underline metrics get typical values.
+        let em = f.units_per_em;
+        let thickness = if f.underline_thickness > 0.0 { f.underline_thickness } else { em / 14.0 };
+        let underline = if f.underline_position < 0.0 { -f.underline_position } else { em / 8.0 };
+        Metrics {
+            ascent,
+            descent,
+            line_gap: (f.height * k - ascent - descent).max(0.0),
+            underline_offset: underline * k,
+            strike_offset: em * 0.27 * k,
+            line_thickness: (thickness * k).max(1.0),
+        }
     }
 
     /// Shapes `text` (characters with their indices) with one face, left to

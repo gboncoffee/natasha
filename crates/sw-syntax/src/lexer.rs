@@ -139,6 +139,7 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, ParseError> {
                         text.push(match esc {
                             'n' => '\n',
                             't' => '\t',
+                            'r' => '\r',
                             other => other,
                         });
                     }

@@ -39,7 +39,8 @@ const STD: &[(&str, &str)] = &[
     ("option", include_str!("../std/option.sw")),
     ("result", include_str!("../std/result.sw")),
     ("text", include_str!("../std/text.sw")),
-    ("inline", include_str!("../std/inline.sw")),
+    ("hypertext", include_str!("../std/hypertext.sw")),
+    ("hypertext.render", include_str!("../std/hypertext/render.sw")),
     ("fs", include_str!("../std/fs.sw")),
     ("editor", include_str!("../std/editor.sw")),
 ];

@@ -76,6 +76,8 @@ let code_expansions = [
 let prose_expansions = [
   prose_expansion("it", "italic(/**/)"),
   prose_expansion("bf", "bold(/**/)"),
+  prose_expansion("u", "underline(/**/)"),
+  prose_expansion("st", "strike(/**/)"),
   prose_expansion("code", "code(?)"),
   prose_expansion("title", "title(1, /**/)"),
   prose_expansion("section", "title(2, /**/)"),

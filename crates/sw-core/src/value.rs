@@ -20,19 +20,36 @@ pub struct Origin {
     pub start: usize,
 }
 
+/// A typographic attribute of rich text. These are the only formatting
+/// primitives: what text *means* (a title, code…) is decided by the standard
+/// library (`std.hypertext`) in terms of them.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Attr {
+    /// A system font, by family name.
+    Font(Rc<str>),
+    /// Size in points.
+    Size(u16),
+    Italic,
+    Bold,
+    Underline,
+    Strike,
+    /// Color of the text (RGBA).
+    Color([u8; 4]),
+    /// Color behind the text (RGBA).
+    Background([u8; 4]),
+}
+
 /// Rich text.
 #[derive(Clone, Debug, PartialEq, Hash)]
 pub enum Inline {
     Text(Rc<str>, Option<Origin>),
-    Italic(Vec<Inline>),
-    Bold(Vec<Inline>),
-    Code(Rc<str>),
+    /// Text with an attribute (inner attributes win over outer ones).
+    Styled(Attr, Vec<Inline>),
     Seq(Vec<Inline>),
 }
 
 #[derive(Clone, Debug, PartialEq, Hash)]
 pub enum Block {
-    Heading(u8, Inline),
     Paragraph(Inline),
 }
 
@@ -107,6 +124,10 @@ impl fmt::Display for Motion {
 pub enum Action {
     /// Run a shell command.
     Command(Rc<str>),
+    /// Render the document with a backend (a function `List<Content> ->
+    /// Text`) and write the result to a file (path made absolute like
+    /// `WriteFile`'s).
+    Export(Rc<str>, Rc<Backend>),
     /// Write a whole text to a file (path already absolute when it could be
     /// made so), encoded as UTF-8.
     WriteFile(Rc<str>, Rc<str>),
@@ -182,6 +203,23 @@ pub enum Item {
 pub struct Handler {
     pub init: Value,
     pub handle: Value,
+}
+
+/// A render backend: a function `List<Content> -> Text`.
+#[derive(Debug)]
+pub struct Backend(pub Value);
+
+/// Backends are compared by identity, like handlers.
+impl PartialEq for Backend {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self, other)
+    }
+}
+
+impl Hash for Backend {
+    fn hash<H: Hasher>(&self, h: &mut H) {
+        std::ptr::hash(self, h)
+    }
 }
 
 /// Handlers are compared by identity: a re-evaluated handler is a new one.
@@ -292,6 +330,12 @@ pub enum Value {
 impl Value {
     pub fn text(s: &str) -> Value {
         Value::Text(s.into())
+    }
+
+    /// A value of a data type provided by the language, by constructor name.
+    pub fn data(ctor: &str, fields: Vec<Value>) -> Value {
+        let ctor = CtorRef::builtin(ctor).unwrap_or_else(|| panic!("no builtin constructor {ctor}"));
+        Value::Data(Rc::new(Data { ctor, fields }))
     }
 
     pub fn some(v: Value) -> Value {
@@ -412,22 +456,70 @@ impl Value {
     }
 }
 
+impl Attr {
+    /// The attribute as a value of the language's `Attr`.
+    pub fn to_value(&self) -> Value {
+        let hex = |c: &[u8; 4]| {
+            let rgb = format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2]);
+            Value::text(&if c[3] == 255 { rgb } else { format!("{rgb}{:02x}", c[3]) })
+        };
+        match self {
+            Attr::Font(f) => Value::data("Font", vec![Value::text(f)]),
+            Attr::Size(s) => Value::data("Size", vec![Value::Int(*s as i64)]),
+            Attr::Italic => Value::data("Italic", vec![]),
+            Attr::Bold => Value::data("Bold", vec![]),
+            Attr::Underline => Value::data("Underline", vec![]),
+            Attr::Strike => Value::data("Strike", vec![]),
+            Attr::Color(c) => Value::data("Color", vec![hex(c)]),
+            Attr::Background(c) => Value::data("Background", vec![hex(c)]),
+        }
+    }
+
+    /// Markdown marker around text with this attribute (empty when Markdown
+    /// cannot express it).
+    pub fn markdown(&self) -> &'static str {
+        match self {
+            Attr::Italic => "*",
+            Attr::Bold => "**",
+            Attr::Strike => "~~",
+            _ => "",
+        }
+    }
+}
+
+impl Inline {
+    /// The rich text as values of the language's `Rich` (sequences are
+    /// flattened into the list).
+    pub fn to_rich(&self) -> Vec<Value> {
+        let mut out = vec![];
+        self.push_rich(&mut out);
+        out
+    }
+
+    fn push_rich(&self, out: &mut Vec<Value>) {
+        match self {
+            Inline::Text(t, _) => out.push(Value::data("Plain", vec![Value::text(t)])),
+            Inline::Styled(attr, xs) => {
+                let mut inner = vec![];
+                xs.iter().for_each(|x| x.push_rich(&mut inner));
+                out.push(Value::data("Styled", vec![attr.to_value(), Value::list(inner)]));
+            }
+            Inline::Seq(xs) => xs.iter().for_each(|x| x.push_rich(out)),
+        }
+    }
+}
+
 impl fmt::Display for Inline {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let seq = |f: &mut fmt::Formatter<'_>, xs: &[Inline]| xs.iter().try_for_each(|x| write!(f, "{x}"));
         match self {
             Inline::Text(t, _) => write!(f, "{t}"),
-            Inline::Italic(xs) => {
-                write!(f, "*")?;
+            Inline::Styled(attr, xs) => {
+                let marker = attr.markdown();
+                write!(f, "{marker}")?;
                 seq(f, xs)?;
-                write!(f, "*")
+                write!(f, "{marker}")
             }
-            Inline::Bold(xs) => {
-                write!(f, "**")?;
-                seq(f, xs)?;
-                write!(f, "**")
-            }
-            Inline::Code(c) => write!(f, "`{c}`"),
             Inline::Seq(xs) => seq(f, xs),
         }
     }
@@ -437,6 +529,7 @@ impl fmt::Display for Action {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let name = match self {
             Action::Command(c) => return write!(f, "command({})", sw_syntax::escape_str(c)),
+            Action::Export(p, b) => return write!(f, "export({}, {})", sw_syntax::escape_str(p), b.0),
             Action::Insert(t) => return write!(f, "insert({})", sw_syntax::escape_str(t)),
             Action::WriteFile(p, t) => {
                 return write!(f, "write_file({}, {})", sw_syntax::escape_str(p), sw_syntax::escape_str(t));
@@ -496,7 +589,6 @@ impl fmt::Display for Value {
             Value::Text(t) => write!(f, "{}", sw_syntax::escape_str(&t.to_string())),
             Value::Inline(i) => write!(f, "/*{}*/", sw_syntax::escape_prose(&i.to_string())),
             Value::Block(b) => match &**b {
-                Block::Heading(l, i) => write!(f, "title({l}, /*{}*/)", sw_syntax::escape_prose(&i.to_string())),
                 Block::Paragraph(i) => write!(f, "paragraph(/*{}*/)", sw_syntax::escape_prose(&i.to_string())),
             },
             Value::Item(i) => match &**i {

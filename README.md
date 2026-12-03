@@ -120,7 +120,7 @@ prose_expansion("it", "italic(/**/)");
 ```
 
 `std.editor` defines a set of them (definitions, functions, conditionals,
-`match`, operators, lists…; `\it`, `\bf`, `\code`, `\title`, `\section`…) and
+`match`, operators, lists…; `\it`, `\bf`, `\u`, `\st`, `\code`, `\title`, `\section`…) and
 binds `Tab` (expand), `Ctrl+N`/`Ctrl+P` (choose), `Ctrl+Up` (select the
 parent), `Alt+Enter` (add an element) and `Ctrl+U` (unwrap).
 
@@ -181,7 +181,7 @@ are prefixes in the order `Ctrl+`, `Alt+`, `Shift+` (`"Ctrl+Shift+Z"`).
 | `sw-editor` | Editing kernel independent of any GUI: the view (styled blocks plus cursor stops mapped to graph positions), multiple selections kept valid across edits, dispatch of events to the document's handlers and bindings, and the execution of editing actions. |
 | `sw-text` | The typographic stack, independent of any GUI: fontconfig (loaded at run time) matches fonts, finds a fallback font for every character the requested one lacks and dictates rendering options; HarfRust shapes; UAX #14 line breaking and grapheme clusters give lines and cursor positions; FreeType hints and rasterizes. |
 | `sw-gui` | The egui window: turns key presses and clicks into events, draws the view and the selections (document text through `sw-text` and a glyph atlas), provides layout for vertical motion. |
-| `sw-cli` | `sw render`, `sw check`, `sw fmt`, `sw repl`. |
+| `sw-cli` | `sw render`, `sw export`, `sw check`, `sw fmt`, `sw repl`. |
 
 ### Text rendering
 
@@ -290,7 +290,7 @@ quote { e }    splice { e }
 Expression cells produce document content according to their value:
 
 * `Inline` is appended to the current run of text;
-* `Block` (from `title`, `paragraph`) ends the run of text and adds a block;
+* `Block` (from `paragraph`, and so `title`) ends the run of text and adds a block;
 * `Item` (from `key`, `button`, `on_event`, `expansion`, `prose_expansion`)
   declares an interface binding;
 * a non-empty `List` of those adds each element;
@@ -301,13 +301,17 @@ actions when the user presses the key or button.
 
 | Builtin | Type |
 |---|---|
-| `title` | `(Int, Inline) -> Block` |
 | `paragraph` | `Inline -> Block` |
-| `italic`, `bold` | `Inline -> Inline` |
-| `text`, `code` | `Text -> Inline` |
+| `text` | `Text -> Inline` |
 | `cat` | `List<Inline> -> Inline` |
+| `font` | `(Text, Inline) -> Inline` (an installed font family, by name) |
+| `size` | `(Int, Inline) -> Inline` (in points, 1 to 200) |
+| `italic`, `bold`, `underline`, `strike` | `Inline -> Inline` |
+| `color`, `background` | `(Text, Inline) -> Inline` (`"#rrggbb"` or `"#rrggbbaa"`) |
 | `key`, `button` | `(Text, Action) -> Item` |
 | `command` | `Text -> Action` (run a shell command) |
+| `export` | `(Text, List<Content> -> Text) -> Action` (render the document with a backend into a file) |
+| `rich` | `Inline -> List<Rich>` (rich text as data) |
 | `insert` | `Text -> Action` |
 | `seq` | `List<Action> -> Action` |
 | `delete_backward`, `delete_forward` | `() -> Action` |
@@ -327,18 +331,53 @@ actions when the user presses the key or button.
 | `text_length` | `Text -> Int` (in characters) |
 | `text_slice` | `(Text, Int, Int) -> Text` (from start to end excluded; clamped) |
 | `text_to_int` | `Text -> Option<Int>` |
+| `text_replace` | `(Text, Text, Text) -> Text` (every occurrence of the second replaced by the third) |
 | `read_file` | `Text -> Result<Text, Text>` (whole file, UTF-8) |
 | `write_file` | `(Text, Text) -> Action` (whole file, UTF-8) |
 
 These are the functions of the virtual module `builtin`. The prelude gives
-every document all of them unqualified except the last five, which the
-standard library wraps (`std.text`, `std.fs`).
+every document all of them unqualified except `rich` and the last six, which
+the standard library wraps (`std.hypertext`, `std.text`, `std.fs`).
+
+The rich text builtins are only typography: fonts, sizes, styles and colors
+(inner attributes win over outer ones). What text means is defined by
+`std.hypertext` in terms of them, and the prelude gives every document its
+`title(level, body)` (a paragraph of large bold text) and `code(text)`
+(monospace, colored, on a lifted background).
 
 `read_file` runs while the document is evaluated, and the file becomes an
 input of the cell that read it, like a dependency: when the file changes on
 disk, that cell (and what depends on its value) is evaluated again. Writing a
 file is an action, run when a key or button fires; evaluation never writes.
 Relative paths are relative to the module's file (the document's directory).
+
+### Render backends
+
+The window is one way to show a document. A **render backend** is another: a
+function `List<Content> -> Text` that turns the evaluated document into a text
+format. Backends are written in the language; the content they get is data:
+
+```
+type Attr    = Font(Text) | Size(Int) | Italic | Bold | Underline | Strike | Color(Text) | Background(Text)
+type Rich    = Plain(Text) | Styled(Attr, List<Rich>)
+type Content = Paragraph(List<Rich>) | Output(Text, Text) | Error(Text)
+```
+
+`std.hypertext.render` has two: `markdown` and `html`. In both, a line break
+in text is an explicit line break, and a blank line (two or more line breaks)
+starts a new paragraph; titles are recognized by their size (`title_size`).
+Markdown keeps bold, italic, strikethrough, underline (as `<u>`) and text in
+the monospace family (as code); HTML keeps every attribute.
+
+```
+import std.hypertext.render;
+button("Export", export("doc.html", render.html));   // in the document
+```
+
+```
+sw export std.hypertext.render.markdown doc.sw doc.md   # from the command line
+sw export backends.latex doc.sw                         # backends.sw next to doc.sw
+```
 
 ### Modules
 
@@ -378,12 +417,13 @@ One module per feature; each imports only what it builds on.
 
 | Module | Contents |
 |---|---|
-| `std.prelude` | the builtin functions for documents and editing, and `map`, `filter`, `fold_left`, `fold_right`, `length`, `reverse`, `append`, `concat`, `range` |
+| `std.prelude` | the builtin functions for documents and editing, `title` and `code` from `std.hypertext`, and `map`, `filter`, `fold_left`, `fold_right`, `length`, `reverse`, `append`, `concat`, `range` |
 | `std.list` | `map`, `filter`, `fold_left`, `fold_right`, `length`, `reverse`, `append`, `concat`, `concat_map`, `any`, `all`, `find`, `nth`, `range`, `is_empty` |
 | `std.option` | `map`, `and_then`, `with_default`, `is_some`, `is_none` |
 | `std.result` | `map`, `map_err`, `and_then`, `with_default`, `to_option`, `is_ok` |
-| `std.text` | `length`, `slice`, `char_at`, `chars`, `from_chars`, `concat`, `join`, `split`, `lines`, `trim`, `starts_with`, `ends_with`, `contains`, `index_of`, `repeat`, `is_empty`, `from_int`, `to_int` |
-| `std.inline` | text to rich text: `from_text`, `from_lines`, `join`, `show`, `italic`, `bold`, `code`, `cat` |
+| `std.text` | `length`, `slice`, `char_at`, `chars`, `from_chars`, `concat`, `join`, `split`, `lines`, `trim`, `trim_start`, `trim_end`, `replace`, `starts_with`, `ends_with`, `contains`, `index_of`, `repeat`, `is_empty`, `from_int`, `to_int` |
+| `std.hypertext` | rich text: the typographic builtins (`font`, `size`, `italic`, `bold`, `underline`, `strike`, `color`, `background`, `text`, `cat`, `paragraph`), the meaning of text (`title`, `title_size`, `code`, `emph`, `strong`), the `sans`/`mono` families and the palette (`foreground`, `orange`, `surface`…), `rich`, and `from_text`, `from_lines`, `join`, `show` |
+| `std.hypertext.render` | render backends: `markdown`, `html`, and their parts for writing others (`paragraphs`, `heading`, `heading_level`, `blocks`, `plain_text`, `escape_markdown`, `escape_html`) |
 | `std.fs` | `read`, `write`, `read_or(path, default)` |
 | `std.editor` | the editor: `typing`, `keys`, `mouse`, `code_expansions` and `prose_expansions`, applied on import |
 

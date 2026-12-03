@@ -10,6 +10,10 @@ use sw_graph::NodeId;
 const USAGE: &str = "\
 usage:
   sw render <file>   print the document as Markdown, plus its key and button bindings
+  sw export <backend> <file> [out]
+                     render the document with a backend (std.hypertext.render.markdown,
+                     std.hypertext.render.html, or module.name next to the file)
+                     to out, or to standard output
   sw check <file>    print the type (or errors) of every cell
   sw fmt <file>      print the document in canonical form
   sw repl [file]     edit a document interactively";
@@ -35,6 +39,8 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
         ["render", path] => load(path).map(|e| render(&e)),
+        ["export", backend, path] => load(path).and_then(|e| export(&e, backend, None)),
+        ["export", backend, path, out] => load(path).and_then(|e| export(&e, backend, Some(out))),
         ["check", path] => load(path).map(|e| check(&e)),
         ["fmt", path] => load(path).map(|e| {
             print!("{}", e.source());
@@ -87,6 +93,15 @@ fn render(e: &Engine) -> bool {
     print_diagnostics(e)
 }
 
+fn export(e: &Engine, backend: &str, out: Option<&str>) -> Result<bool, String> {
+    let text = e.export_with(backend)?;
+    match out {
+        Some(path) => std::fs::write(path, text.as_bytes()).map_err(|err| format!("cannot write {path}: {err}"))?,
+        None => print!("{text}"),
+    }
+    Ok(print_diagnostics(e))
+}
+
 fn summary(e: &Engine, cell: NodeId) -> String {
     let mut s = sw_syntax::print_item(e.graph(), cell).replace('\n', " ");
     if s.chars().count() > 50 {
@@ -111,8 +126,21 @@ fn check(e: &Engine) -> bool {
     print_diagnostics(e)
 }
 
-fn run_action(a: &Action) {
+fn write_file(path: &str, text: &str) {
+    match std::fs::write(path, text.as_bytes()) {
+        Ok(()) => println!("wrote {path}"),
+        Err(err) => println!("cannot write {path}: {err}"),
+    }
+}
+
+fn run_action(e: &Engine, a: &Action) {
     match a {
+        Action::WriteFile(path, text) => write_file(path, text),
+        Action::Export(path, backend) => match e.export(&backend.0) {
+            Ok(text) => write_file(path, &text),
+            Err(err) => println!("cannot export {path}: {err}"),
+        },
+        Action::Seq(xs) => xs.iter().for_each(|x| run_action(e, x)),
         Action::Command(cmd) => {
             println!("$ {cmd}");
             match std::process::Command::new("sh").arg("-c").arg(&**cmd).status() {
@@ -212,11 +240,11 @@ fn command(e: &mut Engine, line: &str) -> Result<bool, String> {
             }
         }
         ":key" => match e.document().key(rest).cloned() {
-            Some(a) => run_action(&a),
+            Some(a) => run_action(e, &a),
             None => return Err(format!("no binding for key `{rest}`")),
         },
         ":click" => match e.document().button(rest).cloned() {
-            Some(a) => run_action(&a),
+            Some(a) => run_action(e, &a),
             None => return Err(format!("no button `{rest}`")),
         },
         ":source" => print!("{}", e.source()),

@@ -1,14 +1,14 @@
 //! These tests use the fonts installed on the machine (Liberation, plus any
 //! fonts covering CJK, Greek and emoji).
 
-use sw_text::{FontStyle, FontSystem, Span, SpanStyle, TextLayout};
+use sw_text::{FamilyId, FontStyle, FontSystem, Span, SpanStyle, TextLayout};
 
 fn fs() -> FontSystem {
     FontSystem::new("Liberation Sans", "Liberation Mono").expect("fontconfig and Liberation fonts")
 }
 
 fn style(size: f32) -> SpanStyle {
-    SpanStyle { font: FontStyle::default(), size, color: [255; 4], background: None }
+    SpanStyle { font: FontStyle::default(), size, color: [255; 4], background: None, underline: false, strike: false }
 }
 
 fn layout(fs: &mut FontSystem, text: &str, width: f32) -> TextLayout {
@@ -19,13 +19,13 @@ fn layout(fs: &mut FontSystem, text: &str, width: f32) -> TextLayout {
 fn styles_match_the_requested_family() {
     let mut fs = fs();
     for (bold, italic) in [(false, false), (true, false), (false, true), (true, true)] {
-        let f = fs.primary(FontStyle { mono: false, bold, italic });
+        let f = fs.primary(FontStyle { bold, italic, ..Default::default() });
         assert_eq!(fs.family(f), "Liberation Sans");
         let name = fs.file(f).file_name().unwrap().to_string_lossy().to_lowercase();
         assert_eq!(name.contains("bold"), bold, "{name}");
         assert_eq!(name.contains("italic"), italic, "{name}");
     }
-    let m = fs.primary(FontStyle { mono: true, ..Default::default() });
+    let m = fs.primary(FontStyle { family: FamilyId::MONO, ..Default::default() });
     assert_eq!(fs.family(m), "Liberation Mono");
 }
 
@@ -178,7 +178,7 @@ fn range_rects_cover_selected_lines() {
 #[test]
 fn tabs_reach_tab_stops() {
     let mut fs = fs();
-    let mono = SpanStyle { font: FontStyle { mono: true, ..Default::default() }, size: 16.0, color: [255; 4], background: None };
+    let mono = SpanStyle { font: FontStyle { family: FamilyId::MONO, ..Default::default() }, size: 16.0, color: [255; 4], background: None, underline: false, strike: false };
     let l = TextLayout::new(&mut fs, &[Span { text: "\tx\nab\tx\n    x", style: mono }], 1000.0);
     let x_after_tab = l.caret(1).0;
     let space = l.caret(12).0 / 4.0;
@@ -186,4 +186,32 @@ fn tabs_reach_tab_stops() {
     assert!((x_after_tab - 4.0 * space).abs() < 0.5, "{x_after_tab} vs {space}");
     // "ab\t" also ends at the first tab stop.
     assert!((l.caret(6).0 - x_after_tab).abs() < 0.5);
+}
+
+#[test]
+fn decorations_follow_their_spans() {
+    let mut fs = fs();
+    let plain = style(16.0);
+    let under = SpanStyle { underline: true, color: [1, 2, 3, 255], ..plain };
+    let struck = SpanStyle { strike: true, ..plain };
+    let l = TextLayout::new(&mut fs, &[Span { text: "ab", style: plain }, Span { text: "cd", style: under }, Span { text: "ef", style: struck }], 1000.0);
+    assert_eq!(l.decorations.len(), 2);
+    let (u, s) = (l.decorations[0], l.decorations[1]);
+    let baseline = l.lines[0].baseline;
+    assert_eq!((u.rect[0], u.rect[2]), (l.caret(2).0, l.caret(4).0));
+    assert_eq!(u.color, [1, 2, 3, 255]);
+    assert!(u.rect[1] >= baseline, "underline below the baseline");
+    assert!(s.rect[3] < baseline, "strikethrough above the baseline");
+    assert!(u.rect[3] > u.rect[1]);
+}
+
+#[test]
+fn families_are_chosen_by_name() {
+    let mut fs = fs();
+    let mono = fs.family_id("Liberation Mono");
+    assert_eq!(mono, FamilyId::MONO);
+    let serif = fs.family_id("Liberation Serif");
+    assert_eq!(fs.family_id("Liberation Serif"), serif);
+    let f = fs.primary(FontStyle { family: serif, ..Default::default() });
+    assert!(fs.family(f).contains("Serif"), "{}", fs.family(f));
 }

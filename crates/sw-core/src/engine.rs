@@ -16,6 +16,7 @@
 use std::collections::BTreeSet;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 use sw_graph::{Edit, Graph, Node, NodeId};
@@ -316,6 +317,34 @@ impl Engine {
         let mut machine = Machine::new(&self.values, self.limits);
         machine.base_dir = self.base_dir.clone();
         machine.apply(f.clone(), args, None).map_err(|e| e.message)
+    }
+
+    /// Renders the document with a backend of this document (a function
+    /// `List<Content> -> Text`).
+    pub fn export(&self, backend: &Value) -> Result<Rc<str>, String> {
+        match self.call(backend, vec![self.document.content_value()])? {
+            Value::Text(t) => Ok(t.to_rc_str()),
+            other => Err(format!("the backend returned {other} instead of text")),
+        }
+    }
+
+    /// Renders the document with the backend named by `path`, a module path
+    /// and a name (`std.hypertext.render.html`, or `backends.latex` for the
+    /// module `backends.sw` next to the document).
+    pub fn export_with(&self, path: &str) -> Result<Rc<str>, String> {
+        let (module, name) = path.rsplit_once('.').ok_or_else(|| format!("`{path}` is not a module path and a name"))?;
+        let src = format!("import {module} as backend_module;\nbackend_module.{name};");
+        let backend = Engine::load_in(&src, self.base_dir.clone()).map_err(|e| format!("`{path}`: {e}"))?;
+        let errors = backend.diagnostics();
+        if !errors.is_empty() {
+            return Err(format!("`{path}`: {}", errors.join("; ")));
+        }
+        let cell = *backend.items().last().expect("two items");
+        let f = backend.cell_value(cell).ok_or_else(|| format!("`{path}` has no value"))?;
+        match backend.call(f, vec![self.document.content_value()])? {
+            Value::Text(t) => Ok(t.to_rc_str()),
+            other => Err(format!("`{path}` returned {other} instead of text")),
+        }
     }
 
     /// Replaces the content of the item at `index`, keeping its identity.

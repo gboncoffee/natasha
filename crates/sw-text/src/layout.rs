@@ -18,6 +18,8 @@ pub struct SpanStyle {
     /// Premultiplied-free RGBA.
     pub color: [u8; 4],
     pub background: Option<[u8; 4]>,
+    pub underline: bool,
+    pub strike: bool,
 }
 
 /// Text with one style.
@@ -69,6 +71,8 @@ pub struct TextLayout {
     pub glyphs: Vec<PlacedGlyph>,
     pub lines: Vec<Line>,
     pub backgrounds: Vec<Background>,
+    /// Underlines and strikethrough lines, drawn over the text.
+    pub decorations: Vec<Background>,
     pub width: f32,
     pub height: f32,
     /// Unwrapped pen position before each character, plus the end.
@@ -97,6 +101,8 @@ impl TextLayout {
             size: 16.0,
             color: [255; 4],
             background: None,
+            underline: false,
+            strike: false,
         });
         let text: String = spans.iter().map(|s| s.text).collect();
         let chars: Vec<char> = text.chars().collect();
@@ -269,6 +275,7 @@ impl TextLayout {
         let mut lines = vec![];
         let mut placed = vec![];
         let mut backgrounds = vec![];
+        let mut decorations = vec![];
         let mut top = 0.0f32;
         let mut width = 0.0f32;
         let mut gi = 0;
@@ -313,11 +320,35 @@ impl TextLayout {
                     backgrounds.push(Background { rect: [xs[a] - x0, top, xs[b] - x0, top + height], color });
                 }
             }
+            for (si, span) in spans.iter().enumerate() {
+                let st = span.style;
+                if !st.underline && !st.strike {
+                    continue;
+                }
+                // Trailing spaces of the line are not decorated.
+                let (a, b) = (span_start[si].max(s), span_start[si + 1].min(ve));
+                if a >= b {
+                    continue;
+                }
+                let face = fs.primary(st.font);
+                let m = fs.metrics(face, st.size);
+                let thickness = m.line_thickness.round().max(1.0);
+                let mut line_at = |center: f32| {
+                    let y = (center - thickness / 2.0).round();
+                    decorations.push(Background { rect: [xs[a] - x0, y, xs[b] - x0, y + thickness], color: st.color });
+                };
+                if st.underline {
+                    line_at(baseline + m.underline_offset);
+                }
+                if st.strike {
+                    line_at(baseline - m.strike_offset);
+                }
+            }
             lines.push(line);
             top += height;
         }
 
-        TextLayout { glyphs: placed, lines, backgrounds, width, height: top, xs, boundary }
+        TextLayout { glyphs: placed, lines, backgrounds, decorations, width, height: top, xs, boundary }
     }
 
     /// Number of cursor positions' characters (the text's length in chars).

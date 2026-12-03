@@ -2,14 +2,21 @@
 /*The names every document sees without importing anything (unless it starts with #no_prelude): the builtins for writing documents and editing them, and the most used functions of the standard library.*/
 import builtin;
 import std.list;
+import std.hypertext;
 
-let title = builtin.title;
-let paragraph = builtin.paragraph;
-let italic = builtin.italic;
-let bold = builtin.bold;
-let text = builtin.text;
-let code = builtin.code;
-let cat = builtin.cat;
+let title = hypertext.title;
+let paragraph = hypertext.paragraph;
+let italic = hypertext.italic;
+let bold = hypertext.bold;
+let underline = hypertext.underline;
+let strike = hypertext.strike;
+let font = hypertext.font;
+let size = hypertext.size;
+let color = hypertext.color;
+let background = hypertext.background;
+let text = hypertext.text;
+let code = hypertext.code;
+let cat = hypertext.cat;
 let key = builtin.key;
 let button = builtin.button;
 let int_to_text = builtin.int_to_text;
@@ -17,6 +24,7 @@ let show = builtin.show;
 let show_inline = builtin.show_inline;
 let chars = builtin.chars;
 let command = builtin.command;
+let export = builtin.export;
 let insert = builtin.insert;
 let seq = builtin.seq;
 let delete_backward = builtin.delete_backward;

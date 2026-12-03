@@ -73,11 +73,11 @@ fn cross_stage_persistence() {
 #[test]
 fn macros_generate_document_content() {
     let src = r#"
-        let rec headings = fn(n) if n == 0 then quote { [] } else quote { Cons(title(n, /*Level*/), splice { headings(n - 1) }) } end;
+        let rec headings = fn(n) if n == 0 then quote { [] } else quote { Cons(title(n, cat([/*Level */, show_inline(n)])), splice { headings(n - 1) }) } end;
         splice { headings(2) };
     "#;
     let e = ok(src);
-    assert_eq!(e.document().to_markdown(), "## Level\n\n# Level");
+    assert_eq!(e.document().to_markdown(), "**Level 2**\n\n**Level 1**");
 }
 
 #[test]
