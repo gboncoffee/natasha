@@ -22,6 +22,10 @@ pub struct Document {
     pub handlers: Vec<Rc<Handler>>,
     /// Expansions offered while typing, in document order.
     pub expansions: Vec<Rc<Expansion>>,
+    /// How many of the first keys and expansions come from the editor every
+    /// document gets (`std/editor`, unless `#no_editor`).
+    pub implicit_keys: usize,
+    pub implicit_expansions: usize,
 }
 
 impl Document {
@@ -89,6 +93,20 @@ impl DocumentBuilder {
     pub fn other(&mut self, b: DocBlock) {
         self.flush();
         self.doc.blocks.push(b);
+    }
+
+    /// Marks the items added so far as those of the implicit editor; its
+    /// event handlers go after the document's own (handlers are tried in
+    /// order, keys looked up from the last one).
+    pub fn end_implicit(&mut self) -> std::ops::Range<usize> {
+        self.doc.implicit_keys = self.doc.keys.len();
+        self.doc.implicit_expansions = self.doc.expansions.len();
+        0..self.doc.handlers.len()
+    }
+
+    pub fn move_handlers_to_end(&mut self, range: std::ops::Range<usize>) {
+        let moved: Vec<_> = self.doc.handlers.drain(range).collect();
+        self.doc.handlers.extend(moved);
     }
 
     pub fn item(&mut self, i: &Item) {

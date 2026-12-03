@@ -65,6 +65,11 @@ pub fn prelude() -> ModKey {
     key_of("std/prelude", None)
 }
 
+/// The editor, whose items every document being edited gets.
+pub fn editor() -> ModKey {
+    key_of("std/editor", None)
+}
+
 /// The module `path` refers to, imported from a module in the directory
 /// `base` (`None`: the current directory).
 pub fn key_of(path: &str, base: Option<&Path>) -> ModKey {

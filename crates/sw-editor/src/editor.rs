@@ -167,8 +167,13 @@ impl Editor {
             copied: false,
             new_windows: vec![],
         };
-        // No cursor until the document places one (a click, a key).
+        // No cursor until the document places one (a click, a key); but an
+        // empty document has nothing to click: it can be typed into at once.
         e.refresh();
+        if e.engine.items().is_empty() {
+            e.set_caret(Pos::Gap(None));
+            e.refresh();
+        }
         e
     }
 

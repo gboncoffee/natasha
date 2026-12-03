@@ -546,10 +546,10 @@ impl App {
 
 fn main() -> eframe::Result {
     let Some(path) = std::env::args().nth(1) else {
-        eprintln!("usage: sw-gui <file.sw>\n\nThe window has no built-in keys: start from a document that binds them,\nfor instance a copy of examples/editor.sw.");
+        eprintln!("usage: sw-gui <file.sw>\n\nA file that does not exist yet is a new document. Every document gets the\nkeys and mouse of the standard library's editor (std/editor), unless it\nstarts with #no_editor.");
         std::process::exit(2);
     };
-    let editor = match Editor::open(&path) {
+    let editor = match Editor::open_or_new(std::path::Path::new(&path)) {
         Ok(e) => e,
         Err(e) => {
             eprintln!("{e}");

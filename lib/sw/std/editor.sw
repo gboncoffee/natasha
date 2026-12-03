@@ -1,4 +1,4 @@
-/*The editor: the keys and the mouse handler that make a document editable. A document gets them all with let editor = import "std/editor"; its own bindings (and handlers, which come first in document order) can be added around the import.*/
+/*The editor: the keys and the mouse handler that make a document editable. Every document being edited gets them, as if it imported this module before anything else (its keys can be redefined after, and its own event handlers come before the editor's), unless it starts with the #no_editor directive.*/
 
 /*Every printable character inserts itself.*/
 let printable = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 .,;:!?'\"()[]{}<>-_+=*/\\|@#$%&^~`áàâãéêíóôõúüçÁÀÂÃÉÊÍÓÔÕÚÜÇ";

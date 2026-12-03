@@ -113,20 +113,20 @@ fn editing_actions_are_values() {
 
 #[test]
 fn bindings_survive_errors_in_their_cell() {
-    let mut e = ok(r#"key("a", insert("a"));"#);
-    e.set_item(0, r#"key("a", insert(1));"#).unwrap();
+    let mut e = ok("#no_editor\nkey(\"a\", insert(\"a\"));");
+    e.set_item(1, r#"key("a", insert(1));"#).unwrap();
     e.update();
     assert!(!e.diagnostics().is_empty());
     assert_eq!(e.document().key("a"), Some(&Action::Insert("a".into())));
     // Removing the cell removes its bindings.
-    e.remove_item(0).unwrap();
+    e.remove_item(1).unwrap();
     e.update();
     assert_eq!(e.document().key("a"), None);
 }
 
 #[test]
 fn event_handlers_are_items_with_state() {
-    let e = ok(r#"
+    let e = ok(r#"#no_editor
         on_event(0, fn(n, ev) match ev with
           | Key("a") => (n + 1, insert("a"))
           | Click(b, 2, p) => (n, add_cursor(To(p)))
@@ -134,8 +134,8 @@ fn event_handlers_are_items_with_state() {
         end end);
         move(DocEnd);
     "#);
-    assert_eq!(ty(&e, 0), "Item");
-    assert_eq!(ty(&e, 1), "Action");
+    assert_eq!(ty(&e, 1), "Item");
+    assert_eq!(ty(&e, 2), "Action");
     let doc = e.document();
     assert_eq!(doc.handlers.len(), 1);
     let h = doc.handlers[0].clone();
@@ -158,11 +158,11 @@ fn motions_are_typed() {
 
 #[test]
 fn expansions_are_items() {
-    let e = ok(r#"
+    let e = ok(r#"#no_editor
         [expansion("if", "if ? then ? else ?"), prose_expansion("it", "italic(/**/)")];
         key("Tab", either(expand(), insert("  ")));
     "#);
-    assert_eq!(ty(&e, 0), "List<Item>");
+    assert_eq!(ty(&e, 1), "List<Item>");
     let doc = e.document();
     let names: Vec<(String, bool)> = doc.expansions.iter().map(|x| (x.name.to_string(), x.prose)).collect();
     assert_eq!(names, [("if".to_string(), false), ("it".to_string(), true)]);

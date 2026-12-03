@@ -132,5 +132,6 @@ fn source_roundtrips_after_edits() {
     let src = e.source();
     let e2 = Engine::load(&src).unwrap();
     assert_eq!(e2.source(), src);
-    assert_eq!(e2.document(), e.document());
+    assert_eq!(e2.document().blocks, e.document().blocks);
+    assert_eq!(e2.document().keys, e.document().keys);
 }

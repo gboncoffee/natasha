@@ -105,6 +105,8 @@ struct ModImport {
     key: ModKey,
     /// The name the module is bound to (`None`: used for its items only).
     qualifier: Option<String>,
+    /// The implicit editor of the document (`std/editor`): its items only.
+    editor: bool,
 }
 
 pub struct Engine {
@@ -968,9 +970,10 @@ impl Engine {
     fn build_document(&self) -> Document {
         let mut b = DocumentBuilder::default();
         let mut expanded: FxHashSet<ModKey> = FxHashSet::default();
-        if let Some(prelude) = self.imports.get(&ModKey::Root).into_iter().flatten().find(|i| i.cell.is_none()) {
-            self.module_items_into(&mut b, &prelude.key, &mut expanded);
+        for implicit in self.imports.get(&ModKey::Root).into_iter().flatten().filter(|i| i.cell.is_none()) {
+            self.module_items_into(&mut b, &implicit.key, &mut expanded);
         }
+        let editor_handlers = b.end_implicit();
         for &cell in self.items() {
             let errors = self.cell_errors(cell);
             if !errors.is_empty() {
@@ -996,6 +999,7 @@ impl Engine {
                 b.other(DocBlock::Output { value: v.to_string(), ty: t.to_string() });
             }
         }
+        b.move_handlers_to_end(editor_handlers);
         b.finish()
     }
 
@@ -1056,16 +1060,21 @@ impl Engine {
             let base = self.module_base_dir(&key);
             let mut imports = vec![];
             let mut no_prelude = false;
+            let mut no_editor = false;
             let mut code_seen = false;
             for &cell in self.graph.items(doc) {
                 match self.graph.get(cell) {
                     Node::DirectiveItem(d) => {
-                        let err = if d != "no_prelude" {
+                        let err = if d != "no_prelude" && d != "no_editor" {
                             Some(format!("unknown directive `#{d}`"))
                         } else if code_seen {
-                            Some("`#no_prelude` must come before any code".to_string())
+                            Some(format!("`#{d}` must come before any code"))
                         } else {
-                            no_prelude = true;
+                            if d == "no_prelude" {
+                                no_prelude = true;
+                            } else {
+                                no_editor = true;
+                            }
                             None
                         };
                         if let Some(e) = err {
@@ -1081,15 +1090,25 @@ impl Engine {
                             self.meta_errors.entry(cell).or_default().push(format!("`{n}` already names a module"));
                             continue;
                         }
-                        imports.push(ModImport { cell: Some(cell), key: module::key_of(&i.path, base.as_deref()), qualifier: name });
+                        imports.push(ModImport {
+                            cell: Some(cell),
+                            key: module::key_of(&i.path, base.as_deref()),
+                            qualifier: name,
+                            editor: false,
+                        });
                     }
                     Node::ExprItem(e) if matches!(self.graph.get(*e), Node::Prose(_)) => {}
                     _ => code_seen = true,
                 }
             }
             if !no_prelude {
-                let prelude = ModImport { cell: None, key: module::prelude(), qualifier: None };
+                let prelude = ModImport { cell: None, key: module::prelude(), qualifier: None, editor: false };
                 imports.insert(0, prelude);
+            }
+            // The document being edited gets the editor's keys and handlers.
+            if key == ModKey::Root && !no_editor {
+                let at = usize::from(!no_prelude);
+                imports.insert(at, ModImport { cell: None, key: module::editor(), qualifier: None, editor: true });
             }
             for i in &imports {
                 if seen.insert(i.key.clone()) {
@@ -1189,6 +1208,7 @@ impl Engine {
             let imports = self.imports.get(&key).map_or(&[][..], |v| v.as_slice());
             let specs: Vec<ImportSpec> = imports
                 .iter()
+                .filter(|i| !i.editor)
                 .map(|i| ImportSpec {
                     cell: i.cell,
                     module: i.key.to_string(),

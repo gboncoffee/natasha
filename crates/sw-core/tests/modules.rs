@@ -139,7 +139,7 @@ fn imported_items_apply_once() {
         ("keys.sw", "import \"./common\";\nkey(\"F1\", insert(\"a\"));\nlet unused = 1;\n/*not shown*/"),
         ("common.sw", "key(\"F2\", insert(\"b\"));\ntitle(1, /*not shown either*/);"),
     ]);
-    let e = ok_in(&d, "import \"./keys\"; let common = import \"./common\"; /*text*/");
+    let e = ok_in(&d, "#no_editor\nimport \"./keys\"; let common = import \"./common\"; /*text*/");
     let doc = e.document();
     assert!(doc.key("F1").is_some() && doc.key("F2").is_some());
     assert_eq!(doc.keys.len(), 2, "each module once");

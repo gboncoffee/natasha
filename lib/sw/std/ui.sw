@@ -25,7 +25,6 @@ end;
 /*The document showing the output of a command, read from the file log as the command writes it.*/
 let output_document = fn(cmd, log)
   text.join("\n", [
-    "import \"std/editor\";",
     "let fs = import \"std/fs\";",
     "let ui = import \"std/ui\";",
     "title(1, code(" ++ literal("$ " ++ cmd) ++ "));",

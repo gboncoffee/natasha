@@ -72,11 +72,11 @@ fn text_blocks(e: &Editor) -> Vec<String> {
 
 #[test]
 fn nothing_is_built_in() {
-    let mut e = Editor::new(Engine::load("/*text*/").unwrap(), None);
+    let mut e = Editor::new(Engine::load("#no_editor\n/*text*/").unwrap(), None);
     assert!(!e.key("a", &NoLayout));
     assert!(!e.key("Ctrl+Z", &NoLayout));
     assert!(!e.key("Left", &NoLayout));
-    assert_eq!(e.engine.source(), "/*text*/\n");
+    assert_eq!(e.engine.source(), "#no_editor\n/*text*/\n");
 }
 
 #[test]
@@ -375,7 +375,7 @@ fn clicks_are_events_for_the_document() {
     assert_eq!(e.selected_ranges(), vec![(0, 6, 11)]);
     // Unhandled clicks do nothing: there is no built-in mouse behavior.
     assert!(!e.pointer("Right", 1, 0, 0, &NoLayout));
-    let mut bare = Editor::new(Engine::load("/*text*/").unwrap(), None);
+    let mut bare = Editor::new(Engine::load("#no_editor\n/*text*/").unwrap(), None);
     assert!(!bare.pointer("Left", 1, 0, 2, &NoLayout));
 }
 
@@ -719,6 +719,33 @@ fn code_starts_where_the_cursor_is_in_the_text() {
     typing(&mut e, "show(3)");
     keys(&mut e, &["Enter"]);
     assert!(e.engine.source().starts_with("/*ab*/\nshow(3);\n"), "{}", e.engine.source());
+}
+
+#[test]
+fn every_document_gets_the_editor() {
+    // An empty document can be edited right away.
+    let mut e = Editor::new(Engine::load("").unwrap(), None);
+    assert!(e.engine.diagnostics().is_empty(), "{:?}", e.engine.diagnostics());
+    typing(&mut e, "hi");
+    assert_eq!(e.engine.source(), "/*hi*/\n");
+    assert_eq!(e.engine.document().implicit_keys, e.engine.document().keys.len());
+    // The document's own handlers come first, its keys win, and the
+    // editor's names are not in scope.
+    let src = "key(\"a\", insert(\"b\"));\non_event((), fn(s, ev) match ev with | Click(\"Left\", _, _) => (s, insert(\"!\")) | _ => (s, pass()) end end);\n/*x*/";
+    let mut e = Editor::new(Engine::load(src).unwrap(), None);
+    assert!(e.engine.diagnostics().is_empty(), "{:?}", e.engine.diagnostics());
+    keys(&mut e, &["End"]);
+    typing(&mut e, "a");
+    let block = e.view().blocks.iter().position(|b| b.text().contains('x')).unwrap();
+    e.pointer("Left", 1, block, 0, &NoLayout);
+    assert!(e.engine.source().contains("/*xb!*/") || e.engine.source().contains("!"), "{}", e.engine.source());
+    assert!(!e.engine.source().contains("/*xa"), "{}", e.engine.source());
+    let d = Engine::load("typing;").unwrap().diagnostics();
+    assert!(d.iter().any(|m| m.contains("unbound name `typing`")), "{d:?}");
+    // #no_editor: nothing.
+    let mut e = Editor::new(Engine::load("#no_editor\n").unwrap(), None);
+    assert!(!e.key("a", &NoLayout));
+    assert!(e.engine.document().keys.is_empty());
 }
 
 // ------------------------------------------------------- structural editing

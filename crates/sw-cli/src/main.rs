@@ -76,7 +76,11 @@ fn print_diagnostics(e: &Engine) -> bool {
 fn bindings(e: &Engine) -> String {
     let doc = e.document();
     let mut out = String::new();
-    for (k, a) in &doc.keys {
+    // The editor's own keys (std/editor) are only counted.
+    if doc.implicit_keys > 0 {
+        out.push_str(&format!("({} keys of the editor)\n", doc.implicit_keys));
+    }
+    for (k, a) in &doc.keys[doc.implicit_keys..] {
         out.push_str(&format!("key {k} -> {a}\n"));
     }
     for (l, a) in &doc.buttons {

@@ -48,9 +48,13 @@ key("Ctrl+Z", undo());
 ```
 
 The standard library's `std/editor` module binds a complete set of keys and
-the mouse: a document gets them all with `let editor = import "std/editor";`.
-[`examples/editor.sw`](examples/editor.sw) does that and explains itself;
-start new documents from a copy of it. In the window:
+the mouse, and every document being edited gets it, as if it imported it
+before anything else: an empty file (or one that does not exist yet) can be
+opened and typed into right away. A document's own keys take precedence over
+the editor's, and its own event handlers come before the editor's mouse
+handler; the editor's names are not in scope. A document that starts with
+the `#no_editor` directive gets none of it, and binds everything itself.
+[`examples/editor.sw`](examples/editor.sw) explains itself. In the window:
 
 * prose is edited in place and shown like in a plain text editor with a
   proportional font (as org-mode with `variable-pitch-mode`): newlines and
@@ -254,7 +258,7 @@ Errors are local: a broken cell only blocks the cells that depend on it.
   Text is a sequence of characters (Unicode scalar values, stored as UTF-32):
   lengths and indices count characters.
 * `a.b` (no spaces) is a qualified name: `b` defined by the module bound to `a`.
-* `#name` is a directive; the only one is `#no_prelude`.
+* `#name` is a directive: `#no_prelude` and `#no_editor`.
 * `?` is a hole: an expression, pattern, type or binder name still to be
   given (`let ? = if ? then 1 else ?;`).
 * Items are separated by optional `;`.
@@ -430,7 +434,7 @@ let keys = import "./ui/keys";         // ./ui/keys.sw, next to this document
 let shapes = import "/home/me/shapes"; // an absolute path
 let text = import "std/text";
 let join = text.join;                  // a name used unqualified is a definition
-import "std/editor";                   // used only for its keys, buttons and handlers
+import "./keys";                       // used only for its keys, buttons and handlers
 let builtin = import "builtin";        // builtin.title, …: the builtin functions
 ```
 
@@ -459,6 +463,9 @@ let builtin = import "builtin";        // builtin.title, …: the builtin functi
   Without the prelude, builtin functions are reached through
   `let builtin = import "builtin";`; types and constructors of the language
   are always in scope.
+* The document being edited (not the modules it imports or loads) also gets
+  the items of `std/editor`, unless it starts with `#no_editor` (see
+  [above](#the-editor-has-no-built-in-keys-or-mouse-behavior)).
 
 ### Loading documents
 
@@ -509,7 +516,7 @@ One module per feature; each imports only what it builds on.
 | `std/hypertext/render` | render backends: `markdown`, `html`, and their parts for writing others (`paragraphs`, `heading`, `heading_level`, `blocks`, `plain_text`, `escape_markdown`, `escape_html`) |
 | `std/fs` | `read`, `write`, `read_or(path, default)` |
 | `std/ui` | interface elements in the text: `button(label, action)`, `link(label, path)` (visits), `window(label, path)` (a new window), and `run(cmd)`, the action of running a command and showing its output live in a new window |
-| `std/editor` | the editor: `typing`, `keys`, `mouse`, `code_expansions` and `prose_expansions`, applied on import |
+| `std/editor` | the editor: `typing`, `keys`, `mouse`, `code_expansions` and `prose_expansions`, given to every document being edited (unless `#no_editor`) |
 
 ### Code as a first-class value (macros)
 
