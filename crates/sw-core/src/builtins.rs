@@ -52,6 +52,12 @@ builtins! {
     Load => "load",
     // ---- actions
     Command => "command",
+    CommandTo => "command_to",
+    OpenWindow => "open_window",
+    InlineButton => "inline_button",
+    Copy => "copy",
+    Cut => "cut",
+    Paste => "paste",
     Insert => "insert",
     Seq => "seq",
     DeleteBackward => "delete_backward",
@@ -117,6 +123,9 @@ impl Builtin {
             Builtin::Save => Action::Save,
             Builtin::Quit => Action::Quit,
             Builtin::Return => Action::Return,
+            Builtin::Copy => Action::Copy,
+            Builtin::Cut => Action::Cut,
+            Builtin::Paste => Action::Paste,
             Builtin::ToggleSource => Action::ToggleSource,
             Builtin::NewCodeCell => Action::NewCodeCell,
             Builtin::Expand => Action::Expand,
@@ -161,6 +170,9 @@ impl Builtin {
             Builtin::Load => f(vec![c(Text)], c(Doc)),
             Builtin::Rich => f(vec![c(Inline)], list(c(Rich))),
             Builtin::Command | Builtin::Insert => f(vec![c(Text)], c(Action)),
+            Builtin::CommandTo => f(vec![c(Text), c(Text)], c(Action)),
+            Builtin::OpenWindow => f(vec![c(Doc)], c(Action)),
+            Builtin::InlineButton => f(vec![c(Text), c(Action)], c(Inline)),
             Builtin::Seq => f(vec![list(c(Action))], c(Action)),
             Builtin::Move | Builtin::Extend | Builtin::AddCursor => f(vec![c(Motion)], c(Action)),
             Builtin::OnEvent => {
@@ -259,6 +271,8 @@ impl Builtin {
                 Err(_) => Value::none(),
             },
             (Builtin::Command, [c]) => Value::Action(Rc::new(Action::Command(text(c)?))),
+            (Builtin::OpenWindow, [Value::Doc(p)]) => Value::Action(Rc::new(Action::OpenWindow(p.clone()))),
+            (Builtin::InlineButton, [l, a]) => Value::Inline(Rc::new(Inline::Button(text(l)?, Rc::new(action(a)?)))),
             (Builtin::Insert, [t]) => Value::Action(Rc::new(Action::Insert(text(t)?))),
             (Builtin::Move | Builtin::Extend | Builtin::AddCursor, [m]) => {
                 let m = Motion::from_value(m).ok_or_else(|| format!("expected a motion, found {m}"))?;

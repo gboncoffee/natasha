@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use sw_core::Engine;
 use sw_core::ir::CellId;
-use sw_core::value::{Attr, Block, Inline, Item, Origin, Value};
+use sw_core::value::{Action, Attr, Block, Inline, Item, Origin, Value};
 use sw_graph::{Node, Slot};
 use sw_syntax::{Highlight, HighlightSpan};
 
@@ -37,6 +37,8 @@ pub struct Style {
     pub computed: bool,
     /// What the text is, in code (open sources and structures).
     pub syntax: Option<Highlight>,
+    /// A button in the text: the index of its action in [`View::actions`].
+    pub button: Option<usize>,
 }
 
 /// The kind of each character of some code, from its highlight spans
@@ -146,9 +148,24 @@ pub struct View {
     pub computed: Vec<CellSpan>,
     /// Slots of the structural view, enclosing ones first.
     pub slots: Vec<SlotRange>,
+    /// Actions of the buttons in the text.
+    pub actions: Vec<Action>,
 }
 
 impl View {
+    /// The action of the button at character `display` of `block`, if any.
+    pub fn button_at(&self, block: usize, display: usize) -> Option<&Action> {
+        let mut n = 0;
+        for run in &self.blocks.get(block)?.runs {
+            let len = run.text.chars().count();
+            if display >= n && display < n + len {
+                return run.style.button.and_then(|i| self.actions.get(i));
+            }
+            n += len;
+        }
+        None
+    }
+
     /// Plain text of the whole view, one block per line (for tests and debugging).
     pub fn plain(&self) -> String {
         self.blocks.iter().map(|b| b.text()).collect::<Vec<_>>().join("\n")
@@ -474,6 +491,11 @@ impl Builder {
                 xs.iter().for_each(|x| self.inline(x, cell, style.clone()));
             }
             Inline::Seq(xs) => xs.iter().for_each(|x| self.inline(x, cell, style.clone())),
+            Inline::Button(label, action) => {
+                self.view.actions.push((**action).clone());
+                let style = Style { computed: true, button: Some(self.view.actions.len() - 1), ..style };
+                self.push(Piece::Text { text: format!("\u{2009}{label}\u{2009}").into(), origin: None, style, cell });
+            }
         }
     }
 

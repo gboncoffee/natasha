@@ -179,6 +179,7 @@ impl CtorRef {
             "Key" => make(TyCon::Event, 0, 1),
             "Click" => make(TyCon::Event, 1, 3),
             "ClickOutside" => make(TyCon::Event, 2, 2),
+            "Drag" => make(TyCon::Event, 3, 3),
             "None" => make(TyCon::Option, 0, 0),
             "Some" => make(TyCon::Option, 1, 1),
             "Ok" => make(TyCon::Result, 0, 1),

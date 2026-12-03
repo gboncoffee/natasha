@@ -123,6 +123,13 @@ pub struct Editor {
     /// The document this one was visited from (`visit`), kept as it was:
     /// `return()` goes back to it.
     parent: Option<Box<Editor>>,
+    /// Text copied or cut; the host keeps it in sync with the system's
+    /// clipboard (see `copied`).
+    pub clipboard: String,
+    /// Set when text was copied: the host puts the clipboard on the system's.
+    pub copied: bool,
+    /// Documents to open in new windows (`open_window`), taken by the host.
+    pub new_windows: Vec<PathBuf>,
 }
 
 fn prev_boundary(s: &str, i: usize) -> Option<usize> {
@@ -154,10 +161,22 @@ impl Editor {
             view: View::default(),
             messages: channel(),
             parent: None,
+            clipboard: String::new(),
+            copied: false,
+            new_windows: vec![],
         };
         // No cursor until the document places one (a click, a key).
         e.refresh();
         e
+    }
+
+    /// Opens a document; a file that does not exist yet is a new, empty one.
+    pub fn open_or_new(path: &Path) -> Result<Editor, String> {
+        if path.exists() {
+            return Editor::open(path);
+        }
+        let engine = Engine::load_in("", path.parent().map(Path::to_path_buf)).map_err(|e| e.to_string())?;
+        Ok(Editor::new(engine, Some(path.to_path_buf())))
     }
 
     pub fn open(path: impl Into<PathBuf>) -> Result<Editor, String> {
@@ -317,18 +336,58 @@ impl Editor {
     /// for double and triple clicks. Clicks only reach event handlers: a
     /// document without one ignores the mouse.
     pub fn pointer(&mut self, button: &str, count: u32, block: usize, display: usize, layout: &dyn Layout) -> bool {
-        // In a structure, a click on a node's own text (a keyword, an
-        // operator) selects the node, like select_parent() from inside it.
-        let pos = match self.view.cell_at(block, display) {
-            _ if let Some(slot) = self.view.slot_at(block, display) => Pos::Slot(slot),
-            Some(cell) => Pos::Cell(cell),
-            None => match self.view.nearest(block, display) {
-                Some(i) => self.view.stops[i].pos,
-                None => return false,
-            },
-        };
+        // A left click on a button of the text runs its action.
+        if button == "Left"
+            && let Some(action) = self.view.button_at(block, display).cloned()
+        {
+            self.run(&action, layout);
+            return true;
+        }
+        let Some(pos) = self.pos_at(block, display) else { return false };
         let event = data("Click", vec![Value::text(button), Value::Int(count as i64), Value::Pos(pos)]);
         self.dispatch(event, layout)
+    }
+
+    /// The position for character `display` of `block`. In a structure, a
+    /// node's own text (a keyword, an operator) stands for the node.
+    fn pos_at(&self, block: usize, display: usize) -> Option<Pos> {
+        Some(match self.view.cell_at(block, display) {
+            _ if let Some(slot) = self.view.slot_at(block, display) => Pos::Slot(slot),
+            Some(cell) => Pos::Cell(cell),
+            None => self.view.stops[self.view.nearest(block, display)?].pos,
+        })
+    }
+
+    /// Delivers a drag of the mouse with `button` held (named like clicks)
+    /// from character `from` to `to`, each `(block, display)`: a `Drag`
+    /// event, to the event handlers only.
+    pub fn drag(&mut self, button: &str, from: (usize, usize), to: (usize, usize), layout: &dyn Layout) -> bool {
+        let (Some(a), Some(b)) = (self.pos_at(from.0, from.1), self.pos_at(to.0, to.1)) else { return false };
+        let event = data("Drag", vec![Value::text(button), Value::Pos(a), Value::Pos(b)]);
+        self.dispatch(event, layout)
+    }
+
+    /// The selected text of every selection, one per line.
+    pub fn selected_text(&self) -> String {
+        let mut parts = vec![];
+        for s in &self.selections {
+            let (lo, hi) = self.ordered(*s);
+            let (Some(a), Some(b)) = (self.location(lo), self.location(hi)) else { continue };
+            let mut text = String::new();
+            for block in a.0..=b.0 {
+                let chars: Vec<char> = self.view.blocks[block].text().chars().collect();
+                let from = if block == a.0 { a.1 } else { 0 };
+                let to = if block == b.0 { b.1 } else { chars.len() };
+                if block > a.0 {
+                    text.push('\n');
+                }
+                text.extend(&chars[from.min(chars.len())..to.min(chars.len()).max(from.min(chars.len()))]);
+            }
+            if !text.is_empty() {
+                parts.push(text);
+            }
+        }
+        parts.join("\n")
     }
 
     /// Delivers a click outside the document's text (`ClickOutside`).
@@ -508,6 +567,26 @@ impl Editor {
             Action::Save => self.save(),
             Action::Quit => self.quit = true,
             Action::Visit(path) => self.visit(path),
+            Action::OpenWindow(path) => self.new_windows.push(path.to_path_buf()),
+            Action::Copy | Action::Cut => {
+                let text = self.selected_text();
+                if text.is_empty() {
+                    return false;
+                }
+                self.clipboard = text;
+                self.copied = true;
+                if *action == Action::Cut {
+                    self.delete(true);
+                }
+            }
+            Action::CommandTo(cmd, path) => self.command_to(cmd, path),
+            Action::Paste => {
+                if self.clipboard.is_empty() {
+                    return false;
+                }
+                let t = self.clipboard.clone();
+                self.insert(&t);
+            }
             Action::Return => self.go_back(),
             Action::ToggleSource => {
                 if self.source.is_some() {
@@ -566,6 +645,35 @@ impl Editor {
             }
             Motion::DocStart => stop(0),
             Motion::DocEnd => stop(n.checked_sub(1)?),
+            Motion::WordLeft | Motion::WordRight => {
+                let forward = m == Motion::WordRight;
+                let mut i = here?;
+                let mut texts: std::collections::HashMap<usize, Vec<char>> = std::collections::HashMap::new();
+                // The character crossed going from stop `i` to the next one
+                // (or the previous one), if both are in the same block.
+                let mut crossed = |i: usize| -> Option<char> {
+                    let j = if forward { i.checked_add(1).filter(|j| *j < n)? } else { i.checked_sub(1)? };
+                    let (a, b) = (&self.view.stops[i], &self.view.stops[j]);
+                    if a.block != b.block || a.display.abs_diff(b.display) != 1 {
+                        return None;
+                    }
+                    let chars = texts.entry(a.block).or_insert_with(|| self.view.blocks[a.block].text().chars().collect());
+                    chars.get(a.display.min(b.display)).copied()
+                };
+                let word = |c: char| c.is_alphanumeric() || c == '_';
+                let step = |i: usize| if forward { i + 1 } else { i - 1 };
+                let start = i;
+                while crossed(i).is_some_and(|c| !word(c)) {
+                    i = step(i);
+                }
+                while crossed(i).is_some_and(word) {
+                    i = step(i);
+                }
+                if i == start {
+                    i = if forward { (i + 1).min(n.saturating_sub(1)) } else { i.saturating_sub(1) };
+                }
+                stop(i)
+            }
             Motion::To(p) => self.order(p).map(|_| p),
         }
     }
@@ -1590,6 +1698,47 @@ impl Editor {
             Ok(()) => format!("wrote {}", path.display()),
             Err(e) => format!("cannot write {}: {e}", path.display()),
         };
+    }
+
+    /// Runs a command in the background, writing its output to `path` as
+    /// it comes: what reads the file follows it.
+    fn command_to(&mut self, cmd: &str, path: &str) {
+        use std::io::{Read, Write};
+        let path = PathBuf::from(path);
+        let mut file = match std::fs::File::create(&path) {
+            Ok(f) => f,
+            Err(e) => {
+                self.status = format!("cannot write {}: {e}", path.display());
+                return;
+            }
+        };
+        let child = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(format!("exec 2>&1; {cmd}"))
+            .stdout(std::process::Stdio::piped())
+            .stdin(std::process::Stdio::null())
+            .spawn();
+        let mut child = match child {
+            Ok(c) => c,
+            Err(e) => {
+                self.status = format!("$ {cmd}: failed: {e}");
+                return;
+            }
+        };
+        self.status = format!("$ {cmd} > {}", path.display());
+        let tx = self.messages.0.clone();
+        let cmd = cmd.to_string();
+        std::thread::spawn(move || {
+            let mut out = child.stdout.take().expect("piped");
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = out.read(&mut buf) {
+                if n == 0 || file.write_all(&buf[..n]).and_then(|_| file.flush()).is_err() {
+                    break;
+                }
+            }
+            let status = child.wait().map(|s| s.to_string()).unwrap_or_default();
+            let _ = tx.send(format!("$ {cmd}: done ({status})"));
+        });
     }
 
     fn command(&mut self, cmd: &str) {

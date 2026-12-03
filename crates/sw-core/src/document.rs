@@ -123,6 +123,7 @@ fn render_inline(out: &mut String, i: &Inline) {
             out.push_str(marker);
         }
         Inline::Seq(xs) => xs.iter().for_each(|x| render_inline(out, x)),
+        Inline::Button(label, _) => out.push_str(&format!("[{label}]")),
     }
 }
 

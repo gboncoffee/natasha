@@ -783,6 +783,14 @@ impl<'a> Machine<'a> {
                 }
                 _ => fail(span, "bad arguments to `write_file`"),
             },
+            Value::Builtin(Builtin::CommandTo) => match args.as_slice() {
+                [Value::Text(c), Value::Text(p)] => {
+                    let path = crate::files::resolve(self.base_dir.as_deref(), &p.to_string());
+                    let action = crate::value::Action::CommandTo(c.to_rc_str(), path.to_string_lossy().into());
+                    Ok(Value::Action(Rc::new(action)))
+                }
+                _ => fail(span, "bad arguments to `command_to`"),
+            },
             Value::Builtin(Builtin::Export) => match args.as_slice() {
                 [Value::Text(p), backend] => {
                     let path = crate::files::resolve(self.base_dir.as_deref(), &p.to_string());

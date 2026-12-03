@@ -44,6 +44,27 @@ impl Layout for GuiLayout<'_> {
     }
 }
 
+/// A mouse drag in progress: the button (named like clicks), where it
+/// started and where it was last reported, as `(block, display)`.
+type Drag = (String, (usize, usize), (usize, usize));
+
+/// What a window shows: a document being edited, and what was laid out for it.
+struct Pane {
+    editor: Editor,
+    layouts: Vec<Rc<TextLayout>>,
+    cache: HashMap<u64, Rc<TextLayout>>,
+    last_cursor: Option<Pos>,
+    drag: Option<Drag>,
+}
+
+impl Pane {
+    fn new(editor: Editor) -> Pane {
+        Pane { editor, layouts: vec![], cache: HashMap::new(), last_cursor: None, drag: None }
+    }
+}
+
+/// The main window's pane is drawn from the `App`'s own fields; the panes of
+/// other windows are swapped in to be drawn.
 struct App {
     editor: Editor,
     fonts: FontSystem,
@@ -53,6 +74,10 @@ struct App {
     /// Layouts by block content, width and scale, reused across frames.
     cache: HashMap<u64, Rc<TextLayout>>,
     last_cursor: Option<Pos>,
+    drag: Option<Drag>,
+    /// Other windows (`open_window`).
+    windows: Vec<(egui::ViewportId, Pane)>,
+    next_window: u64,
 }
 
 const MAX_WIDTH: f32 = 760.0;
@@ -111,8 +136,22 @@ fn rgba(c: Color32) -> [u8; 4] {
 }
 
 impl App {
+    fn swap(&mut self, p: &mut Pane) {
+        std::mem::swap(&mut self.editor, &mut p.editor);
+        std::mem::swap(&mut self.layouts, &mut p.layouts);
+        std::mem::swap(&mut self.cache, &mut p.cache);
+        std::mem::swap(&mut self.last_cursor, &mut p.last_cursor);
+        std::mem::swap(&mut self.drag, &mut p.drag);
+    }
+
     fn handle_input(&mut self, ctx: &egui::Context) {
         let events = ctx.input(|i| i.events.clone());
+        // Pasting inserts what the system's clipboard has.
+        for ev in &events {
+            if let Event::Paste(t) = ev {
+                self.editor.clipboard = t.clone();
+            }
+        }
         let layout = GuiLayout { layouts: &self.layouts };
         let mut fired = vec![];
         for ev in events {
@@ -214,6 +253,10 @@ impl App {
                     style.color = rgba(palette::COMMENT);
                     style.background = Some(rgba(palette::CURRENT_LINE));
                 }
+                if s.button.is_some() {
+                    style.color = rgba(palette::AQUA);
+                    style.background = Some(rgba(palette::SELECTION));
+                }
                 if let Some(kind) = s.syntax {
                     style.color = rgba(syntax_color(kind));
                 }
@@ -245,6 +288,9 @@ impl App {
         let mut layouts = Vec::with_capacity(view.blocks.len());
         let mut next_cache = HashMap::new();
         let mut clicked = None;
+        let mut drag_started = None;
+        // Each block's rectangle and the origin of its text.
+        let mut placed: Vec<(Rect, egui::Pos2)> = vec![];
         // Where the suggestions of the main cursor show: below its caret.
         let mut popup_at = None;
         // Clicks that land on no block are outside the document's text.
@@ -255,8 +301,19 @@ impl App {
             let pad = if block.kind == BlockKind::Source { 8.0 } else { 0.0 };
             let layout = self.layout_block(&view, i, ((width - 2.0 * pad) * ppp).floor(), ppp, &mut next_cache);
             let size = Vec2::new(layout.width / ppp, layout.height / ppp) + Vec2::splat(2.0 * pad);
-            let (rect, response) = ui.allocate_exact_size(Vec2::new(width.max(size.x), size.y.ceil()), Sense::click());
+            let (rect, response) = ui.allocate_exact_size(Vec2::new(width.max(size.x), size.y.ceil()), Sense::click_and_drag());
             let origin = pos2(snap(rect.min.x + pad), snap(rect.min.y + pad));
+            placed.push((rect, origin));
+            if response.drag_started_by(egui::PointerButton::Primary)
+                && let Some(p) = response.interact_pointer_pos()
+            {
+                let local = (p - origin) * ppp;
+                let ctrl = modifiers.ctrl || modifiers.mac_cmd;
+                if let Some(name) = key_event_name("Left", ctrl, modifiers.alt, modifiers.shift) {
+                    let at = (i, layout.hit(local.x, local.y));
+                    drag_started = Some((name, at, at));
+                }
+            }
             let painter = ui.painter();
             if block.kind == BlockKind::Source {
                 painter.rect_filled(rect, 4.0, palette::SURFACE);
@@ -325,7 +382,32 @@ impl App {
         }
         self.cache = next_cache;
         self.layouts = layouts;
+        if drag_started.is_some() {
+            self.drag = drag_started;
+        }
+        // While the button is held, the drag follows the pointer over the blocks.
+        let (down, pointer) = ui.input(|i| (i.pointer.primary_down(), i.pointer.interact_pos()));
+        if !down {
+            self.drag = None;
+        }
+        let mut dragged = None;
+        if let (Some((name, from, last)), Some(p)) = (self.drag.as_mut(), pointer)
+            && !placed.is_empty()
+        {
+            let i = placed.iter().position(|(r, _)| p.y < r.max.y).unwrap_or(placed.len() - 1);
+            let (rect, origin) = placed[i];
+            let local = (pos2(p.x, p.y.clamp(rect.min.y, rect.max.y - 1.0)) - origin) * ppp;
+            let to = (i, self.layouts[i].hit(local.x, local.y));
+            if to != *last {
+                *last = to;
+                dragged = Some((name.clone(), *from, to));
+            }
+        }
         let layout = GuiLayout { layouts: &self.layouts };
+        if let Some((name, from, to)) = dragged {
+            self.editor.drag(&name, from, to, &layout);
+            return;
+        }
         if let Some((name, count, b, d)) = clicked {
             self.editor.pointer(&name, count, b, d, &layout);
         } else if let Some((name, count)) = click_of(&outside, modifiers) {
@@ -359,11 +441,48 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        self.editor.poll();
-        self.handle_input(&ctx);
+        self.window(ui);
         if self.editor.quit {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
+        // Documents opened in new windows, by any window.
+        let mut opened: Vec<std::path::PathBuf> = std::mem::take(&mut self.editor.new_windows);
+        for (_, p) in &mut self.windows {
+            opened.append(&mut p.editor.new_windows);
+        }
+        for path in opened {
+            match Editor::open_or_new(&path) {
+                Ok(editor) => {
+                    self.next_window += 1;
+                    let id = egui::ViewportId::from_hash_of(("window", self.next_window));
+                    self.windows.push((id, Pane::new(editor)));
+                }
+                Err(e) => self.editor.status = e,
+            }
+        }
+        let mut windows = std::mem::take(&mut self.windows);
+        windows.retain_mut(|(id, pane)| {
+            let title = format!("The Software — {}", pane.editor.path.as_ref().map_or("(no file)".into(), |p| p.display().to_string()));
+            let builder = egui::ViewportBuilder::default().with_inner_size([760.0, 640.0]).with_title(title);
+            ctx.show_viewport_immediate(*id, builder, |ui, _| {
+                self.swap(pane);
+                self.window(ui);
+                let close = ui.input(|i| i.viewport().close_requested()) || self.editor.quit;
+                self.swap(pane);
+                !close
+            })
+        });
+        windows.append(&mut self.windows);
+        self.windows = windows;
+    }
+}
+
+impl App {
+    /// Draws the window of the current pane and handles its input.
+    fn window(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        self.editor.poll();
+        self.handle_input(&ctx);
 
         let buttons: Vec<String> = self.editor.engine.document().buttons.iter().map(|(l, _)| l.to_string()).collect();
         if !buttons.is_empty() {
@@ -417,6 +536,9 @@ impl eframe::App for App {
             });
         });
 
+        if std::mem::take(&mut self.editor.copied) {
+            ctx.copy_text(self.editor.clipboard.clone());
+        }
         // Output of shell commands arrives from other threads.
         ctx.request_repaint_after(Duration::from_millis(300));
     }
@@ -451,6 +573,9 @@ fn main() -> eframe::Result {
                 layouts: vec![],
                 cache: HashMap::new(),
                 last_cursor: None,
+                drag: None,
+                windows: vec![],
+                next_window: 0,
             }))
         }),
     )

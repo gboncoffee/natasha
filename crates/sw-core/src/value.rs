@@ -46,6 +46,8 @@ pub enum Inline {
     /// Text with an attribute (inner attributes win over outer ones).
     Styled(Attr, Vec<Inline>),
     Seq(Vec<Inline>),
+    /// A button in the text: its label, and the action run when it is clicked.
+    Button(Rc<str>, Rc<Action>),
 }
 
 #[derive(Clone, Debug, PartialEq, Hash)]
@@ -84,11 +86,15 @@ pub enum Motion {
     DocStart,
     DocEnd,
     To(Pos),
+    /// To the start of the word before, or the end of the word after.
+    WordLeft,
+    WordRight,
 }
 
 impl Motion {
     /// Constructor names of the language's `Motion`, in tag order.
-    pub const NAMES: [&'static str; 9] = ["Left", "Right", "Up", "Down", "LineStart", "LineEnd", "DocStart", "DocEnd", "To"];
+    pub const NAMES: [&'static str; 11] =
+        ["Left", "Right", "Up", "Down", "LineStart", "LineEnd", "DocStart", "DocEnd", "To", "WordLeft", "WordRight"];
 
     pub fn from_value(v: &Value) -> Option<Motion> {
         let Value::Data(d) = v else { return None };
@@ -105,6 +111,8 @@ impl Motion {
             ("DocStart", []) => Motion::DocStart,
             ("DocEnd", []) => Motion::DocEnd,
             ("To", [Value::Pos(p)]) => Motion::To(*p),
+            ("WordLeft", []) => Motion::WordLeft,
+            ("WordRight", []) => Motion::WordRight,
             _ => return None,
         })
     }
@@ -180,6 +188,16 @@ pub enum Action {
     /// Leave the document being edited for the one it was visited from (or
     /// quit, from the first one).
     Return,
+    /// Copy the selected text to the clipboard (and delete it, for `Cut`);
+    /// insert the clipboard's text.
+    Copy,
+    Cut,
+    Paste,
+    /// Run a shell command, writing its output (standard output and error)
+    /// to a file as it comes (paths absolute like `WriteFile`'s).
+    CommandTo(Rc<str>, Rc<str>),
+    /// Edit a document (a file, absolute) in a new window.
+    OpenWindow(Rc<std::path::Path>),
 }
 
 /// An expansion offered while typing: `name` typed in a slot of code (or
@@ -515,6 +533,7 @@ impl Inline {
                 out.push(Value::data("Styled", vec![attr.to_value(), Value::list(inner)]));
             }
             Inline::Seq(xs) => xs.iter().for_each(|x| x.push_rich(out)),
+            Inline::Button(label, _) => out.push(Value::data("Plain", vec![Value::text(&format!("[{label}]"))])),
         }
     }
 }
@@ -531,6 +550,7 @@ impl fmt::Display for Inline {
                 write!(f, "{marker}")
             }
             Inline::Seq(xs) => seq(f, xs),
+            Inline::Button(label, _) => write!(f, "[{label}]"),
         }
     }
 }
@@ -577,6 +597,11 @@ impl fmt::Display for Action {
             Action::Either(a, b) => return write!(f, "either({a}, {b})"),
             Action::Visit(p) => return write!(f, "visit({})", sw_syntax::escape_str(&p.to_string_lossy())),
             Action::Return => "return",
+            Action::Copy => "copy",
+            Action::Cut => "cut",
+            Action::Paste => "paste",
+            Action::CommandTo(c, p) => return write!(f, "command_to({}, {})", sw_syntax::escape_str(c), sw_syntax::escape_str(p)),
+            Action::OpenWindow(p) => return write!(f, "open_window(load({}))", sw_syntax::escape_str(&p.to_string_lossy())),
         };
         write!(f, "{name}()")
     }

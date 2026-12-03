@@ -190,6 +190,7 @@ fn builtin_info(ty: &TyCon) -> Option<TypeInfo> {
                 ("Key".into(), vec![c(TyCon::Text)]),
                 ("Click".into(), vec![c(TyCon::Text), c(TyCon::Int), c(TyCon::Position)]),
                 ("ClickOutside".into(), vec![c(TyCon::Text), c(TyCon::Int)]),
+                ("Drag".into(), vec![c(TyCon::Text), c(TyCon::Position), c(TyCon::Position)]),
             ],
         },
         TyCon::Motion => TypeInfo {

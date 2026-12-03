@@ -4,7 +4,7 @@
 let printable = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 .,;:!?'\"()[]{}<>-_+=*/\\|@#$%&^~`áàâãéêíóôõúüçÁÀÂÃÉÊÍÓÔÕÚÜÇ";
 let typing = map(fn(c) key(c, insert(c)) end, chars(printable));
 
-/*Editing, moving, selecting (Shift), several cursors (Alt+Up, Alt+Down, Escape), undo, saving and opening sources.*/
+/*Editing, moving, selecting (Shift), several cursors (Alt+Up, Alt+Down, Escape), undo, saving and opening sources. Ctrl with the arrows moves by words, Ctrl+Backspace and Ctrl+Delete delete them; Ctrl+A selects everything and Ctrl+L the line, Ctrl+Shift+K deletes the line; Ctrl+C, Ctrl+X and Ctrl+V copy, cut and paste; Alt+Left goes back to the document this one was visited from.*/
 let keys = [
   key("Enter", insert("\n")),
   key("Tab", either(expand(), insert("  "))),
@@ -40,7 +40,21 @@ let keys = [
   key("Ctrl+P", prev_suggestion()),
   key("Ctrl+Up", select_parent()),
   key("Ctrl+U", unwrap()),
-  key("Alt+Enter", add_sibling())
+  key("Alt+Enter", add_sibling()),
+  key("Ctrl+Left", move(WordLeft)),
+  key("Ctrl+Right", move(WordRight)),
+  key("Ctrl+Shift+Left", extend(WordLeft)),
+  key("Ctrl+Shift+Right", extend(WordRight)),
+  key("Ctrl+Backspace", seq([extend(WordLeft), delete_backward()])),
+  key("Ctrl+Delete", seq([extend(WordRight), delete_forward()])),
+  key("Ctrl+A", seq([move(DocStart), extend(DocEnd)])),
+  key("Ctrl+L", seq([move(LineStart), extend(LineEnd)])),
+  key("Ctrl+Shift+K", seq([move(LineStart), extend(LineEnd), delete_backward(), delete_backward()])),
+  key("Ctrl+C", copy()),
+  key("Ctrl+X", cut()),
+  key("Ctrl+V", paste()),
+  key("Shift+Insert", paste()),
+  key("Alt+Left", return())
 ];
 
 /*Structural editing. Code is edited as a tree: in an open cell the cursor selects a slot (a name, a value, a hole shown as ?), and what is typed replaces it when the cursor leaves it or Enter is pressed. A word typed in a slot is offered the expansions below whose name starts with it; Tab accepts the selected one (Ctrl+N and Ctrl+P choose), replacing the slot with the expansion, whose holes are filled the same way. Expanding over a node puts it into the expansion's first hole (5, then +, gives 5 + ?). Ctrl+Up selects the enclosing node, Backspace empties a slot (and removes an empty one from its list), Alt+Enter adds an element after the selected one, and Ctrl+U replaces a call with its argument under the cursor.*/
@@ -84,10 +98,14 @@ let prose_expansions = [
   prose_expansion("subsection", "title(3, /**/)")
 ];
 
-/*A click places the cursor, Shift+click selects up to it, Alt+click adds a cursor, and a click outside the text leaves no cursor.*/
+/*A click places the cursor, a double click selects the word and a triple click the line; Shift+click selects up to it, Alt+click adds a cursor, and a click outside the text leaves no cursor. Dragging selects from where the button was pressed.*/
 let mouse = on_event((), fn(state, ev)
   match ev with
+  | Click("Left", 2, p) => (state, seq([move(To(p)), move(WordRight), extend(WordLeft)]))
+  | Click("Left", 3, p) => (state, seq([move(To(p)), move(LineStart), extend(LineEnd)]))
   | Click("Left", _, p) => (state, move(To(p)))
+  | Drag("Left", from, to) => (state, seq([move(To(from)), extend(To(to))]))
+  | Drag("Shift+Left", _, to) => (state, extend(To(to)))
   | Click("Shift+Left", _, p) => (state, extend(To(p)))
   | Click("Alt+Left", _, p) => (state, add_cursor(To(p)))
   | ClickOutside("Left", _) => (state, no_cursor())

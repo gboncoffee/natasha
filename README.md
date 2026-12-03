@@ -139,14 +139,18 @@ Everything about input is decided by the document:
 
 * `move(m)`, `extend(m)` (keep the anchor: select) and `add_cursor(m)` take a
   `Motion`: `Left`, `Right`, `Up`, `Down`, `LineStart`, `LineEnd`, `DocStart`,
-  `DocEnd` or `To(p)` for a `Position` `p`; `single_cursor()` keeps the main one;
+  `DocEnd`, `WordLeft`, `WordRight` or `To(p)` for a `Position` `p`;
+  `single_cursor()` keeps the main one;
+* `copy()`, `cut()` and `paste()` use the clipboard (the system's, in the
+  window);
 * there may be no cursor at all: documents open without one, and `no_cursor()`
   removes them all (closing an open source). A motion then starts a cursor
   (from the start of the document, or its end for `Left` and `Up`);
 * `on_event(init, handle)` declares an event handler with a state, kept in
   memory: `handle(state, ev)` returns the new state and an action. Events are
-  `Key(name)`, `Click(button, count, position)` and `ClickOutside(button, count)`
-  (a click off the document's text); buttons are named like keys
+  `Key(name)`, `Click(button, count, position)`, `ClickOutside(button, count)`
+  (a click off the document's text) and `Drag(button, from, to)` (the mouse
+  moved with the button held, from where it was pressed); buttons are named like keys
   (`"Left"`, `"Shift+Left"`, `"Ctrl+Right"`…) and `count` is 2 or 3 for double
   and triple clicks;
 * every event goes through the handlers in document order until one returns
@@ -281,8 +285,9 @@ quote { e }    splice { e }
 `Option<a>` (`None`, `Some(a)`), `Result<a, e>` (`Ok(a)`, `Err(e)`),
 `Code<a>`, tuples `(A, B)`, functions `(A, B) -> C` / `A -> B`, and user ADTs.
 `List` has constructors `Nil` and `Cons(a, List<a>)`. The editor's types are
-`Event` (`Key(Text)`, `Click(Text, Int, Position)`, `ClickOutside(Text, Int)`), `Motion` (`Left`,
-`Right`, `Up`, `Down`, `LineStart`, `LineEnd`, `DocStart`, `DocEnd`,
+`Event` (`Key(Text)`, `Click(Text, Int, Position)`, `ClickOutside(Text, Int)`,
+`Drag(Text, Position, Position)`), `Motion` (`Left`, `Right`, `Up`, `Down`,
+`LineStart`, `LineEnd`, `DocStart`, `DocEnd`, `WordLeft`, `WordRight`,
 `To(Position)`) and the opaque `Position`.
 
 ### Document semantics
@@ -309,7 +314,11 @@ actions when the user presses the key or button.
 | `italic`, `bold`, `underline`, `strike` | `Inline -> Inline` |
 | `color`, `background` | `(Text, Inline) -> Inline` (`"#rrggbb"` or `"#rrggbbaa"`) |
 | `key`, `button` | `(Text, Action) -> Item` |
-| `command` | `Text -> Action` (run a shell command) |
+| `command` | `Text -> Action` (run a shell command; the last line of its output shows in the status bar) |
+| `command_to` | `(Text, Text) -> Action` (run a shell command, writing its output to a file as it comes: a cell reading the file follows it live) |
+| `open_window` | `Doc -> Action` (edit a document in a new window) |
+| `inline_button` | `(Text, Action) -> Inline` (a button inside the text) |
+| `copy`, `cut`, `paste` | `() -> Action` |
 | `export` | `(Text, List<Content> -> Text) -> Action` (render the document with a backend into a file) |
 | `rich` | `Inline -> List<Rich>` (rich text as data) |
 | `insert` | `Text -> Action` |
@@ -472,6 +481,7 @@ One module per feature; each imports only what it builds on.
 | `std/hypertext` | rich text: the typographic builtins (`font`, `size`, `italic`, `bold`, `underline`, `strike`, `color`, `background`, `text`, `cat`, `paragraph`), the meaning of text (`title`, `title_size`, `code`, `emph`, `strong`), the `sans`/`mono` families and the palette (`foreground`, `orange`, `surface`…), `rich`, and `from_text`, `from_lines`, `join`, `show` |
 | `std/hypertext/render` | render backends: `markdown`, `html`, and their parts for writing others (`paragraphs`, `heading`, `heading_level`, `blocks`, `plain_text`, `escape_markdown`, `escape_html`) |
 | `std/fs` | `read`, `write`, `read_or(path, default)` |
+| `std/ui` | interface elements in the text: `button(label, action)`, `link(label, path)` (visits), `window(label, path)` (a new window), and `run(cmd)`, the action of running a command and showing its output live in a new window |
 | `std/editor` | the editor: `typing`, `keys`, `mouse`, `code_expansions` and `prose_expansions`, applied on import |
 
 ### Code as a first-class value (macros)
@@ -506,7 +516,9 @@ prelude and a standard library (the editor itself is one), whole-file reading
 (tracked as an input) and writing, structural editing of code with holes and
 document-defined expansions (in prose too).
 
-Next: clipboard actions, word motions, drag and hover events, wrapping a
+Several windows can be open (`open_window`), each editing a document.
+
+Next: hover events, wrapping a
 prose selection with an expansion, typed holes (expected types shown and used
 to rank expansions), color emoji,
 finer-grained incrementality (sub-expressions), exhaustiveness checking, and a

@@ -560,6 +560,88 @@ fn visiting_a_document_and_returning() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+fn std_editor(doc: &str) -> Editor {
+    let engine = Engine::load(&format!("{doc}\nimport \"std/editor\";")).unwrap();
+    assert!(engine.diagnostics().is_empty(), "{:?}", engine.diagnostics());
+    let mut e = Editor::new(engine, None);
+    e.run(&Action::Move(Motion::DocStart), &NoLayout);
+    e
+}
+
+#[test]
+fn dragging_selects() {
+    let mut e = std_editor("/*hello world*/");
+    let block = e.view().blocks.iter().position(|b| b.text().contains("hello")).unwrap();
+    let start = e.view().blocks[block].text().find("hello").unwrap();
+    assert!(e.drag("Left", (block, start + 1), (block, start + 4), &NoLayout));
+    assert_eq!(e.selected_text(), "ell");
+    assert!(e.drag("Left", (block, start + 1), (block, start + 8), &NoLayout));
+    assert_eq!(e.selected_text(), "ello wo");
+    // Double click selects the word.
+    assert!(e.pointer("Left", 2, block, start + 8, &NoLayout));
+    assert_eq!(e.selected_text(), "world");
+}
+
+#[test]
+fn words_selection_and_clipboard() {
+    let mut e = std_editor("/*one two_2 three*/");
+    keys(&mut e, &["Ctrl+Right"]);
+    keys(&mut e, &["Ctrl+Shift+Right"]);
+    assert_eq!(e.selected_text(), " two_2");
+    keys(&mut e, &["Ctrl+C"]);
+    assert!(e.copied);
+    assert_eq!(e.clipboard, " two_2");
+    keys(&mut e, &["End", "Ctrl+V"]);
+    assert!(e.engine.source().starts_with("/*one two_2 three two_2*/"), "{}", e.engine.source());
+    keys(&mut e, &["Ctrl+Backspace", "Ctrl+Backspace"]);
+    assert!(e.engine.source().starts_with("/*one two_2 */"), "{}", e.engine.source());
+    keys(&mut e, &["Ctrl+L", "Ctrl+X"]);
+    assert_eq!(e.clipboard, "one two_2 ");
+    assert!(!e.engine.source().contains("one"), "{}", e.engine.source());
+}
+
+#[test]
+fn buttons_in_the_text_run_their_action() {
+    let mut e = std_editor("let ui = import \"std/ui\";\n/*Press */ ui.button(\"here\", insert(\"!\")) /* now.*/\nui.window(\"Other\", \"./other\");");
+    let block = e.view().blocks.iter().position(|b| b.text().contains("here")).unwrap();
+    let text = e.view().blocks[block].text();
+    assert!(text.contains("Press \u{2009}here\u{2009} now."), "{text}");
+    let at = text.chars().position(|c| c == 'h').unwrap();
+    e.run(&Action::Move(Motion::DocEnd), &NoLayout);
+    assert!(e.pointer("Left", 1, block, at, &NoLayout));
+    assert!(e.engine.source().contains("now.!*/") || e.engine.source().contains("!"), "{}", e.engine.source());
+    let other = text.chars().position(|c| c == 'O').unwrap();
+    assert!(e.pointer("Left", 1, block, other, &NoLayout));
+    assert_eq!(e.new_windows.len(), 1);
+    assert!(e.new_windows[0].ends_with("other.sw"));
+}
+
+#[test]
+fn command_output_is_written_as_it_comes() {
+    let dir = std::env::temp_dir().join(format!("sw-editor-cmd-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let doc = dir.join("doc.sw");
+    std::fs::write(&doc, "let fs = import \"std/fs\";\nbutton(\"Run\", command_to(\"echo one; sleep 0.3; echo two >&2\", \"out.log\"));\ncode(fs.read_or(\"out.log\", \"\"));\n").unwrap();
+    let mut e = Editor::open(&doc).unwrap();
+    assert!(e.click("Run", &NoLayout));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let mut seen_one = false;
+    loop {
+        e.poll();
+        let text = e.view().plain();
+        if text.contains("one") && !text.contains("two") {
+            seen_one = true;
+        }
+        if text.contains("one\ntwo") {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "{text}");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(seen_one, "the output shows before the command ends");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 // ------------------------------------------------------- structural editing
 
 #[test]

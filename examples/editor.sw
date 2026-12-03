@@ -27,6 +27,10 @@ title(2, /*Buttons and commands*/);
 button("Say hello", command("echo hello from The Software"));
 key("F5", command("date"));
 
+title(2, /*Buttons in the text, windows and live output*/);
+let ui = import "std/ui";
+/*Buttons can also sit inside the text, where they are written: */ ui.button("say hello", command("echo hello from the text")) /*. A command can write its output to a file as it runs (command_to), and a cell reading that file follows it live; std/ui builds on that: */ ui.button("run ls -la in a window", ui.run("ls -la; sleep 1; echo done")) /* opens a new window with a document showing the output while it arrives. */ ui.window("Open hello.sw in a window", "./hello.sw") /* does the same with any document. The mouse selects by dragging, double clicks select words; Ctrl+C, Ctrl+X and Ctrl+V copy, cut and paste, Ctrl with the arrows moves by words.*/
+
 title(2, /*Exporting*/);
 /*The window is one way to show a document; render backends are others. A backend is a function of the document's content, written in the language: these buttons render this document as Markdown and as HTML, next to it. From the command line, sw export std/hypertext/render.html editor.sw does the same.*/
 let render = import "std/hypertext/render";
