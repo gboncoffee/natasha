@@ -319,7 +319,13 @@ pub fn build(engine: &Engine, source: Option<&SourceView>, open: Option<&StructV
         match engine.graph().get(cell) {
             Node::LetItem(binding) => b.chip(format!("let {}", binding.name), cell),
             Node::TypeItem(d) => b.chip(format!("type {}", d.name), cell),
-            Node::ImportItem(i) => b.chip(format!("import {}", i.path.join(".")), cell),
+            Node::ImportItem(i) => b.chip(
+                match &i.name {
+                    Some(n) => format!("{n} = import {:?}", i.path),
+                    None => format!("import {:?}", i.path),
+                },
+                cell,
+            ),
             Node::DirectiveItem(d) => b.chip(format!("#{d}"), cell),
             Node::ExprItem(_) => {
                 let Some(v) = engine.cell_value(cell) else { continue };

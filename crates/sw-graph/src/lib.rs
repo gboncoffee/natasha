@@ -51,22 +51,14 @@ pub struct TypeDecl {
     pub ctors: Vec<CtorDecl>,
 }
 
-/// An `import` item: `import a.b [as c] [(x, Y)];`.
+/// An `import` item: `let name = import "path";`, or `import "path";` for
+/// a module used only for its interface items (keys, buttons, handlers).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Import {
-    /// Dotted module path (`["std", "list"]`).
-    pub path: Vec<String>,
-    /// Name the module is qualified with (default: the path's last segment).
-    pub alias: Option<String>,
-    /// Names brought into scope unqualified.
-    pub names: Option<Vec<String>>,
-}
-
-impl Import {
-    /// The qualifier of the module's names in the importing module.
-    pub fn qualifier(&self) -> &str {
-        self.alias.as_deref().unwrap_or_else(|| self.path.last().map_or("", |s| s.as_str()))
-    }
+    /// Where the module is, as written (`"std/list"`, `"./ui/keys"`, `"/abs/x"`).
+    pub path: String,
+    /// Name the module is bound to: its definitions are `name.x`.
+    pub name: Option<String>,
 }
 
 /// A `match` arm.
@@ -302,8 +294,7 @@ pub enum Slot {
     /// The `index`-th name of a node: the name of a `let` binding
     /// ([`Node::LetItem`], [`Node::LetIn`]: index 0), of a function
     /// parameter ([`Node::Fn`]), or of an import ([`Node::ImportItem`]: the
-    /// module's path, 0; its alias, 1; the names it brings, from 2). An empty
-    /// name is a hole.
+    /// module's path, 0; the name it is bound to, 1). An empty name is a hole.
     Name(NodeId, usize),
 }
 

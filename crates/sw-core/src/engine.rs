@@ -99,8 +99,8 @@ struct ModImport {
     /// The import item (`None`: the implicit prelude).
     cell: Option<CellId>,
     key: ModKey,
+    /// The name the module is bound to (`None`: used for its items only).
     qualifier: Option<String>,
-    names: Option<Vec<String>>,
 }
 
 pub struct Engine {
@@ -329,11 +329,15 @@ impl Engine {
     }
 
     /// Renders the document with the backend named by `path`, a module path
-    /// and a name (`std.hypertext.render.html`, or `backends.latex` for the
-    /// module `backends.sw` next to the document).
+    /// and a name after a dot (`std/hypertext/render.html`, or
+    /// `./backends.latex` for the module `backends.sw` next to the document).
     pub fn export_with(&self, path: &str) -> Result<Rc<str>, String> {
-        let (module, name) = path.rsplit_once('.').ok_or_else(|| format!("`{path}` is not a module path and a name"))?;
-        let src = format!("import {module} as backend_module;\nbackend_module.{name};");
+        let dir_len = path.rfind('/').map_or(0, |i| i + 1);
+        let (module, name) = path[dir_len..]
+            .rsplit_once('.')
+            .map(|(m, n)| (&path[..dir_len + m.len()], n))
+            .ok_or_else(|| format!("`{path}` is not a module path and a name"))?;
+        let src = format!("let backend_module = import {};\nbackend_module.{name};", sw_syntax::escape_str(module));
         let backend = Engine::load_in(&src, self.base_dir.clone()).map_err(|e| format!("`{path}`: {e}"))?;
         let errors = backend.diagnostics();
         if !errors.is_empty() {
@@ -474,7 +478,7 @@ impl Engine {
         match key {
             ModKey::Root => self.base_dir.clone(),
             ModKey::File(p) => p.parent().map(Path::to_path_buf),
-            ModKey::Builtin | ModKey::Std(_) => None,
+            ModKey::Builtin => None,
         }
     }
 
@@ -880,19 +884,21 @@ impl Engine {
                     }
                     Node::ImportItem(i) => {
                         code_seen = true;
-                        imports.push(ModImport {
-                            cell: Some(cell),
-                            key: module::key_of(&i.path, base.as_deref()),
-                            qualifier: Some(i.qualifier().to_string()),
-                            names: i.names.clone(),
-                        });
+                        let name = i.name.clone().filter(|n| !n.is_empty());
+                        if let Some(n) = &name
+                            && imports.iter().any(|m: &ModImport| m.qualifier.as_ref() == Some(n))
+                        {
+                            self.meta_errors.entry(cell).or_default().push(format!("`{n}` already names a module"));
+                            continue;
+                        }
+                        imports.push(ModImport { cell: Some(cell), key: module::key_of(&i.path, base.as_deref()), qualifier: name });
                     }
                     Node::ExprItem(e) if matches!(self.graph.get(*e), Node::Prose(_)) => {}
                     _ => code_seen = true,
                 }
             }
             if !no_prelude {
-                let prelude = ModImport { cell: None, key: ModKey::Std("prelude".into()), qualifier: None, names: None };
+                let prelude = ModImport { cell: None, key: module::prelude(), qualifier: None };
                 imports.insert(0, prelude);
             }
             for i in &imports {
@@ -958,10 +964,10 @@ impl Engine {
         }
         let (doc, path, stamp, error) = match module::source(key) {
             Ok(src) => {
-                let stamp = src.path.as_deref().and_then(Stamp::of);
+                let stamp = Stamp::of(&src.path);
                 match sw_syntax::parse_document(&mut self.graph, &src.text) {
-                    Ok(doc) => (Some(doc), src.path, stamp, None),
-                    Err(e) => (None, src.path, stamp, Some(format!("{key}:{e}"))),
+                    Ok(doc) => (Some(doc), Some(src.path), stamp, None),
+                    Err(e) => (None, Some(src.path), stamp, Some(format!("{key}:{e}"))),
                 }
             }
             Err(e) => (None, None, None, Some(e)),
@@ -992,7 +998,7 @@ impl Engine {
                     cell: i.cell,
                     module: i.key.to_string(),
                     qualifier: i.qualifier.clone(),
-                    names: i.names.clone(),
+                    names: None,
                     exports: match &i.key {
                         ModKey::Builtin => &builtin,
                         k => tables.get(k).map_or(&empty, |t| &t.exports),

@@ -394,20 +394,13 @@ impl Printer<'_> {
                 if matches!(self.g.get(e), Node::Prose(_)) { doc } else { cat(vec![doc, text(";")]) }
             }
             Node::ImportItem(i) => {
-                // Its names are slots: the path (0), the alias (1), the
-                // imported names (2 on).
-                let path = mark(Slot::Name(id, 0), hl(Highlight::Variable, i.path.join(".")));
-                let mut parts = vec![kw("import"), text(" "), path];
-                if let Some(a) = &i.alias {
-                    parts.extend([text(" "), kw("as"), text(" "), mark(Slot::Name(id, 1), hl(Highlight::Definition, a.clone()))]);
+                // Its names are slots: the path (0) and the name it is bound to (1).
+                let path = mark(Slot::Name(id, 0), hl(Highlight::String, escape_str(&i.path)));
+                let mut parts = vec![];
+                if let Some(n) = &i.name {
+                    parts.extend([kw("let"), text(" "), mark(Slot::Name(id, 1), binder(n)), text(" = ")]);
                 }
-                if let Some(names) = &i.names {
-                    parts.push(text(" ("));
-                    let names = names.iter().enumerate().map(|(k, n)| mark(Slot::Name(id, 2 + k), hl(var_kind(n), n.clone())));
-                    parts.push(sep(names.collect()));
-                    parts.push(text(")"));
-                }
-                parts.push(text(";"));
+                parts.extend([kw("import"), text(" "), path, text(";")]);
                 cat(parts)
             }
             Node::DirectiveItem(d) => kw(&format!("#{d}")),

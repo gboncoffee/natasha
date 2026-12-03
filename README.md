@@ -47,8 +47,8 @@ map(fn(c) key(c, insert(c)) end, chars("abcdefghijklmnopqrstuvwxyz"));
 key("Ctrl+Z", undo());
 ```
 
-The standard library's `std.editor` module binds a complete set of keys and
-the mouse: a document gets them all with `import std.editor;`.
+The standard library's `std/editor` module binds a complete set of keys and
+the mouse: a document gets them all with `let editor = import "std/editor";`.
 [`examples/editor.sw`](examples/editor.sw) does that and explains itself;
 start new documents from a copy of it. In the window:
 
@@ -119,7 +119,7 @@ expansion("if", "if ? then ? else ?");
 prose_expansion("it", "italic(/**/)");
 ```
 
-`std.editor` defines a set of them (definitions, functions, conditionals,
+`std/editor` defines a set of them (definitions, functions, conditionals,
 `match`, operators, lists…; `\it`, `\bf`, `\u`, `\st`, `\code`, `\title`, `\section`…) and
 binds `Tab` (expand), `Ctrl+N`/`Ctrl+P` (choose), `Ctrl+Up` (select the
 parent), `Alt+Enter` (add an element) and `Ctrl+U` (unwrap).
@@ -177,7 +177,7 @@ are prefixes in the order `Ctrl+`, `Alt+`, `Shift+` (`"Ctrl+Shift+Z"`).
 |---|---|
 | `sw-graph` | The program graph: an arena of nodes with stable `NodeId`s. Every change is an invertible `Edit` (undo/redo). |
 | `sw-syntax` | The textual format, only a view/serialization of the graph: parser and canonical printer (round trip). |
-| `sw-core` | Name resolution, Hindley-Milner type checking, the VM, macros, modules (`module.rs`, the standard library in `std/`) and the incremental engine. |
+| `sw-core` | Name resolution, Hindley-Milner type checking, the VM, macros, modules (`module.rs`; the standard library is in `lib/sw/std/`) and the incremental engine. |
 | `sw-editor` | Editing kernel independent of any GUI: the view (styled blocks plus cursor stops mapped to graph positions), multiple selections kept valid across edits, dispatch of events to the document's handlers and bindings, and the execution of editing actions. |
 | `sw-text` | The typographic stack, independent of any GUI: fontconfig (loaded at run time) matches fonts, finds a fallback font for every character the requested one lacks and dictates rendering options; HarfRust shapes; UAX #14 line breaking and grapheme clusters give lines and cursor positions; FreeType hints and rasterizes. |
 | `sw-gui` | The egui window: turns key presses and clicks into events, draws the view and the selections (document text through `sw-text` and a glyph atlas), provides layout for vertical motion. |
@@ -245,7 +245,7 @@ Errors are local: a broken cell only blocks the cells that depend on it.
 * `"..."` is a `Text` literal; integers are `Int`; `true`/`false` are `Bool`.
   Text is a sequence of characters (Unicode scalar values, stored as UTF-32):
   lengths and indices count characters.
-* `a.b` (no spaces) is a qualified name: `b` defined by the module imported as `a`.
+* `a.b` (no spaces) is a qualified name: `b` defined by the module bound to `a`.
 * `#name` is a directive; the only one is `#no_prelude`.
 * `?` is a hole: an expression, pattern, type or binder name still to be
   given (`let ? = if ? then 1 else ?;`).
@@ -258,7 +258,7 @@ let name = expr;                   // definition (order independent)
 let rec name = fn(...) ... end;    // recursive function
 let name: Type = expr;             // annotated definition
 type Tree<a> = Leaf | Node(Tree<a>, a, Tree<a>);   // algebraic data type
-import std.list;                   // module, names used as list.map
+let list = import "std/list";    // module, names used as list.map
 expr;                              // document content or an output
 ```
 
@@ -337,11 +337,11 @@ actions when the user presses the key or button.
 
 These are the functions of the virtual module `builtin`. The prelude gives
 every document all of them unqualified except `rich` and the last six, which
-the standard library wraps (`std.hypertext`, `std.text`, `std.fs`).
+the standard library wraps (`std/hypertext`, `std/text`, `std/fs`).
 
 The rich text builtins are only typography: fonts, sizes, styles and colors
 (inner attributes win over outer ones). What text means is defined by
-`std.hypertext` in terms of them, and the prelude gives every document its
+`std/hypertext` in terms of them, and the prelude gives every document its
 `title(level, body)` (a paragraph of large bold text) and `code(text)`
 (monospace, colored, on a lifted background).
 
@@ -363,53 +363,64 @@ type Rich    = Plain(Text) | Styled(Attr, List<Rich>)
 type Content = Paragraph(List<Rich>) | Output(Text, Text) | Error(Text)
 ```
 
-`std.hypertext.render` has two: `markdown` and `html`. In both, a line break
+`std/hypertext/render` has two: `markdown` and `html`. In both, a line break
 in text is an explicit line break, and a blank line (two or more line breaks)
 starts a new paragraph; titles are recognized by their size (`title_size`).
 Markdown keeps bold, italic, strikethrough, underline (as `<u>`) and text in
 the monospace family (as code); HTML keeps every attribute.
 
 ```
-import std.hypertext.render;
+let render = import "std/hypertext/render";
 button("Export", export("doc.html", render.html));   // in the document
 ```
 
 ```
-sw export std.hypertext.render.markdown doc.sw doc.md   # from the command line
-sw export backends.latex doc.sw                         # backends.sw next to doc.sw
+sw export std/hypertext/render.markdown doc.sw doc.md   # from the command line
+sw export ./backends.latex doc.sw                        # backends.sw next to doc.sw
 ```
 
 ### Modules
 
-Any document is a module: its `let` and `type` definitions are what it
-exports.
+A document and a module are the same thing: any document is a module, and
+its `let` and `type` definitions are what it exports. `import` takes the
+module's path and returns the document, so it is bound to a name, and its
+definitions are reached through that name:
 
 ```
-import std.list;                   // list.map, list.filter, …
-import std.list as l;              // l.map
-import std.text (join, split);     // join and split unqualified (text.… too)
-import shapes (Shape);             // a type brings its constructors
-import ui.keys;                    // ./ui/keys.sw, relative to this file
-import builtin;                    // builtin.title, …: the builtin functions
+let list = import "std/list";          // list.map, list.filter, …
+let keys = import "./ui/keys";         // ./ui/keys.sw, next to this document
+let shapes = import "/home/me/shapes"; // an absolute path
+let text = import "std/text";
+let join = text.join;                  // a name used unqualified is a definition
+import "std/editor";                   // used only for its keys, buttons and handlers
+let builtin = import "builtin";        // builtin.title, …: the builtin functions
 ```
 
-* `std.x` is a module of the standard library (embedded in the program;
-  set `SW_STD` to a directory to load it from there instead); any other path
-  is a `.sw` file next to the importing one.
-* Own definitions take precedence over imported names, and explicit imports
-  over the prelude. A name imported unqualified from two modules is an
-  error where it is used. A non-recursive definition that uses its own name
-  sees the imported one (`let map = fn(f, xs) map(f, reverse(xs)) end`).
+* Paths are resolved like in a shell: `/a/b` is absolute, `./a/b` (or
+  `../a/b`) is relative to the directory of the importing document, and a
+  path without a prefix is in the *library directory*, `../lib/sw` from the
+  directory of the program (`$SW_LIB` instead, when set; when the program
+  runs from the build tree, the `lib/sw` of the sources). `.sw` is added
+  when the path does not end with it. `builtin` is the virtual module of
+  the builtin functions.
+* The standard library is `lib/sw/std`: `import "std/editor"` loads
+  `../lib/sw/std/editor.sw`.
+* `import` is only an item: `let name = import "path";` or
+  `import "path";`, at the top level. Two imports cannot have the same name.
+* A qualified name `m.x` is `x` defined by the module bound to `m`
+  (also types and constructors: `shapes.Shape`, `shapes.Circle(1)`). Own
+  definitions take precedence over the prelude.
 * Importing a module also applies its interface items (keys, buttons and
   event handlers from its expression cells), at the place of the import,
   each module once. Its text and outputs are not shown; its errors are, at
   the import.
 * Imports cannot form cycles. A module file changed on disk is loaded
   again, and only what depends on it is recomputed.
-* Every module implicitly imports `std.prelude` unqualified, unless it
+* Every module implicitly imports `std/prelude` unqualified, unless it
   starts with the `#no_prelude` directive (only prose may come before it).
-  Without the prelude, builtin functions are reached with `import builtin;`;
-  types and constructors of the language are always in scope.
+  Without the prelude, builtin functions are reached through
+  `let builtin = import "builtin";`; types and constructors of the language
+  are always in scope.
 
 ### Standard library
 
@@ -417,15 +428,15 @@ One module per feature; each imports only what it builds on.
 
 | Module | Contents |
 |---|---|
-| `std.prelude` | the builtin functions for documents and editing, `title` and `code` from `std.hypertext`, and `map`, `filter`, `fold_left`, `fold_right`, `length`, `reverse`, `append`, `concat`, `range` |
-| `std.list` | `map`, `filter`, `fold_left`, `fold_right`, `length`, `reverse`, `append`, `concat`, `concat_map`, `any`, `all`, `find`, `nth`, `range`, `is_empty` |
-| `std.option` | `map`, `and_then`, `with_default`, `is_some`, `is_none` |
-| `std.result` | `map`, `map_err`, `and_then`, `with_default`, `to_option`, `is_ok` |
-| `std.text` | `length`, `slice`, `char_at`, `chars`, `from_chars`, `concat`, `join`, `split`, `lines`, `trim`, `trim_start`, `trim_end`, `replace`, `starts_with`, `ends_with`, `contains`, `index_of`, `repeat`, `is_empty`, `from_int`, `to_int` |
-| `std.hypertext` | rich text: the typographic builtins (`font`, `size`, `italic`, `bold`, `underline`, `strike`, `color`, `background`, `text`, `cat`, `paragraph`), the meaning of text (`title`, `title_size`, `code`, `emph`, `strong`), the `sans`/`mono` families and the palette (`foreground`, `orange`, `surface`…), `rich`, and `from_text`, `from_lines`, `join`, `show` |
-| `std.hypertext.render` | render backends: `markdown`, `html`, and their parts for writing others (`paragraphs`, `heading`, `heading_level`, `blocks`, `plain_text`, `escape_markdown`, `escape_html`) |
-| `std.fs` | `read`, `write`, `read_or(path, default)` |
-| `std.editor` | the editor: `typing`, `keys`, `mouse`, `code_expansions` and `prose_expansions`, applied on import |
+| `std/prelude` | the builtin functions for documents and editing, `title` and `code` from `std/hypertext`, and `map`, `filter`, `fold_left`, `fold_right`, `length`, `reverse`, `append`, `concat`, `range` |
+| `std/list` | `map`, `filter`, `fold_left`, `fold_right`, `length`, `reverse`, `append`, `concat`, `concat_map`, `any`, `all`, `find`, `nth`, `range`, `is_empty` |
+| `std/option` | `map`, `and_then`, `with_default`, `is_some`, `is_none` |
+| `std/result` | `map`, `map_err`, `and_then`, `with_default`, `to_option`, `is_ok` |
+| `std/text` | `length`, `slice`, `char_at`, `chars`, `from_chars`, `concat`, `join`, `split`, `lines`, `trim`, `trim_start`, `trim_end`, `replace`, `starts_with`, `ends_with`, `contains`, `index_of`, `repeat`, `is_empty`, `from_int`, `to_int` |
+| `std/hypertext` | rich text: the typographic builtins (`font`, `size`, `italic`, `bold`, `underline`, `strike`, `color`, `background`, `text`, `cat`, `paragraph`), the meaning of text (`title`, `title_size`, `code`, `emph`, `strong`), the `sans`/`mono` families and the palette (`foreground`, `orange`, `surface`…), `rich`, and `from_text`, `from_lines`, `join`, `show` |
+| `std/hypertext/render` | render backends: `markdown`, `html`, and their parts for writing others (`paragraphs`, `heading`, `heading_level`, `blocks`, `plain_text`, `escape_markdown`, `escape_html`) |
+| `std/fs` | `read`, `write`, `read_or(path, default)` |
+| `std/editor` | the editor: `typing`, `keys`, `mouse`, `code_expansions` and `prose_expansions`, applied on import |
 
 ### Code as a first-class value (macros)
 

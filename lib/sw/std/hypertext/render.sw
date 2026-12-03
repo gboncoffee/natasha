@@ -3,13 +3,13 @@
 
   button("Export", export("doc.html", render.html));
 
-From the command line: sw export std.hypertext.render.html doc.sw doc.html. Any function of that type is a backend, in any module.
+From the command line: sw export std/hypertext/render.html doc.sw doc.html. Any function of that type is a backend, in any module.
 
 In the text of a paragraph, a line break is an explicit line break, and a blank line (two or more line breaks) starts a new paragraph. Titles are recognized by their size (see hypertext.title).*/
-import builtin;
-import std.list;
-import std.text;
-import std.hypertext;
+let builtin = import "builtin";
+let list = import "std/list";
+let text = import "std/text";
+let hypertext = import "std/hypertext";
 
 /*Text of rich text, without its attributes.*/
 let rec plain_text = fn(xs)

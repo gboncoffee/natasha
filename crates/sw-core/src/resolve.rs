@@ -552,7 +552,12 @@ impl Resolver<'_> {
                     match found {
                         Some((cell, arity)) => {
                             self.deps.insert(cell);
-                            (TyCon::User(cell, name.as_str().into()), arity)
+                            // Named as declared, however it is referred to (`m.T` is `T`).
+                            let declared = match self.g.get(cell) {
+                                Node::TypeItem(d) => d.name.as_str(),
+                                _ => name.as_str(),
+                            };
+                            (TyCon::User(cell, declared.into()), arity)
                         }
                         None => match TyCon::builtin(name) {
                             Some(b) => b,

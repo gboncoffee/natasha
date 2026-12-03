@@ -5,7 +5,7 @@ use sw_editor::{BlockKind, Editor, NoLayout, Pos};
 
 const KEYS: &str = r#"
 let rec map = fn(f, xs) match xs with | [] => [] | Cons(x, r) => Cons(f(x), map(f, r)) end end;
-map(fn(c) key(c, insert(c)) end, chars("abcdefghijklmnopqrstuvwxyz é0123456789+?\\,().\""));
+map(fn(c) key(c, insert(c)) end, chars("abcdefghijklmnopqrstuvwxyz é0123456789+?/\\,().\""));
 [key("Enter", insert("\n")), key("Backspace", delete_backward()), key("Delete", delete_forward()),
  key("Left", move(Left)), key("Right", move(Right)), key("Up", move(Up)), key("Down", move(Down)),
  key("Home", move(LineStart)), key("End", move(LineEnd)),
@@ -494,7 +494,7 @@ fn write_file_writes_utf8_next_to_the_document() {
     let dir = std::env::temp_dir().join(format!("sw-editor-write-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let doc = dir.join("doc.sw");
-    std::fs::write(&doc, "import std.editor;\nimport std.fs;\nbutton(\"Write\", fs.write(\"out.txt\", \"olá 😀\"));\n").unwrap();
+    std::fs::write(&doc, "let editor = import \"std/editor\";\nlet fs = import \"std/fs\";\nbutton(\"Write\", fs.write(\"out.txt\", \"olá 😀\"));\n").unwrap();
     let mut e = Editor::open(&doc).unwrap();
     assert!(e.engine.diagnostics().is_empty(), "{:?}", e.engine.diagnostics());
     assert!(e.key("a", &NoLayout), "keys come from std.editor");
@@ -508,7 +508,7 @@ fn export_renders_the_document_with_a_backend() {
     let dir = std::env::temp_dir().join(format!("sw-editor-export-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let doc = dir.join("doc.sw");
-    let src = "import std.hypertext.render;\ntitle(1, /*Hi*/);\n/*Some text.*/\nbutton(\"Export\", export(\"out.md\", render.markdown));\n";
+    let src = "let render = import \"std/hypertext/render\";\ntitle(1, /*Hi*/);\n/*Some text.*/\nbutton(\"Export\", export(\"out.md\", render.markdown));\n";
     std::fs::write(&doc, src).unwrap();
     let mut e = Editor::open(&doc).unwrap();
     assert!(e.engine.diagnostics().is_empty(), "{:?}", e.engine.diagnostics());
@@ -711,30 +711,30 @@ fn clicking_a_keyword_selects_its_node() {
 }
 
 #[test]
-fn the_names_of_an_import_are_slots() {
-    let mut e = editor("import std.list as l (map, filter);");
-    keys(&mut e, &["Right"]);
-    assert_eq!(selected_text(&e).as_deref(), Some("std.list"));
+fn the_name_and_path_of_an_import_are_slots() {
+    let mut e = editor("let l = import \"std/list\";");
     keys(&mut e, &["Right"]);
     assert_eq!(selected_text(&e).as_deref(), Some("l"));
-    keys(&mut e, &["Right", "Right"]);
-    assert_eq!(selected_text(&e).as_deref(), Some("filter"));
-    // A name can be retyped; an imported name deleted.
-    keys(&mut e, &["Backspace"]);
-    assert_eq!(item_source(&e, 0), "import std.list as l (map);");
-    // Clicking the module's name selects it; clicking `import`, the item.
+    keys(&mut e, &["Right"]);
+    assert_eq!(selected_text(&e).as_deref(), Some("\"std/list\""));
+    // Clicking the module's path selects it; clicking `let`, the item.
     let block = e.view().blocks.iter().position(|b| b.kind == BlockKind::Source).unwrap();
     let text = e.view().blocks[block].text();
     e.pointer("Left", 1, block, text.find("list").unwrap(), &NoLayout);
-    assert_eq!(selected_text(&e).as_deref(), Some("std.list"));
-    typing(&mut e, "std.text");
+    assert_eq!(selected_text(&e).as_deref(), Some("\"std/list\""));
+    typing(&mut e, "std/text");
     keys(&mut e, &["Enter"]);
-    assert_eq!(item_source(&e, 0), "import std.text as l (map);");
+    assert_eq!(item_source(&e, 0), "let l = import \"std/text\";");
     e.pointer("Left", 1, block, 1, &NoLayout);
-    assert_eq!(selected_text(&e).as_deref(), Some("import std.text as l (map);"));
+    assert_eq!(selected_text(&e).as_deref(), Some("let l = import \"std/text\";"));
     // A path that is not one is refused.
     e.pointer("Left", 1, block, text.find("std").unwrap(), &NoLayout);
-    typing(&mut e, "9");
+    typing(&mut e, "a\"b");
     keys(&mut e, &["Enter"]);
-    assert_eq!(item_source(&e, 0), "import std.text as l (map);");
+    assert_eq!(item_source(&e, 0), "let l = import \"std/text\";");
+    // The name can be retyped, and deleting it leaves a hole.
+    e.pointer("Left", 1, block, 4, &NoLayout);
+    assert_eq!(selected_text(&e).as_deref(), Some("l"));
+    keys(&mut e, &["Backspace"]);
+    assert_eq!(item_source(&e, 0), "let ? = import \"std/text\";");
 }

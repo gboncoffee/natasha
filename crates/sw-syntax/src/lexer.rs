@@ -22,7 +22,6 @@ pub enum Kw {
     True,
     False,
     Import,
-    As,
 }
 
 impl Kw {
@@ -44,7 +43,6 @@ impl Kw {
             "true" => Kw::True,
             "false" => Kw::False,
             "import" => Kw::Import,
-            "as" => Kw::As,
             _ => return None,
         })
     }

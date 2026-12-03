@@ -1,7 +1,7 @@
 #no_prelude
 /*Text, made of characters (Unicode scalar values): lengths and indices count characters.*/
-import builtin;
-import std.list;
+let builtin = import "builtin";
+let list = import "std/list";
 let length = builtin.text_length;
 /*The characters from index start to end, end excluded (indices are clamped to the text).*/
 let slice = builtin.text_slice;

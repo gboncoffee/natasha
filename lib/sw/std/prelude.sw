@@ -1,8 +1,8 @@
 #no_prelude
 /*The names every document sees without importing anything (unless it starts with #no_prelude): the builtins for writing documents and editing them, and the most used functions of the standard library.*/
-import builtin;
-import std.list;
-import std.hypertext;
+let builtin = import "builtin";
+let list = import "std/list";
+let hypertext = import "std/hypertext";
 
 let title = hypertext.title;
 let paragraph = hypertext.paragraph;

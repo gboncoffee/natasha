@@ -1,13 +1,24 @@
 //! Modules: where an import finds its source.
 //!
-//! * `builtin` is the virtual module of builtin functions;
-//! * `std.a.b` is a module of the standard library, embedded in the binary
-//!   (or read from the directory in the `SW_STD` environment variable, to work
-//!   on the standard library without rebuilding);
-//! * anything else, `a.b`, is the file `a/b.sw` next to the importing one.
+//! Every document is a module, and every module is a document: a `.sw` file.
+//! `let name = import "path";` binds the module at `path` to `name`, and its
+//! definitions are reached as `name.x`. The path is resolved like a path in a
+//! shell:
+//!
+//! * `/a/b` is absolute;
+//! * `./a/b` (or `../a/b`) is relative to the directory of the importing
+//!   document;
+//! * anything else, `a/b`, is relative to the library directory,
+//!   `../lib/sw` from the directory of the program (see [`lib_dir`]): the
+//!   standard library is `std/…` there.
+//!
+//! The `.sw` extension is added when the path does not end with it.
+//! `builtin` is the virtual module of builtin functions.
 
+use std::ffi::OsString;
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 /// Identity of a module.
 #[derive(Clone, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
@@ -15,9 +26,7 @@ pub enum ModKey {
     /// The document being edited.
     Root,
     Builtin,
-    /// A standard library module, by its name after `std.`.
-    Std(String),
-    /// A module file, by its path.
+    /// A module file, by its (canonical, when it exists) path.
     File(PathBuf),
 }
 
@@ -26,69 +35,69 @@ impl fmt::Display for ModKey {
         match self {
             ModKey::Root => write!(f, "the document"),
             ModKey::Builtin => write!(f, "builtin"),
-            ModKey::Std(n) => write!(f, "std.{n}"),
-            ModKey::File(p) => write!(f, "{}", p.display()),
+            // A library module is named as it is imported.
+            ModKey::File(p) => match p.strip_prefix(lib_dir()) {
+                Ok(rel) => write!(f, "{}", rel.with_extension("").display()),
+                Err(_) => write!(f, "{}", p.display()),
+            },
         }
     }
 }
 
-/// The standard library embedded in the binary.
-const STD: &[(&str, &str)] = &[
-    ("prelude", include_str!("../std/prelude.sw")),
-    ("list", include_str!("../std/list.sw")),
-    ("option", include_str!("../std/option.sw")),
-    ("result", include_str!("../std/result.sw")),
-    ("text", include_str!("../std/text.sw")),
-    ("hypertext", include_str!("../std/hypertext.sw")),
-    ("hypertext.render", include_str!("../std/hypertext/render.sw")),
-    ("fs", include_str!("../std/fs.sw")),
-    ("editor", include_str!("../std/editor.sw")),
-];
-
-/// Names of the standard library modules (after `std.`).
-pub fn std_modules() -> impl Iterator<Item = &'static str> {
-    STD.iter().map(|(n, _)| *n)
+/// The library directory: `$SW_LIB` if set; else `../lib/sw` from the
+/// directory of the running program, if it exists; else the `lib/sw` of the
+/// source tree the program was built from (running from `target/`).
+pub fn lib_dir() -> &'static Path {
+    static DIR: OnceLock<PathBuf> = OnceLock::new();
+    DIR.get_or_init(|| {
+        let dir = std::env::var_os("SW_LIB").map(PathBuf::from).or_else(|| {
+            let exe = std::env::current_exe().ok()?;
+            let dir = exe.parent()?.join("../lib/sw");
+            dir.is_dir().then_some(dir)
+        });
+        let dir = dir.unwrap_or_else(|| PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../lib/sw")));
+        std::fs::canonicalize(&dir).unwrap_or(dir)
+    })
 }
 
-/// The module an import path refers to, from a module in `base`.
-pub fn key_of(path: &[String], base: Option<&Path>) -> ModKey {
-    match path {
-        [b] if b == "builtin" => ModKey::Builtin,
-        [s, rest @ ..] if s == "std" && !rest.is_empty() => ModKey::Std(rest.join(".")),
-        _ => {
-            let mut p = base.map_or_else(PathBuf::new, Path::to_path_buf);
-            p.extend(path);
-            p.set_extension("sw");
-            ModKey::File(std::fs::canonicalize(&p).unwrap_or(p))
-        }
+/// The standard library's prelude, implicitly imported by every module.
+pub fn prelude() -> ModKey {
+    key_of("std/prelude", None)
+}
+
+/// The module `path` refers to, imported from a module in the directory
+/// `base` (`None`: the current directory).
+pub fn key_of(path: &str, base: Option<&Path>) -> ModKey {
+    if path == "builtin" {
+        return ModKey::Builtin;
     }
+    let mut p = if path.starts_with('/') {
+        PathBuf::from(path)
+    } else if path.starts_with("./") || path.starts_with("../") {
+        base.map_or_else(PathBuf::new, Path::to_path_buf).join(path)
+    } else {
+        lib_dir().join(path)
+    };
+    if p.extension().is_none_or(|e| e != "sw") {
+        let mut s = OsString::from(p);
+        s.push(".sw");
+        p = PathBuf::from(s);
+    }
+    ModKey::File(std::fs::canonicalize(&p).unwrap_or(p))
 }
 
-/// Where a module's source is: its file, if it has one, and its text.
+/// Where a module's source is: its file, and its text.
 pub struct Source {
-    pub path: Option<PathBuf>,
+    pub path: PathBuf,
     pub text: String,
 }
 
 pub fn source(key: &ModKey) -> Result<Source, String> {
     match key {
         ModKey::Root | ModKey::Builtin => Err(format!("{key} has no source")),
-        ModKey::Std(name) => {
-            if let Some(dir) = std::env::var_os("SW_STD") {
-                let mut p = PathBuf::from(dir);
-                p.extend(name.split('.'));
-                p.set_extension("sw");
-                let text = std::fs::read_to_string(&p).map_err(|e| format!("std.{name}: {}: {e}", p.display()))?;
-                return Ok(Source { path: Some(p), text });
-            }
-            STD.iter()
-                .find(|(n, _)| n == name)
-                .map(|(_, text)| Source { path: None, text: text.to_string() })
-                .ok_or_else(|| format!("there is no module `std.{name}`"))
-        }
         ModKey::File(p) => {
             let text = std::fs::read_to_string(p).map_err(|e| format!("cannot read module {}: {e}", p.display()))?;
-            Ok(Source { path: Some(p.clone()), text })
+            Ok(Source { path: p.clone(), text })
         }
     }
 }

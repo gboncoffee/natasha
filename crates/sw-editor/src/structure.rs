@@ -98,16 +98,16 @@ pub fn name_of(g: &Graph, owner: NodeId, index: usize) -> Option<String> {
         Node::LetItem(b) | Node::LetIn(b, _) if index == 0 => Some(b.name.clone()),
         Node::Fn(params, _) => params.get(index).map(|p| p.name.clone()),
         Node::ImportItem(i) => match index {
-            0 => Some(i.path.join(".")),
-            1 => Some(i.alias.clone().unwrap_or_default()),
-            k => i.names.as_ref()?.get(k - 2).cloned(),
+            0 => Some(i.path.clone()),
+            1 => i.name.clone(),
+            _ => None,
         },
         _ => None,
     }
 }
 
 /// The node with the `index`-th name of `owner` set to `name` (empty: a
-/// hole; for an import, no alias or one name less). `Err` when `name`
+/// hole). `Err` when `name`
 /// cannot be that name.
 pub fn with_name(g: &Graph, owner: NodeId, index: usize, name: &str) -> Result<Node, String> {
     let invalid = || Err(format!("`{name}` cannot be a name here"));
@@ -126,20 +126,15 @@ pub fn with_name(g: &Graph, owner: NodeId, index: usize, name: &str) -> Result<N
             params[index].name = name.to_string();
         }
         Node::ImportItem(i) => match index {
-            // A module path: names separated by dots (never empty).
-            0 if !name.is_empty() && name.split('.').all(valid_name) => i.path = name.split('.').map(str::to_string).collect(),
-            1 if name.is_empty() => i.alias = None,
-            1 if valid_name(name) => i.alias = Some(name.to_string()),
-            k if k >= 2 && i.names.as_ref().is_some_and(|ns| k - 2 < ns.len()) => {
-                let names = i.names.as_mut().expect("checked above");
-                if name.is_empty() {
-                    names.remove(k - 2);
-                } else if valid_name(name) || valid_type_name(name) {
-                    names[k - 2] = name.to_string();
-                } else {
+            // A module path, with or without its quotes (never empty).
+            0 => {
+                let path = name.strip_prefix('"').and_then(|p| p.strip_suffix('"')).unwrap_or(name);
+                if path.is_empty() || path.contains(['"', '\\', '\n']) {
                     return invalid();
                 }
+                i.path = path.to_string();
             }
+            1 if i.name.is_some() && (name.is_empty() || valid_name(name)) => i.name = Some(name.to_string()),
             _ => return invalid(),
         },
         _ => return Err("there is no name here".into()),
@@ -155,12 +150,6 @@ pub fn valid_name(s: &str) -> bool {
         && !sw_syntax::is_keyword(s)
 }
 
-/// Whether a name can be a type's or a constructor's.
-fn valid_type_name(s: &str) -> bool {
-    let mut cs = s.chars();
-    cs.next().is_some_and(|c| c.is_ascii_uppercase()) && cs.all(|c| c.is_ascii_alphanumeric() || c == '_')
-}
-
 /// The first hole of a subtree, in source order: a hole node or an empty name.
 pub fn first_hole(g: &Graph, root: NodeId) -> Option<Slot> {
     let node = g.get(root);
@@ -170,6 +159,7 @@ pub fn first_hole(g: &Graph, root: NodeId) -> Option<Slot> {
     // Names come before the children they precede in the source.
     let names = |i: usize, n: &str| n.is_empty().then_some(Slot::Name(root, i));
     match node {
+        Node::ImportItem(i) => return i.name.as_deref().and_then(|n| names(1, n)),
         Node::LetItem(b) => {
             if let Some(s) = names(0, &b.name) {
                 return Some(s);

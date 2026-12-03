@@ -11,8 +11,9 @@ const USAGE: &str = "\
 usage:
   sw render <file>   print the document as Markdown, plus its key and button bindings
   sw export <backend> <file> [out]
-                     render the document with a backend (std.hypertext.render.markdown,
-                     std.hypertext.render.html, or module.name next to the file)
+                     render the document with a backend, a module path and a name
+                     (std/hypertext/render.markdown, std/hypertext/render.html,
+                     or ./module.name next to the file)
                      to out, or to standard output
   sw check <file>    print the type (or errors) of every cell
   sw fmt <file>      print the document in canonical form

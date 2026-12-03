@@ -5,11 +5,11 @@ mod common;
 use common::*;
 
 fn markdown(src: &str) -> String {
-    ok(src).export_with("std.hypertext.render.markdown").unwrap().to_string()
+    ok(src).export_with("std/hypertext/render.markdown").unwrap().to_string()
 }
 
 fn html(src: &str) -> String {
-    let page = ok(src).export_with("std.hypertext.render.html").unwrap().to_string();
+    let page = ok(src).export_with("std/hypertext/render.html").unwrap().to_string();
     let body = page.split_once("<body>\n").expect("a body").1;
     body.split_once("\n</body>").expect("a body").0.to_string()
 }
@@ -32,7 +32,7 @@ fn titles_are_recognized_by_size() {
     let src = "title(1, /*One*/); title(2, /*Two*/); /*text*/";
     assert_eq!(markdown(src), "# One\n\n## Two\n\ntext\n");
     assert_eq!(html(src), "<h1>One</h1>\n<h2>Two</h2>\n<p>text</p>");
-    let page = ok(src).export_with("std.hypertext.render.html").unwrap();
+    let page = ok(src).export_with("std/hypertext/render.html").unwrap();
     assert!(page.contains("<title>One</title>"), "{page}");
 }
 
@@ -62,9 +62,9 @@ fn outputs_and_errors() {
     assert_eq!(markdown("1 + 2;"), "```\n3 : Int\n```\n");
     assert_eq!(html("1 + 2;"), "<pre><code>3 : Int</code></pre>");
     let e = engine("1 + true;");
-    let md = e.export_with("std.hypertext.render.markdown").unwrap();
+    let md = e.export_with("std/hypertext/render.markdown").unwrap();
     assert!(md.starts_with("> **error:**"), "{md}");
-    assert!(e.export_with("std.hypertext.render.html").unwrap().contains("<p class=\"error\">"));
+    assert!(e.export_with("std/hypertext/render.html").unwrap().contains("<p class=\"error\">"));
 }
 
 #[test]
@@ -76,7 +76,7 @@ fn content_is_data() {
         "[Paragraph([Styled(Size(24), [Styled(Bold, [Plain(\"T\")])])]), \
          Paragraph([Plain(\"x\"), Styled(Underline, [Plain(\"y\")])]), Output(\"2\", \"Int\")]"
     );
-    assert_eq!(last("import std.hypertext; hypertext.rich(color(\"#AbCdEf\", /*c*/))"), "[Styled(Color(\"#abcdef\"), [Plain(\"c\")])]");
+    assert_eq!(last("let hypertext = import \"std/hypertext\"; hypertext.rich(color(\"#AbCdEf\", /*c*/))"), "[Styled(Color(\"#abcdef\"), [Plain(\"c\")])]");
 }
 
 #[test]
@@ -86,11 +86,11 @@ fn any_function_of_the_content_is_a_backend() {
     std::fs::write(dir.join("backends.sw"), "let count = fn(content) int_to_text(length(content)) end;").unwrap();
     std::fs::write(dir.join("doc.sw"), "/*a*/ 1; /*b*/").unwrap();
     let e = sw_core::Engine::open(&dir.join("doc.sw")).unwrap();
-    assert_eq!(&*e.export_with("backends.count").unwrap(), "3");
-    assert!(e.export_with("backends.missing").is_err());
+    assert_eq!(&*e.export_with("./backends.count").unwrap(), "3");
+    assert!(e.export_with("./backends.missing").is_err());
     assert!(e.export_with("nothing").is_err());
     // A backend of the document itself, through the `export` action.
-    let e = ok("import std.hypertext.render; /*x*/ export(\"out.md\", render.markdown);");
+    let e = ok("let render = import \"std/hypertext/render\"; /*x*/ export(\"out.md\", render.markdown);");
     let sw_core::Value::Action(a) = e.cell_value(*e.items().last().unwrap()).unwrap() else { panic!() };
     let sw_core::Action::Export(path, backend) = &**a else { panic!("{a}") };
     assert!(path.ends_with("out.md"));

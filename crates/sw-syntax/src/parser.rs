@@ -180,12 +180,23 @@ impl<'s, 'g> Parser<'s, 'g> {
             return Ok(self.add(Node::DirectiveItem(d)));
         }
         if self.eat_kw(Kw::Import) {
-            return self.import_item();
+            return self.import_item(None);
         }
         if self.is_kw(Kw::Type) {
             return self.type_item();
         }
         if self.is_kw(Kw::Let) {
+            // `let name = import "path"`: a module bound to a name.
+            if (matches!(self.peek_at(1), Tok::Lower(_)) || matches!(self.peek_at(1), Tok::Sym(s) if *s == "?"))
+                && matches!(self.peek_at(2), Tok::Sym(s) if *s == "=")
+                && matches!(self.peek_at(3), Tok::Kw(Kw::Import))
+            {
+                self.bump();
+                let name = self.binder_name()?;
+                self.bump();
+                self.bump();
+                return self.import_item(Some(name));
+            }
             self.bump();
             let binding = self.binding()?;
             if self.eat_kw(Kw::In) {
@@ -199,20 +210,16 @@ impl<'s, 'g> Parser<'s, 'g> {
         Ok(self.add(Node::ExprItem(e)))
     }
 
-    /// After `import`: `a.b [as c] [(x, Y, …)]`.
-    fn import_item(&mut self) -> PResult<NodeId> {
-        let path = self.expect_lower()?;
-        let alias = if self.eat_kw(Kw::As) { Some(self.expect_simple_lower()?) } else { None };
-        let names = if self.eat_sym("(") {
-            Some(self.list(")", |p| match p.peek().clone() {
-                Tok::Upper(_) => p.expect_simple_upper(),
-                _ => p.expect_simple_lower(),
-            })?)
-        } else {
-            None
+    /// After `import`: the module's path, a string.
+    fn import_item(&mut self, name: Option<String>) -> PResult<NodeId> {
+        let Tok::Str(path) = self.peek().clone() else {
+            return self.err(format!("expected the module's path (a string), found {}", self.describe()));
         };
-        let path = path.split('.').map(str::to_string).collect();
-        Ok(self.add(Node::ImportItem(Import { path, alias, names })))
+        self.bump();
+        if path.is_empty() {
+            return self.err("the module's path is empty");
+        }
+        Ok(self.add(Node::ImportItem(Import { path, name })))
     }
 
     /// After `let`: `[rec] name [: type] = expr`.
@@ -395,6 +402,9 @@ impl<'s, 'g> Parser<'s, 'g> {
                 }
                 self.expect_kw(Kw::End)?;
                 Node::Match(scrut, arms)
+            }
+            Tok::Kw(Kw::Import) => {
+                return self.err("`import` is a definition of its own: `let name = import \"path\";` at the top level");
             }
             _ => return self.err(format!("expected an expression, found {}", self.describe())),
         };

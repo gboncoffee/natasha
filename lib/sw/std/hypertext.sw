@@ -1,7 +1,7 @@
 #no_prelude
 /*Rich text (Inline): what text means, made from a few typographic primitives. The builtins only know fonts (any installed family, by name), sizes in points, italic, bold, underline, strikethrough and the colors of the text and behind it (as #rrggbb or #rrggbbaa); titles, code and everything else that gives text a meaning are defined here in terms of them.*/
-import builtin;
-import std.list;
+let builtin = import "builtin";
+let list = import "std/list";
 
 /*The primitives. Inner attributes win over outer ones.*/
 let font = builtin.font;

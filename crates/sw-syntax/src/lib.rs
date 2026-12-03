@@ -178,22 +178,22 @@ button("Say hello world", command("echo hello world"));
     #[test]
     fn modules_roundtrip() {
         let printed = roundtrip(
-            "#no_prelude\nimport std.list;import std.text as t (join, Option);\nimport a.b ();\n\
-             let x: list.Option<Int> = list.Some(1);\nmatch x with | list.Some(v) => t.join(\", \", [v]) | _ => \"\" end;",
+            "#no_prelude\nlet list = import \"std/list\";import \"./a/b\";\nlet ? = import \"/x\";\n\
+             let x: list.Option<Int> = list.Some(1);\nmatch x with | list.Some(v) => v | _ => 0 end;",
         );
         assert!(printed.starts_with(
-            "#no_prelude\nimport std.list;\nimport std.text as t (join, Option);\nimport a.b ();\nlet x: list.Option<Int> = list.Some(1);\n"
+            "#no_prelude\nlet list = import \"std/list\";\nimport \"./a/b\";\nlet ? = import \"/x\";\nlet x: list.Option<Int> = list.Some(1);\n"
         ), "{printed}");
         let mut g = Graph::new();
-        let doc = parse_document(&mut g, "import std.list as l (map);").unwrap();
+        let doc = parse_document(&mut g, "let l = import \"std/list\";").unwrap();
         let Node::ImportItem(i) = g.get(g.items(doc)[0]) else { panic!() };
-        assert_eq!((i.path.join("."), i.qualifier(), i.names.clone()), ("std.list".into(), "l", Some(vec!["map".to_string()])));
+        assert_eq!((i.path.as_str(), i.name.as_deref()), ("std/list", Some("l")));
     }
 
     #[test]
     fn qualified_names_cannot_be_defined() {
         let mut g = Graph::new();
-        for src in ["let a.b = 1;", "fn(a.b) 1 end;", "match 1 with | a.b => 1 end;", "type a.B = C;", "import a as b.c;"] {
+        for src in ["let a.b = 1;", "fn(a.b) 1 end;", "match 1 with | a.b => 1 end;", "type a.B = C;", "let a.b = import \"x\";", "import std.list;", "1 + import \"x\";", "import \"\";"] {
             assert!(parse_document(&mut g, src).is_err(), "{src}");
         }
     }
