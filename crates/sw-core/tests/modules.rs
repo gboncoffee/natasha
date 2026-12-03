@@ -34,6 +34,11 @@ fn ok_in(d: &Path, src: &str) -> Engine {
 }
 
 /// Waits until a file's modification time can differ from its last write.
+fn last_in(d: &Path, src: &str) -> String {
+    let e = ok_in(d, src);
+    val(&e, e.items().len() - 1)
+}
+
 fn tick() {
     std::thread::sleep(std::time::Duration::from_millis(20));
 }
@@ -282,3 +287,81 @@ fn every_std_module_loads_cleanly() {
     }
 }
 
+// ----------------------------------------------------------------- load
+
+#[test]
+fn load_brings_only_the_names() {
+    let d = dir(&[(
+        "other.sw",
+        "let n = 41;\nlet id = fn(x) x end;\nlet greet = fn(who) \"hi \" ++ who end;\nkey(\"F1\", insert(\"a\"));\n/*not shown*/",
+    )]);
+    let e = ok_in(
+        &d,
+        "let f = fn(path) let d = load(path) in d.n + 1 end;\nf(\"./other\");\nlet d = load(\"./other\");\n(d.greet(\"you\"), d.id(true));",
+    );
+    assert_eq!(val(&e, 1), "42");
+    assert_eq!(val(&e, 3), "(\"hi you\", true)");
+    // Its keys and text are not applied.
+    assert!(e.document().key("F1").is_none());
+    assert!(!e.document().to_markdown().contains("not shown"));
+    assert_eq!(e.items().len(), 4);
+}
+
+#[test]
+fn loaded_definitions_are_checked_against_their_use() {
+    let d = dir(&[("other.sw", "let n = 41;\nlet t = \"x\";")]);
+    let e = engine_in(&d, "let d = load(\"./other\");\nd.t + 1;\nd.nope;\nlet x: Int = d.n;\nx;");
+    let found = e.diagnostics();
+    assert!(found.iter().any(|m| m.contains("`t` of") && m.contains("is `Text`, but it is used here as `Int`")), "{found:?}");
+    assert!(found.iter().any(|m| m.contains("does not define `nope`")), "{found:?}");
+    assert_eq!(val(&e, 4), "41");
+    // A definition whose type says nothing of the one it uses is refused:
+    // other cells could use it as anything.
+    let e = engine_in(&d, "let d = load(\"./other\");\nlet m = d.n;");
+    assert!(e.diagnostics().iter().any(|m| m.contains("used here as `a`")), "{:?}", e.diagnostics());
+    assert_eq!(last_in(&d, "let d = load(\"./other\");\nshow(d.n);"), "\"41\"");
+    let e = engine_in(&d, "let m = load(\"./missing\");\nm.x + 1;");
+    assert!(e.diagnostics().iter().any(|m| m.contains("cannot read module")), "{:?}", e.diagnostics());
+    let d = errors("let d = load(\"x\"); d.T;");
+    assert!(d.iter().any(|m| m.contains("only the values")), "{d:?}");
+}
+
+#[test]
+fn changed_loaded_documents_reevaluate_their_users() {
+    let d = dir(&[("other.sw", "let n = 1;")]);
+    let mut e = ok_in(&d, "let get: () -> Int = fn() let d = load(\"./other\") in d.n end;\nget() + 1;\n5;");
+    assert_eq!(val(&e, 1), "2");
+    tick();
+    write(&d.join("other.sw"), "let n = 10;");
+    assert!(e.files_changed());
+    e.update();
+    assert_eq!(val(&e, 1), "11");
+    let evaluated: Vec<usize> = e.stats.evaluated.iter().filter_map(|c| e.cell_index(*c)).collect();
+    assert!(!evaluated.contains(&2), "{evaluated:?}");
+    // Changing its type is caught where it is used.
+    tick();
+    write(&d.join("other.sw"), "let n = \"ten\";");
+    e.update();
+    assert!(e.diagnostics().iter().any(|m| m.contains("is `Text`")), "{:?}", e.diagnostics());
+}
+
+#[test]
+fn calling_a_document_visits_it() {
+    let d = dir(&[("other.sw", "let n = 1;")]);
+    let e = ok_in(&d, "let visit = fn(doc) let d = load(doc) in d() end;\nvisit(\"./other\");\nreturn();");
+    let shown = val(&e, 1);
+    assert!(shown.starts_with("visit(") && shown.contains("other.sw"), "{shown}");
+    assert_eq!(val(&e, 2), "return()");
+    assert_eq!(ty(&e, 0), "Text -> Action");
+    // Visiting does not load the document.
+    assert_eq!(e.modules().len(), ok("1;").modules().len());
+}
+
+#[test]
+fn handlers_load_documents_when_called() {
+    let d = dir(&[("other.sw", "let n = 7;")]);
+    let mut e = ok_in(&d, "let f = fn(x) let d = load(\"./other\") in d.n + x end;\nf;");
+    let f = e.cell_value(e.items()[1]).unwrap().clone();
+    assert!(e.call(&f, vec![sw_core::Value::Int(1)]).is_err());
+    assert_eq!(e.call_loading(&f, vec![sw_core::Value::Int(1)]).unwrap().to_string(), "8");
+}

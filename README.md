@@ -277,7 +277,7 @@ quote { e }    splice { e }
 
 ### Types
 
-`Int`, `Bool`, `Text`, `()`, `Inline`, `Block`, `Item`, `Action`, `List<a>`,
+`Int`, `Bool`, `Text`, `()`, `Inline`, `Block`, `Item`, `Action`, `Doc`, `List<a>`,
 `Option<a>` (`None`, `Some(a)`), `Result<a, e>` (`Ok(a)`, `Err(e)`),
 `Code<a>`, tuples `(A, B)`, functions `(A, B) -> C` / `A -> B`, and user ADTs.
 `List` has constructors `Nil` and `Cons(a, List<a>)`. The editor's types are
@@ -319,6 +319,8 @@ actions when the user presses the key or button.
 | `single_cursor`, `no_cursor`, `pass` | `() -> Action` |
 | `on_event` | `(s, (s, Event) -> (s, Action)) -> Item` |
 | `undo`, `redo`, `save`, `quit` | `() -> Action` |
+| `return` | `() -> Action` (leave the visited document; from the first one, quit) |
+| `load` | `Text -> Doc` (see [Loading documents](#loading-documents)) |
 | `toggle_source`, `new_code_cell` | `() -> Action` |
 | `expand`, `next_suggestion`, `prev_suggestion` | `() -> Action` |
 | `select_parent`, `unwrap`, `add_sibling` | `() -> Action` |
@@ -421,6 +423,40 @@ let builtin = import "builtin";        // builtin.title, …: the builtin functi
   Without the prelude, builtin functions are reached through
   `let builtin = import "builtin";`; types and constructors of the language
   are always in scope.
+
+### Loading documents
+
+`import` is for the modules a document is built from: it is resolved before
+the document runs, and it applies the module's keys, buttons and handlers.
+`load(path)` is an expression, usable anywhere: it gives a value of type
+`Doc`, a document seen only through its names. Paths are resolved as
+`import`'s (a computed path too).
+
+```
+let visit = fn(doc)
+  let d = load(doc) in
+  d()
+end;
+button("Notes", visit("./notes"));
+key("Alt+Left", return());
+```
+
+* `d.foo` is the definition `foo` of the loaded document `d` (`d` is any
+  local or global name of type `Doc`). Only values: its types and
+  constructors cannot be named. Nothing else of the document is applied.
+* The document is loaded when one of its names is first used (and evaluated
+  like an imported module, once, whoever uses it); a cell using its names is
+  evaluated again when the file changes.
+* What `d.foo` must be is inferred from its use, and checked when it runs:
+  `foo` must have that type, or a more general one. A definition whose type
+  would say nothing about it is refused when it runs (`let m = d.n` could be
+  used as anything by other cells); a type annotation settles it
+  (`let m: Int = d.n`).
+* Calling a document, `d()`, is the action of **visiting** it: the editor
+  leaves the current document as it is and edits `d` (a file that does not
+  exist yet is a new, empty document). `return()` goes back to the document
+  it was visited from, dropping unsaved changes of the one it leaves; in the
+  first document it quits the editor.
 
 ### Standard library
 

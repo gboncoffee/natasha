@@ -8,7 +8,7 @@ use sw_graph::{Binding, Graph, Node, NodeId};
 
 use crate::Diagnostic;
 use crate::builtins::Builtin;
-use crate::ir::{CellId, CellIr, CtorRef, Expr, LetExpr, Lit, Pat, TyAnn, TyCon, Var, VarId};
+use crate::ir::{CellId, CellIr, CtorRef, Expr, FieldTy, LetExpr, Lit, Pat, TyAnn, TyCon, Var, VarId};
 
 /// What a top-level value name refers to.
 #[derive(Clone, PartialEq, Debug)]
@@ -202,6 +202,8 @@ pub struct Resolved {
     pub deps: BTreeSet<CellId>,
     pub lookups: Vec<Lookup>,
     pub errors: Vec<Diagnostic>,
+    /// Uses of loaded documents' definitions (typed by the type checker).
+    pub fields: Vec<FieldTy>,
 }
 
 struct Resolver<'a> {
@@ -216,6 +218,7 @@ struct Resolver<'a> {
     deps: BTreeSet<CellId>,
     lookups: Vec<Lookup>,
     errors: Vec<Diagnostic>,
+    fields: Vec<FieldTy>,
 }
 
 pub fn resolve_cell(g: &Graph, table: &GlobalTable, cell: CellId) -> Resolved {
@@ -230,6 +233,7 @@ pub fn resolve_cell(g: &Graph, table: &GlobalTable, cell: CellId) -> Resolved {
         deps: BTreeSet::new(),
         lookups: vec![],
         errors: vec![],
+        fields: vec![],
     };
     if let Some(name) = table.duplicates.get(&cell) {
         r.error(Some(cell), format!("`{name}` is already defined"));
@@ -268,7 +272,7 @@ pub fn resolve_cell(g: &Graph, table: &GlobalTable, cell: CellId) -> Resolved {
         Node::ImportItem(_) | Node::DirectiveItem(_) => CellIr::Expr(Expr::Lit(Lit::Unit, Some(cell))),
         other => panic!("not an item: {other:?}"),
     };
-    Resolved { ir, deps: r.deps, lookups: r.lookups, errors: r.errors }
+    Resolved { ir, deps: r.deps, lookups: r.lookups, errors: r.errors, fields: r.fields }
 }
 
 impl Resolver<'_> {
@@ -300,8 +304,38 @@ impl Resolver<'_> {
         found
     }
 
+    /// `d.a.b`: the definitions of a loaded document `d` (a value of type
+    /// `Doc`, local or global), when `d` is not a module bound by an import.
+    fn field_chain(&mut self, id: NodeId, name: &str) -> Option<Expr> {
+        let (head, rest) = name.split_once('.')?;
+        let local = self.scope.iter().any(|(n, _)| n == head);
+        if !local {
+            if self.lookup_value(name).is_some() {
+                return None;
+            }
+            if !matches!(self.lookup_value(head), Some(GlobalEntry::Def(_))) {
+                return None;
+            }
+        }
+        let span = Some(id);
+        let mut e = self.var(id, head);
+        for field in rest.split('.') {
+            if field.starts_with(|c: char| c.is_ascii_uppercase()) {
+                self.error(span, format!("`{field}`: only the values of a loaded document can be used, not its types or constructors"));
+                return Some(Expr::Lit(Lit::Unit, span));
+            }
+            let slot = FieldTy::default();
+            self.fields.push(slot.clone());
+            e = Expr::Field(Box::new(e), field.into(), slot, span);
+        }
+        Some(e)
+    }
+
     fn var(&mut self, id: NodeId, name: &str) -> Expr {
         let span = Some(id);
+        if let Some(e) = self.field_chain(id, name) {
+            return e;
+        }
         if let Some((_, v)) = self.scope.iter().rev().find(|(n, _)| n == name) {
             let v = v.clone();
             if v.stage > self.stage {

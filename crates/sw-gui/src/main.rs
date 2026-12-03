@@ -383,6 +383,10 @@ impl eframe::App for App {
             ui.horizontal(|ui| {
                 let path = self.editor.path.as_ref().map_or("(no file)".into(), |p| p.display().to_string());
                 ui.colored_label(palette::COMMENT, path);
+                let depth = self.editor.depth();
+                if depth > 0 {
+                    ui.colored_label(palette::COMMENT, format!("(visited, {depth} to return to)"));
+                }
                 let errors = self.editor.engine.diagnostics().len();
                 if errors > 0 {
                     ui.colored_label(palette::RED, format!("{errors} error(s)"));

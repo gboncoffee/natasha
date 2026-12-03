@@ -5,6 +5,7 @@
 //! become [`Expr::Global`] references to other cells. The same tree type is used
 //! for *code values* (`Code<T>`): quoting produces an `Expr`, splicing inserts it.
 
+use std::cell::RefCell;
 use std::fmt;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -81,6 +82,8 @@ pub enum TyCon {
     Rich,
     /// Rendered document content, as data (what render backends get).
     Content,
+    /// A document loaded with `load` (calling it visits it).
+    Doc,
     /// User declared algebraic data type: the declaring cell and its name.
     User(CellId, Rc<str>),
 }
@@ -106,6 +109,7 @@ impl TyCon {
             "Attr" => (TyCon::Attr, 0),
             "Rich" => (TyCon::Rich, 0),
             "Content" => (TyCon::Content, 0),
+            "Doc" => (TyCon::Doc, 0),
             _ => return None,
         })
     }
@@ -130,6 +134,7 @@ impl TyCon {
             TyCon::Attr => "Attr",
             TyCon::Rich => "Rich",
             TyCon::Content => "Content",
+            TyCon::Doc => "Doc",
             TyCon::User(_, n) => n,
         }
     }
@@ -213,11 +218,17 @@ pub struct LetExpr {
     pub body: Expr,
 }
 
+/// The type a use of a loaded document's definition (`d.foo`) needs, set
+/// by the type checker and checked against the definition when it runs.
+pub type FieldTy = Rc<RefCell<Option<crate::types::Ty>>>;
+
 #[derive(Clone, Debug)]
 pub enum Expr {
     Lit(Lit, Span),
     Local(Var, Span),
     Global(CellId, Rc<str>, Span),
+    /// A definition of a loaded document (`d.foo`, `d` of type `Doc`).
+    Field(Box<Expr>, Rc<str>, FieldTy, Span),
     Builtin(Builtin, Span),
     Ctor(CtorRef, Span),
     Call(Box<Expr>, Vec<Expr>, Span),
@@ -243,6 +254,7 @@ impl Expr {
             Expr::Lit(_, s)
             | Expr::Local(_, s)
             | Expr::Global(_, _, s)
+            | Expr::Field(_, _, _, s)
             | Expr::Builtin(_, s)
             | Expr::Ctor(_, s)
             | Expr::Call(_, _, s)
@@ -332,6 +344,7 @@ impl fmt::Display for Expr {
             Expr::Lit(l, _) => lit(f, l),
             Expr::Local(v, _) => write!(f, "{}", var_name(v)),
             Expr::Global(_, n, _) => write!(f, "{n}"),
+            Expr::Field(d, n, _, _) => write!(f, "{d}.{n}"),
             Expr::Builtin(b, _) => write!(f, "{}", b.name()),
             Expr::Ctor(c, _) => write!(f, "{}", c.name),
             Expr::Call(g, args, _) => {

@@ -518,6 +518,48 @@ fn export_renders_the_document_with_a_backend() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+#[test]
+fn visiting_a_document_and_returning() {
+    let dir = std::env::temp_dir().join(format!("sw-editor-visit-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let doc = dir.join("doc.sw");
+    let keys_src = "key(\"F1\", return());\nkey(\"a\", insert(\"a\"));\nkey(\"Ctrl+S\", save());\n";
+    std::fs::write(dir.join("other.sw"), format!("let n = 1;\n{keys_src}")).unwrap();
+    let src = format!(
+        "let visit = fn(doc) let d = load(doc) in d() end;\nbutton(\"Other\", visit(\"./other\"));\nbutton(\"New\", visit(\"./new\"));\nlet o = load(\"./other\");\nlet n: Int = o.n;\nn;\n{keys_src}"
+    );
+    std::fs::write(&doc, src).unwrap();
+    let mut e = Editor::open(&doc).unwrap();
+    assert!(e.engine.diagnostics().is_empty(), "{:?}", e.engine.diagnostics());
+    assert!(e.click("Other", &NoLayout));
+    assert_eq!(e.depth(), 1);
+    assert!(e.path.as_ref().unwrap().ends_with("other.sw"), "{:?}", e.path);
+    // The visited document is edited and saved; going back, what uses it follows.
+    e.run(&Action::Move(Motion::DocStart), &NoLayout);
+    assert!(e.key("F1", &NoLayout));
+    assert_eq!(e.depth(), 0);
+    assert!(!e.quit);
+    assert!(e.click("Other", &NoLayout));
+    e.engine.set_item(0, "let n = 2;").unwrap();
+    e.engine.update();
+    assert!(e.key("Ctrl+S", &NoLayout));
+    assert!(e.key("F1", &NoLayout));
+    assert!(e.path.as_ref().unwrap().ends_with("doc.sw"));
+    assert!(e.engine.document().to_markdown().contains("2 : Int"), "{}", e.engine.document().to_markdown());
+    // A document that does not exist yet is a new one.
+    assert!(e.click("New", &NoLayout));
+    assert!(e.engine.items().is_empty());
+    assert!(e.path.as_ref().unwrap().ends_with("new.sw"));
+    assert!(e.status.starts_with("visiting"), "{}", e.status);
+    // It has no keys of its own: returning is up to the documents.
+    e.run(&Action::Return, &NoLayout);
+    assert_eq!(e.depth(), 0);
+    // Returning from the first document quits.
+    assert!(e.key("F1", &NoLayout));
+    assert!(e.quit);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 // ------------------------------------------------------- structural editing
 
 #[test]

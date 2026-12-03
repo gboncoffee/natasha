@@ -6,7 +6,7 @@
 //! document: key bindings (`key`) and event handlers (`on_event`), which
 //! receive key presses and clicks as `Event` values.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
@@ -120,6 +120,9 @@ pub struct Editor {
     source_dirty: bool,
     view: View,
     messages: (Sender<String>, Receiver<String>),
+    /// The document this one was visited from (`visit`), kept as it was:
+    /// `return()` goes back to it.
+    parent: Option<Box<Editor>>,
 }
 
 fn prev_boundary(s: &str, i: usize) -> Option<usize> {
@@ -150,6 +153,7 @@ impl Editor {
             source_dirty: false,
             view: View::default(),
             messages: channel(),
+            parent: None,
         };
         // No cursor until the document places one (a click, a key).
         e.refresh();
@@ -359,7 +363,7 @@ impl Editor {
             .collect();
         for i in 0..handlers.len() {
             let (h, state) = self.handler_states[i].clone();
-            let result = self.engine.call(&h.handle, vec![state, event.clone()]);
+            let result = self.engine.call_loading(&h.handle, vec![state, event.clone()]);
             let (state, action) = match result {
                 Ok(Value::Tuple(r)) if r.len() == 2 => match &r[1] {
                     Value::Action(a) => (r[0].clone(), (**a).clone()),
@@ -503,6 +507,8 @@ impl Editor {
             }
             Action::Save => self.save(),
             Action::Quit => self.quit = true,
+            Action::Visit(path) => self.visit(path),
+            Action::Return => self.go_back(),
             Action::ToggleSource => {
                 if self.source.is_some() {
                     self.close_source();
@@ -1513,6 +1519,57 @@ impl Editor {
     }
 
     // -------------------------------------------------------------- host
+
+    /// Enters another document (a file that does not exist yet is a new,
+    /// empty document); this one is kept as it is until `return()`.
+    fn visit(&mut self, path: &Path) {
+        let engine = if path.exists() {
+            Engine::open(path)
+        } else {
+            Ok(Engine::load_in("", path.parent().map(Path::to_path_buf)).expect("an empty document parses"))
+        };
+        let engine = match engine {
+            Ok(e) => e,
+            Err(e) => {
+                self.status = format!("cannot visit {}: {e}", path.display());
+                return;
+            }
+        };
+        // The edits of the action that visits stay with this document.
+        self.engine.end_group();
+        let mut child = Editor::new(engine, Some(path.to_path_buf()));
+        // Output of commands still running keeps arriving.
+        std::mem::swap(&mut child.messages, &mut self.messages);
+        let parent = std::mem::replace(self, child);
+        self.parent = Some(Box::new(parent));
+        self.status = format!("visiting {}", path.display());
+    }
+
+    /// Leaves this document for the one it was visited from, or quits from
+    /// the first one. Unsaved changes of the document left are dropped.
+    fn go_back(&mut self) {
+        let Some(parent) = self.parent.take() else {
+            self.quit = true;
+            return;
+        };
+        self.engine.end_group();
+        let mut parent = *parent;
+        std::mem::swap(&mut parent.messages, &mut self.messages);
+        let left = self.path.clone();
+        *self = parent;
+        if let Some(p) = left {
+            self.status = format!("back from {}", p.display());
+        }
+        // The document left may have been saved: what uses it follows.
+        if self.engine.files_changed() {
+            self.refresh();
+        }
+    }
+
+    /// How many documents were visited to reach this one.
+    pub fn depth(&self) -> usize {
+        self.parent.as_ref().map_or(0, |p| 1 + p.depth())
+    }
 
     fn save(&mut self) {
         let Some(path) = &self.path else {

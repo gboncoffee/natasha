@@ -174,6 +174,12 @@ pub enum Action {
     /// Run the first action; when it does not apply (nothing to expand, no
     /// enclosing node…), run the second one instead.
     Either(Box<Action>, Box<Action>),
+    /// Edit another document (the file, absolute): the editor enters it, and
+    /// `Return` comes back.
+    Visit(Rc<std::path::Path>),
+    /// Leave the document being edited for the one it was visited from (or
+    /// quit, from the first one).
+    Return,
 }
 
 /// An expansion offered while typing: `name` typed in a slot of code (or
@@ -325,6 +331,8 @@ pub enum Value {
     Name(Var),
     /// A position in the document (`Position`).
     Pos(Pos),
+    /// A document loaded with `load`, by its file (`Doc`).
+    Doc(Rc<std::path::Path>),
 }
 
 impl Value {
@@ -391,6 +399,7 @@ impl Value {
             (Value::Item(a), Value::Item(b)) => a == b,
             (Value::Action(a), Value::Action(b)) => a == b,
             (Value::Pos(a), Value::Pos(b)) => a == b,
+            (Value::Doc(a), Value::Doc(b)) => a == b,
             (Value::Tuple(a), Value::Tuple(b)) => {
                 for (x, y) in a.iter().zip(b.iter()) {
                     if !x.equals(y)? {
@@ -433,6 +442,7 @@ impl Value {
             Value::Item(i) => i.hash(h),
             Value::Action(a) => a.hash(h),
             Value::Pos(p) => p.hash(h),
+            Value::Doc(p) => p.hash(h),
             Value::Tuple(xs) => {
                 for x in xs.iter() {
                     if !x.hash_into(h) {
@@ -565,6 +575,8 @@ impl fmt::Display for Action {
             Action::Unwrap => "unwrap",
             Action::AddSibling => "add_sibling",
             Action::Either(a, b) => return write!(f, "either({a}, {b})"),
+            Action::Visit(p) => return write!(f, "visit({})", sw_syntax::escape_str(&p.to_string_lossy())),
+            Action::Return => "return",
         };
         write!(f, "{name}()")
     }
@@ -634,6 +646,7 @@ impl fmt::Display for Value {
             Value::Code(e) => write!(f, "quote {{ {e} }}"),
             Value::Name(v) => write!(f, "<name {}>", v.name),
             Value::Pos(_) => write!(f, "<position>"),
+            Value::Doc(p) => write!(f, "load({})", sw_syntax::escape_str(&p.to_string_lossy())),
         }
     }
 }

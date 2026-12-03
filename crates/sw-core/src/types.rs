@@ -8,7 +8,7 @@ use sw_graph::{BinOp, UnOp};
 
 use crate::Diagnostic;
 use crate::builtins::Builtin;
-use crate::ir::{CellId, CellIr, CtorRef, Expr, Lit, Pat, Span, TyAnn, TyCon, VarId};
+use crate::ir::{CellId, CellIr, CtorRef, Expr, FieldTy, Lit, Pat, Span, TyAnn, TyCon, VarId};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Ty {
@@ -271,6 +271,68 @@ struct Infer<'a> {
     cell: CellId,
     /// Monomorphic type of a recursive definition while it is being checked.
     self_ty: Option<Ty>,
+    /// Uses of loaded documents' definitions and the types they need.
+    fields: Vec<(FieldTy, Ty)>,
+    /// Type of the definition being checked (before generalization).
+    def_ty: Option<Ty>,
+}
+
+struct NoGlobals;
+
+impl GlobalTypes for NoGlobals {
+    fn cell_type(&self, _: CellId) -> Option<&CellType> {
+        None
+    }
+}
+
+/// Whether a definition of type `scheme` can be used where `expected` is
+/// needed: `expected` must be an instance of it. In `expected`, `Gen`
+/// variables are rigid (the definition using it was given a type that works
+/// for any type there), and `Var` ones can be anything. `Err` holds both
+/// types, for messages.
+pub fn check_instance(scheme: &Scheme, expected: &Ty) -> Result<(), (String, String)> {
+    fn flexible(inf: &mut Infer, t: &Ty, map: &mut FxHashMap<u32, Ty>) -> Ty {
+        match t {
+            Ty::Var(v) => {
+                if let Some(t) = map.get(v) {
+                    return t.clone();
+                }
+                let fresh = inf.fresh();
+                map.insert(*v, fresh.clone());
+                fresh
+            }
+            Ty::Con(c, a) => Ty::Con(c.clone(), a.iter().map(|x| flexible(inf, x, map)).collect()),
+            Ty::Fn(p, r) => Ty::Fn(p.iter().map(|x| flexible(inf, x, map)).collect(), Box::new(flexible(inf, r, map))),
+            Ty::Tuple(x) => Ty::Tuple(x.iter().map(|x| flexible(inf, x, map)).collect()),
+            Ty::Gen(g) => Ty::Gen(*g),
+        }
+    }
+    // Readable names for the rigid variables.
+    fn rename(t: &Ty, names: &mut FxHashMap<u32, u32>) -> Ty {
+        match t {
+            Ty::Var(v) | Ty::Gen(v) => {
+                let n = names.len() as u32;
+                Ty::Gen(*names.entry(*v).or_insert(n))
+            }
+            Ty::Con(c, a) => Ty::Con(c.clone(), a.iter().map(|x| rename(x, names)).collect()),
+            Ty::Fn(p, r) => Ty::Fn(p.iter().map(|x| rename(x, names)).collect(), Box::new(rename(r, names))),
+            Ty::Tuple(x) => Ty::Tuple(x.iter().map(|x| rename(x, names)).collect()),
+        }
+    }
+    let mut inf = Infer {
+        slots: vec![],
+        level: 1,
+        locals: FxHashMap::default(),
+        globals: &NoGlobals,
+        cell: CellId::default(),
+        self_ty: None,
+        fields: vec![],
+        def_ty: None,
+    };
+    let actual = inf.instantiate(scheme);
+    let expected_flexible = flexible(&mut inf, expected, &mut FxHashMap::default());
+    inf.unify(&expected_flexible, &actual, None)
+        .map_err(|_| (scheme.to_string(), rename(expected, &mut FxHashMap::default()).to_string()))
 }
 
 type TResult<T> = Result<T, Diagnostic>;
@@ -281,38 +343,79 @@ fn err<T>(span: Span, message: String) -> TResult<T> {
 
 /// Type checks a resolved cell.
 pub fn check_cell(ir: &CellIr, cell: CellId, globals: &dyn GlobalTypes) -> TResult<CellType> {
-    let mut inf = Infer { slots: vec![], level: 0, locals: FxHashMap::default(), globals, cell, self_ty: None };
-    match ir {
-        CellIr::Def { rec, ann, value, .. } => {
-            inf.level += 1;
-            if *rec {
-                inf.self_ty = Some(inf.fresh());
+    let mut inf =
+        Infer { slots: vec![], level: 0, locals: FxHashMap::default(), globals, cell, self_ty: None, fields: vec![], def_ty: None };
+    let ct = inf.cell(ir)?;
+    // The variables of a definition's type are seen by other cells: uses of
+    // loaded documents must work for any type there (rigid, `Gen`). The
+    // others are internal (`Var`), and can be anything.
+    fn vars(t: &Ty, out: &mut Vec<u32>) {
+        match t {
+            Ty::Var(v) => out.push(*v),
+            Ty::Con(_, a) | Ty::Fn(a, _) | Ty::Tuple(a) => {
+                a.iter().for_each(|x| vars(x, out));
+                if let Ty::Fn(_, r) = t {
+                    vars(r, out);
+                }
             }
-            let ty = inf.expr(value)?;
-            if let Some(a) = ann {
-                let at = inf.ann(a, &mut FxHashMap::default());
-                inf.unify(&at, &ty, value.span())?;
-            }
-            if let Some(st) = inf.self_ty.clone() {
-                inf.unify(&st, &ty, value.span())?;
-            }
-            inf.level -= 1;
-            Ok(CellType::Def(inf.generalize(&ty)))
+            Ty::Gen(_) => {}
         }
-        CellIr::Expr(e) => {
-            inf.level += 1;
-            let ty = inf.expr(e)?;
-            inf.level -= 1;
-            Ok(CellType::Expr(inf.generalize(&ty)))
+    }
+    let mut escaping = vec![];
+    if let Some(t) = inf.def_ty.take() {
+        vars(&inf.zonk(&t), &mut escaping);
+    }
+    fn mark(t: &Ty, rigid: &[u32]) -> Ty {
+        match t {
+            Ty::Var(v) if rigid.contains(v) => Ty::Gen(*v),
+            Ty::Con(c, a) => Ty::Con(c.clone(), a.iter().map(|x| mark(x, rigid)).collect()),
+            Ty::Fn(p, r) => Ty::Fn(p.iter().map(|x| mark(x, rigid)).collect(), Box::new(mark(r, rigid))),
+            Ty::Tuple(x) => Ty::Tuple(x.iter().map(|x| mark(x, rigid)).collect()),
+            other => other.clone(),
         }
-        CellIr::TypeDef { name, params, ctors } => {
-            let mut map: FxHashMap<Rc<str>, Ty> =
-                params.iter().enumerate().map(|(i, p)| (p.clone(), Ty::Gen(i as u32))).collect();
-            let ctors = ctors
-                .iter()
-                .map(|(c, fields)| (c.clone(), fields.iter().map(|f| inf.ann(f, &mut map)).collect()))
-                .collect();
-            Ok(CellType::TypeDef(TypeInfo { name: name.clone(), params: params.len() as u32, ctors }))
+    }
+    for (slot, t) in std::mem::take(&mut inf.fields) {
+        *slot.borrow_mut() = Some(mark(&inf.zonk(&t), &escaping));
+    }
+    Ok(ct)
+}
+
+impl Infer<'_> {
+    fn cell(&mut self, ir: &CellIr) -> TResult<CellType> {
+        let inf = self;
+        match ir {
+            CellIr::Def { rec, ann, value, .. } => {
+                inf.level += 1;
+                if *rec {
+                    inf.self_ty = Some(inf.fresh());
+                }
+                let ty = inf.expr(value)?;
+                if let Some(a) = ann {
+                    let at = inf.ann(a, &mut FxHashMap::default());
+                    inf.unify(&at, &ty, value.span())?;
+                }
+                if let Some(st) = inf.self_ty.clone() {
+                    inf.unify(&st, &ty, value.span())?;
+                }
+                inf.level -= 1;
+                inf.def_ty = Some(ty.clone());
+                Ok(CellType::Def(inf.generalize(&ty)))
+            }
+            CellIr::Expr(e) => {
+                inf.level += 1;
+                let ty = inf.expr(e)?;
+                inf.level -= 1;
+                Ok(CellType::Expr(inf.generalize(&ty)))
+            }
+            CellIr::TypeDef { name, params, ctors } => {
+                let mut map: FxHashMap<Rc<str>, Ty> =
+                    params.iter().enumerate().map(|(i, p)| (p.clone(), Ty::Gen(i as u32))).collect();
+                let ctors = ctors
+                    .iter()
+                    .map(|(c, fields)| (c.clone(), fields.iter().map(|f| inf.ann(f, &mut map)).collect()))
+                    .collect();
+                Ok(CellType::TypeDef(TypeInfo { name: name.clone(), params: params.len() as u32, ctors }))
+            }
         }
     }
 }
@@ -393,6 +496,7 @@ impl Infer<'_> {
         let (a, b) = (self.shallow(expected), self.shallow(found));
         match (&a, &b) {
             (Ty::Var(x), Ty::Var(y)) if x == y => Ok(()),
+            (Ty::Gen(x), Ty::Gen(y)) if x == y => Ok(()),
             (Ty::Var(x), t) | (t, Ty::Var(x)) => {
                 let Slot::Unbound(level) = self.slots[*x as usize] else { unreachable!() };
                 if self.occurs(*x, level, t) {
@@ -523,10 +627,21 @@ impl Infer<'_> {
                     None => err(span, format!("`{name}` has no type (it has errors)")),
                 }
             }
+            Expr::Field(d, _, slot, _) => {
+                let dt = self.expr(d)?;
+                self.unify(&Ty::con(TyCon::Doc), &dt, d.span())?;
+                let t = self.fresh();
+                self.fields.push((slot.clone(), t.clone()));
+                Ok(t)
+            }
             Expr::Builtin(b, _) => Ok(self.instantiate(&builtin_scheme(*b))),
             Expr::Ctor(r, _) => self.ctor_type(r, span),
             Expr::Call(f, args, _) => {
                 let ft = self.expr(f)?;
+                // Calling a document visits it.
+                if args.is_empty() && self.shallow(&ft) == Ty::con(TyCon::Doc) {
+                    return Ok(Ty::con(TyCon::Action));
+                }
                 if let Ty::Fn(ps, _) = self.shallow(&ft)
                     && ps.len() != args.len()
                 {

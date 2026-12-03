@@ -24,12 +24,12 @@ use sw_syntax::ParseError;
 
 use crate::Diagnostic;
 use crate::document::{DocBlock, Document, DocumentBuilder};
-use crate::eval::{Limits, Machine};
+use crate::eval::{DocLookup, DocRead, Globals, Limits, Machine};
 use crate::files::{FileRead, Stamp};
 use crate::ir::{CellId, CellIr, Expr};
 use crate::module::{self, ModKey};
 use crate::resolve::{Exports, GlobalTable, ImportSpec, Resolved, resolve_cell};
-use crate::types::{CellType, GlobalTypes, check_cell};
+use crate::types::{CellType, GlobalTypes, Scheme, check_cell};
 use crate::value::{Item, Value};
 
 /// Which cells each phase recomputed during the last [`Engine::update`].
@@ -56,6 +56,10 @@ struct CellState {
     elaborated: Option<Expr>,
     /// Files read by the last evaluation: inputs of the value.
     file_reads: Vec<FileRead>,
+    /// Definitions of loaded documents used by the last evaluation: inputs
+    /// of the value too, and what [`Engine::doc_inputs`] made of them then.
+    doc_reads: Vec<DocRead>,
+    doc_fp: u64,
     errors: Vec<Diagnostic>,
     /// Interface bindings of the last successful evaluation. They stay active
     /// while the cell has errors, so a mistake in the cell defining the
@@ -109,6 +113,11 @@ pub struct Engine {
     /// Directory of the root document (relative imports and files).
     base_dir: Option<PathBuf>,
     modules: FxHashMap<ModKey, Module>,
+    /// Name tables of the live modules.
+    tables: FxHashMap<ModKey, GlobalTable>,
+    /// Documents to keep loaded although no cell uses them (see
+    /// [`Engine::call_loading`]).
+    requested: FxHashSet<ModKey>,
     /// Imports of every live module, in document order.
     imports: FxHashMap<ModKey, Vec<ModImport>>,
     /// Live modules, each after the ones it imports; the root is last.
@@ -128,6 +137,37 @@ pub struct Engine {
     document: Document,
     pub limits: Limits,
     pub stats: Stats,
+}
+
+/// What an evaluation sees of the engine.
+struct Env<'a> {
+    values: &'a FxHashMap<CellId, Value>,
+    types: &'a FxHashMap<CellId, CellType>,
+    tables: &'a FxHashMap<ModKey, GlobalTable>,
+    modules: &'a FxHashMap<ModKey, Module>,
+}
+
+impl Globals for Env<'_> {
+    fn global(&self, cell: CellId) -> Option<Value> {
+        self.values.get(&cell).cloned()
+    }
+
+    fn doc_lookup(&self, doc: &Path, name: &str) -> DocLookup {
+        let key = ModKey::File(doc.to_path_buf());
+        let Some(m) = self.modules.get(&key) else { return DocLookup::NotLoaded };
+        if m.doc.is_none() {
+            return DocLookup::Unreadable(m.error.clone().unwrap_or_else(|| format!("cannot load {key}")));
+        }
+        let Some(table) = self.tables.get(&key) else { return DocLookup::NotLoaded };
+        match table.exports.values.get(name) {
+            Some(crate::resolve::GlobalEntry::Def(c)) => DocLookup::Cell(*c),
+            _ => DocLookup::Missing,
+        }
+    }
+
+    fn scheme(&self, cell: CellId) -> Option<Scheme> {
+        self.types.get(&cell).and_then(CellType::scheme).cloned()
+    }
 }
 
 impl GlobalTypes for FxHashMap<CellId, CellType> {
@@ -168,6 +208,8 @@ impl Engine {
             doc,
             base_dir,
             modules: FxHashMap::default(),
+            tables: FxHashMap::default(),
+            requested: FxHashSet::default(),
             imports: FxHashMap::default(),
             module_order: vec![],
             cell_module: FxHashMap::default(),
@@ -314,9 +356,67 @@ impl Engine {
     /// Calls a function value of the document (for instance an event
     /// handler) with the current values of all cells.
     pub fn call(&self, f: &Value, args: Vec<Value>) -> Result<Value, String> {
-        let mut machine = Machine::new(&self.values, self.limits);
+        self.call_reading(f, args).0
+    }
+
+    fn call_reading(&self, f: &Value, args: Vec<Value>) -> (Result<Value, String>, Vec<DocRead>) {
+        let env = self.env();
+        let mut machine = Machine::new(&env, self.limits);
         machine.base_dir = self.base_dir.clone();
-        machine.apply(f.clone(), args, None).map_err(|e| e.message)
+        let r = machine.apply(f.clone(), args, None).map_err(|e| e.message);
+        (r, machine.doc_reads)
+    }
+
+    /// Like [`Engine::call`], but documents the call uses and that are not
+    /// loaded yet are loaded (and stay loaded), and the call made again.
+    pub fn call_loading(&mut self, f: &Value, args: Vec<Value>) -> Result<Value, String> {
+        loop {
+            let (r, reads) = self.call_reading(f, args.clone());
+            let missing: Vec<ModKey> =
+                reads.iter().map(|r| ModKey::File(r.doc.to_path_buf())).filter(|k| !self.modules.contains_key(k)).collect();
+            if r.is_ok() || missing.is_empty() {
+                return r;
+            }
+            self.requested.extend(missing);
+            self.update();
+        }
+    }
+
+    /// What evaluations see of the engine: values, types and loaded documents.
+    fn env(&self) -> Env<'_> {
+        Env { values: &self.values, types: &self.types, tables: &self.tables, modules: &self.modules }
+    }
+
+    /// The inputs a cell's evaluation took from loaded documents, as they are
+    /// now: what each name means and its value and type.
+    fn doc_inputs(&self, reads: &[DocRead]) -> u64 {
+        let env = self.env();
+        let mut h = FxHasher::default();
+        for r in reads {
+            match env.doc_lookup(&r.doc, &r.name) {
+                DocLookup::NotLoaded => 0u8.hash(&mut h),
+                DocLookup::Unreadable(e) => (1u8, e).hash(&mut h),
+                DocLookup::Missing => 2u8.hash(&mut h),
+                DocLookup::Cell(c) => {
+                    let st = self.cells.get(&c);
+                    (3u8, c, st.and_then(|s| s.value_fp), st.and_then(|s| s.type_fp)).hash(&mut h);
+                }
+            }
+        }
+        h.finish()
+    }
+
+    /// Cells of loaded documents a cell's last evaluation used.
+    fn doc_deps(&self, cell: CellId) -> Vec<CellId> {
+        let env = self.env();
+        let reads = self.cells.get(&cell).map_or(&[][..], |s| &s.doc_reads);
+        reads
+            .iter()
+            .filter_map(|r| match env.doc_lookup(&r.doc, &r.name) {
+                DocLookup::Cell(c) => Some(c),
+                _ => None,
+            })
+            .collect()
     }
 
     /// Renders the document with a backend of this document (a function
@@ -565,10 +665,43 @@ impl Engine {
     // -------------------------------------------------------------- update
 
     /// Brings every cell up to date and rebuilds the document.
+    ///
+    /// An evaluation can use documents that are not loaded yet, or
+    /// definitions of loaded documents that are evaluated after it: those
+    /// documents are then loaded, and what used them evaluated again, a few
+    /// times at most.
     pub fn update(&mut self) -> &Stats {
         let mut stats = Stats::default();
+        for _ in 0..8 {
+            self.update_once();
+            let round = std::mem::take(&mut self.stats);
+            stats.resolved.extend(round.resolved);
+            stats.typechecked.extend(round.typechecked);
+            stats.evaluated.extend(round.evaluated);
+            stats.expansions += round.expansions;
+            if !self.needs_another_round() {
+                break;
+            }
+        }
+        self.stats = stats;
+        &self.stats
+    }
+
+    /// Whether a cell used a document that is not loaded, or definitions
+    /// that changed since it used them.
+    fn needs_another_round(&self) -> bool {
+        self.cells.values().any(|st| {
+            !st.doc_reads.is_empty()
+                && (st.doc_reads.iter().any(|r| !self.modules.contains_key(&ModKey::File(r.doc.to_path_buf())))
+                    || self.doc_inputs(&st.doc_reads) != st.doc_fp)
+        })
+    }
+
+    fn update_once(&mut self) {
+        let mut stats = Stats::default();
         self.sync_modules();
-        let tables = self.build_tables();
+        self.tables = self.build_tables();
+        let tables = &self.tables;
         let mut cell_module = FxHashMap::default();
         let mut items = vec![];
         for key in &self.module_order {
@@ -608,7 +741,15 @@ impl Engine {
         }
         self.dirty.clear();
 
-        let (order, cyclic) = self.topological_order(&items);
+        let (mut order, cyclic) = self.topological_order(&items, false);
+        // Uses of loaded documents order evaluations too, unless they make a
+        // cycle (they are only those of the last evaluations).
+        if items.iter().any(|c| !self.cells[c].doc_reads.is_empty()) {
+            let (with_docs, cyclic_docs) = self.topological_order(&items, true);
+            if cyclic_docs.len() == cyclic.len() {
+                order = with_docs;
+            }
+        }
 
         // ---- type check
         for &cell in &order {
@@ -651,8 +792,11 @@ impl Engine {
             }
             let inputs = (resolved_fp, inputs);
             let st = self.cells.get_mut(&cell).unwrap();
-            // Failed checks are retried: their errors are not cached.
-            if st.type_inputs.as_ref() == Some(&inputs) && st.type_fp.is_some() {
+            // Failed checks are retried: their errors are not cached. So are
+            // checks that did not type the uses of loaded documents (the
+            // same code resolved again).
+            let fields_typed = st.resolved.as_ref().unwrap().fields.iter().all(|f| f.borrow().is_some());
+            if st.type_inputs.as_ref() == Some(&inputs) && st.type_fp.is_some() && fields_typed {
                 continue;
             }
             stats.typechecked.push(cell);
@@ -703,14 +847,16 @@ impl Engine {
                 self.values.remove(&cell);
                 continue;
             }
-            let inputs = (st.resolved_fp, inputs);
+            let deps_fp = inputs;
+            let inputs = (hash(&(st.resolved_fp, self.doc_inputs(&st.doc_reads))), deps_fp.clone());
             // Failed evaluations are retried: their errors are not cached.
             if st.value_inputs.as_ref() == Some(&inputs) && st.value_fp.is_some() && !st.file_reads.iter().any(FileRead::changed)
             {
                 continue;
             }
             stats.evaluated.push(cell);
-            let mut machine = Machine::new(&self.values, self.limits);
+            let env = self.env();
+            let mut machine = Machine::new(&env, self.limits);
             machine.base_dir = self.module_base_dir(&self.cell_module[&cell]);
             let (result, elaborated) = match &r.ir {
                 CellIr::TypeDef { .. } => (Ok(Value::Unit), None),
@@ -726,8 +872,15 @@ impl Engine {
             stats.expansions += machine.expansions;
             let opaque_fp = hash(&(&inputs, &machine.reads));
             let reads = std::mem::take(&mut machine.reads);
+            let doc_reads = std::mem::take(&mut machine.doc_reads);
+            // Inputs as this evaluation used them.
+            let doc_fp = self.doc_inputs(&doc_reads);
+            let resolved_fp = self.cells[&cell].resolved_fp;
+            let inputs = (hash(&(resolved_fp, doc_fp)), deps_fp);
             let st = self.cells.get_mut(&cell).unwrap();
             st.file_reads = reads;
+            st.doc_reads = doc_reads;
+            st.doc_fp = doc_fp;
             st.value_inputs = Some(inputs);
             st.elaborated = elaborated;
             match result {
@@ -745,7 +898,6 @@ impl Engine {
         }
         self.document = self.build_document();
         self.stats = stats;
-        &self.stats
     }
 
     fn blocked_message(&self, dep: CellId) -> String {
@@ -756,8 +908,21 @@ impl Engine {
     }
 
     /// Dependencies first. Cells on a cycle are returned too, flagged.
-    fn topological_order(&self, items: &[CellId]) -> (Vec<CellId>, FxHashSet<CellId>) {
-        let deps = |c: &CellId| -> &BTreeSet<CellId> { &self.cells[c].resolved.as_ref().unwrap().deps };
+    /// With `docs`, the definitions of loaded documents a cell used last
+    /// time also come before it.
+    fn topological_order(&self, items: &[CellId], docs: bool) -> (Vec<CellId>, FxHashSet<CellId>) {
+        let live: FxHashSet<CellId> = if docs { items.iter().copied().collect() } else { FxHashSet::default() };
+        let all_deps: FxHashMap<CellId, BTreeSet<CellId>> = items
+            .iter()
+            .map(|c| {
+                let mut ds = self.cells[c].resolved.as_ref().unwrap().deps.clone();
+                if docs {
+                    ds.extend(self.doc_deps(*c).into_iter().filter(|d| d != c && live.contains(d)));
+                }
+                (*c, ds)
+            })
+            .collect();
+        let deps = |c: &CellId| -> &BTreeSet<CellId> { &all_deps[c] };
         let mut indegree: FxHashMap<CellId, usize> = items.iter().map(|c| (*c, deps(c).len())).collect();
         let mut users: FxHashMap<CellId, Vec<CellId>> = FxHashMap::default();
         for c in items {
@@ -856,8 +1021,16 @@ impl Engine {
     fn sync_modules(&mut self) {
         self.meta_errors.clear();
         self.imports.clear();
+        // Loaded documents: those whose definitions cells use.
+        let loaded: BTreeSet<ModKey> = self
+            .cells
+            .values()
+            .flat_map(|st| st.doc_reads.iter().map(|r| ModKey::File(r.doc.to_path_buf())))
+            .chain(self.requested.iter().cloned())
+            .collect();
         let mut queue = vec![ModKey::Root];
-        let mut seen: FxHashSet<ModKey> = FxHashSet::from_iter([ModKey::Root]);
+        queue.extend(loaded.iter().cloned());
+        let mut seen: FxHashSet<ModKey> = queue.iter().cloned().collect();
         while let Some(key) = queue.pop() {
             if key != ModKey::Root && key != ModKey::Builtin {
                 self.load_module(&key);
@@ -914,6 +1087,11 @@ impl Engine {
         let mut cut: FxHashSet<CellId> = FxHashSet::default();
         let mut order = vec![];
         let mut state: FxHashMap<ModKey, bool> = FxHashMap::default(); // false: in progress
+        for key in loaded {
+            if !state.contains_key(&key) {
+                self.visit_module(key, &mut state, &mut order, &mut cut);
+            }
+        }
         self.visit_module(ModKey::Root, &mut state, &mut order, &mut cut);
         for (key, imports) in &self.imports {
             for i in imports {

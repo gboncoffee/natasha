@@ -13,7 +13,8 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use sw_graph::{BinOp, UnOp};
 
 use crate::builtins::Builtin;
-use crate::ir::{CellId, Expr, LetExpr, Lit, Pat, Span, Var, VarId};
+use crate::ir::{CellId, Expr, FieldTy, LetExpr, Lit, Pat, Span, Var, VarId};
+use crate::types::Scheme;
 use crate::value::{Data, Value, prose_to_inline};
 
 #[derive(Clone, Debug)]
@@ -76,6 +77,7 @@ enum CExpr {
     Const(Value),
     Load(Access),
     Global(CellId, Rc<str>, Span),
+    Field(Box<CExpr>, Rc<str>, FieldTy, Span),
     Call(Box<CExpr>, Vec<CExpr>, Span),
     Closure(Rc<FnCode>, Vec<Access>),
     Let(usize, Box<CExpr>, Box<CExpr>),
@@ -186,6 +188,7 @@ impl Compiler {
             Expr::Lit(l, s) => CExpr::Const(Self::lit(l, *s)),
             Expr::Local(v, _) => self.load(v, span)?,
             Expr::Global(c, n, _) => CExpr::Global(*c, n.clone(), span),
+            Expr::Field(d, n, t, _) => CExpr::Field(Box::new(self.expr(d)?), n.clone(), t.clone(), span),
             Expr::Builtin(b, _) => CExpr::Const(Value::Builtin(*b)),
             Expr::Ctor(r, _) => CExpr::Const(if r.arity == 0 {
                 Value::Data(Rc::new(Data { ctor: r.clone(), fields: vec![] }))
@@ -349,6 +352,7 @@ impl Compiler {
                 Expr::Binary(*op, Box::new(l), Box::new(r), *span)
             }
             Expr::Unary(op, x, span) => Expr::Unary(*op, Box::new(self.template(x, level, q)?), *span),
+            Expr::Field(d, n, t, span) => Expr::Field(Box::new(self.template(d, level, q)?), n.clone(), t.clone(), *span),
             Expr::Tuple(xs, span) => Expr::Tuple(xs.iter().map(|x| self.template(x, level, q)).collect::<EResult<_>>()?, *span),
             Expr::List(xs, span) => Expr::List(xs.iter().map(|x| self.template(x, level, q)).collect::<EResult<_>>()?, *span),
             Expr::Lit(..) | Expr::Global(..) | Expr::Builtin(..) | Expr::Ctor(..) | Expr::Lifted(_) | Expr::Hole(_) => e.clone(),
@@ -392,7 +396,7 @@ fn for_each_child(e: &Expr, mut f: impl FnMut(&Expr)) {
             f(g);
             args.iter().for_each(f);
         }
-        Expr::Fn(_, b, _) | Expr::Unary(_, b, _) | Expr::Quote(b, _) | Expr::Splice(b, _) => f(b),
+        Expr::Fn(_, b, _) | Expr::Unary(_, b, _) | Expr::Quote(b, _) | Expr::Splice(b, _) | Expr::Field(b, _, _, _) => f(b),
         Expr::Let(l, _) => {
             f(&l.value);
             f(&l.body);
@@ -433,6 +437,7 @@ fn instantiate(e: &Expr, holes: &[Expr], rename: &FxHashMap<VarId, Var>) -> Expr
         Expr::If(a, b, c, s) => Expr::If(bx(a), bx(b), bx(c), *s),
         Expr::Binary(op, a, b, s) => Expr::Binary(*op, bx(a), bx(b), *s),
         Expr::Unary(op, a, s) => Expr::Unary(*op, bx(a), *s),
+        Expr::Field(d, n, t, s) => Expr::Field(bx(d), n.clone(), t.clone(), *s),
         Expr::Tuple(xs, s) => Expr::Tuple(xs.iter().map(go).collect(), *s),
         Expr::List(xs, s) => Expr::List(xs.iter().map(go).collect(), *s),
         Expr::Quote(x, s) => Expr::Quote(bx(x), *s),
@@ -452,9 +457,37 @@ fn rename_pat(p: &Pat, rename: &FxHashMap<VarId, Var>) -> Pat {
 
 // ================================================================= machine
 
+/// A definition of a loaded document, as found.
+pub enum DocLookup {
+    /// The document is not loaded yet (the engine loads it and evaluates again).
+    NotLoaded,
+    /// It cannot be read or parsed.
+    Unreadable(String),
+    /// It does not define the name.
+    Missing,
+    Cell(CellId),
+}
+
 /// Source of the values of other cells.
 pub trait Globals {
     fn global(&self, cell: CellId) -> Option<Value>;
+
+    /// The definition `name` of the document in the file `doc`.
+    fn doc_lookup(&self, _doc: &std::path::Path, _name: &str) -> DocLookup {
+        DocLookup::NotLoaded
+    }
+
+    /// The type of a cell's value.
+    fn scheme(&self, _cell: CellId) -> Option<Scheme> {
+        None
+    }
+}
+
+/// A definition of a loaded document used by an evaluation: one of its inputs.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct DocRead {
+    pub doc: Rc<std::path::Path>,
+    pub name: Rc<str>,
 }
 
 impl Globals for FxHashMap<CellId, Value> {
@@ -482,6 +515,8 @@ pub struct Machine<'a> {
     pub base_dir: Option<std::path::PathBuf>,
     /// Files read so far (inputs of the evaluation).
     pub reads: Vec<crate::files::FileRead>,
+    /// Definitions of loaded documents used so far (inputs too).
+    pub doc_reads: Vec<DocRead>,
     limits: Limits,
     depth: usize,
     steps: u64,
@@ -491,7 +526,7 @@ pub struct Machine<'a> {
 
 impl<'a> Machine<'a> {
     pub fn new(globals: &'a dyn Globals, limits: Limits) -> Self {
-        Machine { globals, base_dir: None, reads: vec![], limits, depth: 0, steps: 0, expansions: 0 }
+        Machine { globals, base_dir: None, reads: vec![], doc_reads: vec![], limits, depth: 0, steps: 0, expansions: 0 }
     }
 
     /// Expands top-level splices (macros), recursively.
@@ -572,6 +607,7 @@ impl<'a> Machine<'a> {
                 Expr::Binary(*op, Box::new(a), Box::new(b), *s)
             }
             Expr::Unary(op, a, s) => Expr::Unary(*op, Box::new(self.elab(a, quotes, depth, env)?), *s),
+            Expr::Field(d, n, t, s) => Expr::Field(Box::new(self.elab(d, quotes, depth, env)?), n.clone(), t.clone(), *s),
             Expr::Tuple(xs, s) => Expr::Tuple(xs.iter().map(|x| self.elab(x, quotes, depth, env)).collect::<EResult<_>>()?, *s),
             Expr::List(xs, s) => Expr::List(xs.iter().map(|x| self.elab(x, quotes, depth, env)).collect::<EResult<_>>()?, *s),
             Expr::Lit(..) | Expr::Local(..) | Expr::Global(..) | Expr::Builtin(..) | Expr::Ctor(..) | Expr::Lifted(_) | Expr::Hole(_) => {
@@ -610,6 +646,13 @@ impl<'a> Machine<'a> {
                 Some(v) => v,
                 None => return fail(*span, format!("`{name}` has no value (it has errors)")),
             },
+            CExpr::Field(d, name, ty, span) => {
+                let doc = match self.eval(d, frame, caps)? {
+                    Value::Doc(p) => p,
+                    other => return fail(*span, format!("expected a document, found {other}")),
+                };
+                self.field(&doc, name, ty, *span)?
+            }
             CExpr::Call(f, args, span) => {
                 let f = self.eval(f, frame, caps)?;
                 let args = args.iter().map(|a| self.eval(a, frame, caps)).collect::<EResult<Vec<_>>>()?;
@@ -724,6 +767,14 @@ impl<'a> Machine<'a> {
                 r
             }
             Value::Builtin(Builtin::ReadFile) => Ok(self.read_file(&args)),
+            Value::Builtin(Builtin::Load) => match args.as_slice() {
+                [Value::Text(p)] => match crate::module::key_of(&p.to_string(), self.base_dir.as_deref()) {
+                    crate::module::ModKey::File(path) => Ok(Value::Doc(path.into())),
+                    key => fail(span, format!("{key} is not a document")),
+                },
+                _ => fail(span, "bad arguments to `load`"),
+            },
+            Value::Doc(path) if args.is_empty() => Ok(Value::Action(Rc::new(crate::value::Action::Visit(path)))),
             Value::Builtin(Builtin::WriteFile) => match args.as_slice() {
                 [Value::Text(p), Value::Text(t)] => {
                     let path = crate::files::resolve(self.base_dir.as_deref(), &p.to_string());
@@ -748,6 +799,34 @@ impl<'a> Machine<'a> {
 }
 
 impl Machine<'_> {
+    /// `doc.name`, checked against the type its use needs.
+    fn field(&mut self, doc: &Rc<std::path::Path>, name: &Rc<str>, ty: &FieldTy, span: Span) -> EResult<Value> {
+        let read = DocRead { doc: doc.clone(), name: name.clone() };
+        if !self.doc_reads.contains(&read) {
+            self.doc_reads.push(read);
+        }
+        let shown = doc.display();
+        let cell = match self.globals.doc_lookup(doc, name) {
+            DocLookup::NotLoaded => return fail(span, format!("{shown} is not loaded yet")),
+            DocLookup::Unreadable(e) => return fail(span, e),
+            DocLookup::Missing => return fail(span, format!("{shown} does not define `{name}`")),
+            DocLookup::Cell(c) => c,
+        };
+        let (Some(value), Some(scheme)) = (self.globals.global(cell), self.globals.scheme(cell)) else {
+            return fail(span, format!("`{name}` of {shown} has errors"));
+        };
+        let Some(expected) = ty.borrow().clone() else {
+            return fail(span, format!("internal error: the use of `{name}` was not type checked"));
+        };
+        if let Err((actual, used)) = crate::types::check_instance(&scheme, &expected) {
+            return fail(
+                span,
+                format!("`{name}` of {shown} is `{actual}`, but it is used here as `{used}` (a type annotation may tell which one)"),
+            );
+        }
+        Ok(value)
+    }
+
     fn read_file(&mut self, args: &[Value]) -> Value {
         let [Value::Text(p)] = args else { return Value::err(Value::text("bad arguments to `read_file`")) };
         let path = crate::files::resolve(self.base_dir.as_deref(), &p.to_string());
