@@ -28,8 +28,8 @@ use crate::eval::{DocLookup, DocRead, Globals, Limits, Machine};
 use crate::files::{FileRead, Stamp};
 use crate::ir::{CellId, CellIr, Expr};
 use crate::module::{self, ModKey};
-use crate::resolve::{Exports, GlobalTable, ImportSpec, Resolved, resolve_cell};
-use crate::types::{CellType, GlobalTypes, Scheme, check_cell};
+use crate::resolve::{Exports, GlobalEntry, GlobalTable, ImportSpec, Resolved, resolve_cell};
+use crate::types::{CellType, GlobalTypes, Scheme, Ty, check_cell};
 use crate::value::{Item, Value};
 
 /// Which cells each phase recomputed during the last [`Engine::update`].
@@ -338,6 +338,30 @@ impl Engine {
         }
     }
 
+    /// A mark for [`Engine::merge_undo`]: the undo step being collected (or
+    /// the next one, outside a group).
+    pub fn undo_mark(&self) -> usize {
+        if self.grouping { self.undo.len().saturating_sub(1) } else { self.undo.len() }
+    }
+
+    /// Whether there are undo steps from `mark` on.
+    pub fn undo_since(&self, mark: usize) -> bool {
+        self.undo[mark.min(self.undo.len())..].iter().any(|g| !g.is_empty())
+    }
+
+    /// Makes the undo steps from `mark` on (the one being collected
+    /// included) a single step. Inside a group, the edits that follow go
+    /// to a new step.
+    pub fn merge_undo(&mut self, mark: usize) {
+        if mark < self.undo.len() {
+            let merged: Vec<Edit> = self.undo.drain(mark..).flatten().collect();
+            self.undo.push(merged);
+        }
+        if self.grouping {
+            self.undo.push(vec![]);
+        }
+    }
+
     /// Applies a group of edits in reverse order, returning its inverse.
     fn apply_group(&mut self, group: Vec<Edit>) -> Vec<Edit> {
         let mut inverse = Vec::with_capacity(group.len());
@@ -642,6 +666,41 @@ impl Engine {
             Node::TypeItem(d) => Some(&d.name),
             _ => None,
         }
+    }
+
+    /// The names visible at the top of the document (its definitions and
+    /// what it imports, qualified names included), in order, each with how
+    /// many arguments it takes when it is a function.
+    pub fn scope(&self) -> Vec<(String, Option<usize>)> {
+        let Some(table) = self.tables.get(&ModKey::Root) else { return vec![] };
+        let fn_arity = |ty: &Ty| match ty {
+            Ty::Fn(params, _) => Some(params.len()),
+            _ => None,
+        };
+        let mut out: Vec<(String, Option<usize>)> = table
+            .values()
+            .filter_map(|(name, entry)| {
+                let arity = match entry {
+                    GlobalEntry::Def(cell) => match self.types.get(cell).and_then(CellType::scheme) {
+                        Some(s) => fn_arity(&s.ty),
+                        // Not typed (an error): a function written as one.
+                        None => match self.graph.try_get(*cell) {
+                            Some(Node::LetItem(b)) => match self.graph.try_get(b.value) {
+                                Some(Node::Fn(params, _)) => Some(params.len()),
+                                _ => None,
+                            },
+                            _ => None,
+                        },
+                    },
+                    GlobalEntry::Ctor(c, _) => (c.arity > 0).then_some(c.arity),
+                    GlobalEntry::Builtin(b) => fn_arity(&b.scheme().ty),
+                    GlobalEntry::Ambiguous(_) => return None,
+                };
+                Some((name.clone(), arity))
+            })
+            .collect();
+        out.sort();
+        out
     }
 
     /// Human readable diagnostic, with the offending code.

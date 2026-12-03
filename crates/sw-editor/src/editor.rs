@@ -15,7 +15,7 @@ use sw_core::value::{Data, Expansion, Handler, Motion};
 use sw_core::{Action, Engine, Value};
 use sw_graph::{Edit, Node, NodeId, Slot};
 
-use crate::structure::{self, Family, StructView, Token, is_structural, slot_node};
+use crate::structure::{self, Edge, Family, StructView, Token, is_structural, slot_node};
 use crate::view::{Pos, View, build};
 
 /// The source of a cell opened for editing as text.
@@ -132,6 +132,8 @@ pub struct Editor {
     pub copied: bool,
     /// Documents to open in new windows (`open_window`), taken by the host.
     pub new_windows: Vec<PathBuf>,
+    /// Cells whose code is shown while they are not edited (`toggle_code`).
+    pub shown_code: Vec<CellId>,
 }
 
 fn prev_boundary(s: &str, i: usize) -> Option<usize> {
@@ -166,6 +168,7 @@ impl Editor {
             clipboard: String::new(),
             copied: false,
             new_windows: vec![],
+            shown_code: vec![],
         };
         // No cursor until the document places one (a click, a key); but an
         // empty document has nothing to click: it can be typed into at once.
@@ -199,11 +202,13 @@ impl Editor {
     /// Recomputes the document and the view.
     fn refresh(&mut self) {
         self.engine.update();
+        let items = self.engine.items();
+        self.shown_code.retain(|c| items.contains(c));
         let selected = match self.cursor() {
             Some(Pos::Slot(s)) => Some(s),
             _ => None,
         };
-        self.view = build(&self.engine, self.source.as_ref(), self.structure.as_ref(), selected);
+        self.view = build(&self.engine, self.source.as_ref(), self.structure.as_ref(), selected, &self.shown_code);
     }
 
     // ------------------------------------------------------------ queries
@@ -222,8 +227,15 @@ impl Editor {
         self.selections.get(self.primary).map(|s| s.head)
     }
 
-    /// Where a position is drawn: block and character index.
+    /// Where a position is drawn: block and character index (right after a
+    /// slot, when the cursor is there).
     pub fn location(&self, p: Pos) -> Option<(usize, usize)> {
+        if let Pos::Slot(s) = p
+            && self.structure.as_ref().and_then(|sv| sv.edge) == Some((s, Edge::After))
+            && let Some(r) = self.view.slot_range(s)
+        {
+            return Some((r.block, r.end));
+        }
         self.view.locate(p).map(|i| (self.view.stops[i].block, self.view.stops[i].display))
     }
 
@@ -246,9 +258,12 @@ impl Editor {
                 }
             }
         }
-        // A selected slot of the structural view shows as selected text.
+        // A selected slot of the structural view shows as selected text
+        // (not when the cursor is right before or after it: a caret).
+        let edge = self.structure.as_ref().and_then(|s| s.edge).map(|(s, _)| s);
         for s in &self.selections {
             if let Pos::Slot(slot) = s.head
+                && edge != Some(slot)
                 && let Some(r) = self.view.slot_range(slot)
                 && r.start < r.end
             {
@@ -260,19 +275,79 @@ impl Editor {
 
     /// Expansions offered for what is being typed at the main cursor: a word
     /// in a slot of code, or `\word` in prose. Later definitions of a name
-    /// take precedence; an exact match comes first.
+    /// take precedence; an exact match comes first. In code, every name in
+    /// scope is an expansion too, after the document's own: a function
+    /// expands to a call with a hole for each argument (`factorial(?)`).
     pub fn suggestions(&self) -> Vec<Rc<Expansion>> {
         let Some((word, prose)) = self.typed_word() else { return vec![] };
-        let mut seen: Vec<&str> = vec![];
+        let mut seen: Vec<Rc<str>> = vec![];
         let mut out: Vec<Rc<Expansion>> = vec![];
         for e in self.engine.document().expansions.iter().rev() {
-            if e.prose == prose && e.name.starts_with(&*word) && !seen.contains(&&*e.name) {
-                seen.push(&e.name);
+            if e.prose == prose && e.name.starts_with(&*word) && !seen.contains(&e.name) {
+                seen.push(e.name.clone());
                 out.push(e.clone());
             }
         }
         out.reverse();
+        let expression = self.structure.as_ref().and_then(|s| s.token.as_ref()).is_some_and(|t| {
+            matches!(structure::family(self.engine.graph(), t.origin), Family::Expr | Family::CellExpr | Family::Item)
+        });
+        if !prose && expression {
+            let names = self.local_names().into_iter().chain(self.engine.scope());
+            for (name, arity) in names {
+                if !name.starts_with(&*word) || seen.iter().any(|s| **s == *name) {
+                    continue;
+                }
+                let template = match arity {
+                    Some(n) => format!("{name}({})", vec!["?"; n].join(", ")),
+                    None => name.clone(),
+                };
+                let name: Rc<str> = name.into();
+                seen.push(name.clone());
+                out.push(Rc::new(Expansion { name, template: template.into(), prose: false }));
+            }
+        }
         out.sort_by_key(|e| *e.name != *word);
+        out
+    }
+
+    /// Names bound around the slot being typed into (parameters, local
+    /// definitions, variables of patterns), innermost first, each with how
+    /// many arguments it takes when it is written as a function.
+    fn local_names(&self) -> Vec<(String, Option<usize>)> {
+        let Some(t) = self.structure.as_ref().and_then(|s| s.token.as_ref()) else { return vec![] };
+        let g = self.engine.graph();
+        let arity = |n: NodeId| match g.try_get(n) {
+            Some(Node::Fn(params, _)) => Some(params.len()),
+            _ => None,
+        };
+        fn pattern_vars(g: &sw_graph::Graph, n: NodeId, out: &mut Vec<(String, Option<usize>)>) {
+            match g.try_get(n) {
+                Some(Node::PVar(v)) if !v.is_empty() && v != "_" => out.push((v.clone(), None)),
+                Some(node) => node.children().into_iter().for_each(|c| pattern_vars(g, c, out)),
+                None => {}
+            }
+        }
+        let mut out = vec![];
+        let mut child = slot_node(t.origin);
+        while let Some(parent) = g.parent(child) {
+            match g.get(parent) {
+                Node::Fn(params, body) if *body == child => {
+                    out.extend(params.iter().filter(|p| !p.name.is_empty()).map(|p| (p.name.clone(), None)));
+                }
+                Node::LetIn(b, body) if !b.name.is_empty() && (*body == child || b.rec) => {
+                    out.push((b.name.clone(), arity(b.value)));
+                }
+                Node::Match(_, arms) => {
+                    if let Some(arm) = arms.iter().find(|a| a.body == child) {
+                        pattern_vars(g, arm.pat, &mut out);
+                    }
+                }
+                n if n.is_item() => break,
+                _ => {}
+            }
+            child = parent;
+        }
         out
     }
 
@@ -288,9 +363,9 @@ impl Editor {
             return None;
         }
         match sel.head {
-            Pos::Token(_) => {
+            Pos::Token(o) => {
                 let t = self.structure.as_ref()?.token.as_ref()?;
-                let word = t.text.trim();
+                let word = last_word(t.text.get(..o)?);
                 (!word.is_empty() && matches!(t.slot, Slot::Node(_))).then(|| (word.to_string(), false))
             }
             Pos::Prose { node, offset } => {
@@ -556,13 +631,27 @@ impl Editor {
                 if std::mem::take(&mut self.source_dirty) {
                     self.reparse();
                 }
-                // What was being typed is dropped, not committed.
-                if let Some(sv) = self.structure.as_mut()
-                    && let Some(t) = sv.token.take()
-                {
-                    self.map(|q| if matches!(q, Pos::Token(_)) { Pos::Slot(t.slot) } else { q });
-                }
-                let done = if *action == Action::Undo { self.engine.undo() } else { self.engine.redo() };
+                // Undo drops what was being typed (its edits undo as one
+                // step); redo commits it first.
+                let token = if *action == Action::Undo {
+                    self.structure.as_mut().and_then(|s| s.token.take())
+                } else {
+                    self.commit_token();
+                    None
+                };
+                let done = match token {
+                    Some(t) => {
+                        self.map(|q| if matches!(q, Pos::Token(_)) { Pos::Slot(t.origin) } else { q });
+                        self.engine.end_group();
+                        if self.engine.undo_since(t.undo_mark) {
+                            self.engine.merge_undo(t.undo_mark);
+                            self.engine.undo();
+                        }
+                        true
+                    }
+                    None if *action == Action::Undo => self.engine.undo(),
+                    None => self.engine.redo(),
+                };
                 if !done {
                     self.status = format!("nothing to {}", if *action == Action::Undo { "undo" } else { "redo" });
                 }
@@ -612,6 +701,9 @@ impl Editor {
                     self.open_source();
                 }
             }
+            Action::ToggleCode => return self.toggle_code(),
+            Action::NextHole => return self.jump_to_hole(true, layout),
+            Action::PrevHole => return self.jump_to_hole(false, layout),
             Action::NewCodeCell => self.new_code_cell(),
             Action::Expand => return self.expand(),
             Action::NextSuggestion | Action::PrevSuggestion => {
@@ -639,10 +731,16 @@ impl Editor {
             Motion::Left => here.map(|i| stop(i.saturating_sub(1))).unwrap_or_else(|| stop(0)),
             Motion::Right => here.map(|i| stop((i + 1).min(n.saturating_sub(1)))).unwrap_or_else(|| stop(0)),
             Motion::Up | Motion::Down => {
-                let (block, display) = self.location(p)?;
+                let (mut block, mut display) = self.location(p)?;
                 let delta = if m == Motion::Up { -1 } else { 1 };
-                let (b, d) = layout.vertical(&self.view, block, display, delta)?;
-                self.view.nearest(b, d).and_then(stop)
+                // Lines without stops (a result being shown) are passed over.
+                loop {
+                    let (b, d) = layout.vertical(&self.view, block, display, delta)?;
+                    if let Some(i) = self.view.nearest(b, d) {
+                        return stop(i);
+                    }
+                    (block, display) = (b, d);
+                }
             }
             Motion::LineStart | Motion::LineEnd => {
                 let (block, display) = self.location(p)?;
@@ -688,8 +786,117 @@ impl Editor {
 
     fn motion(&mut self, m: Motion, kind: MotionKind, layout: &dyn Layout) {
         let before = self.cursor();
+        let edge = self.edge();
         // The structural view has a single cursor selecting slots.
         let kind = if self.structure.is_some() && kind == MotionKind::Extend { MotionKind::Move } else { kind };
+        // In a structure the arrows move through the tree.
+        let arrow = matches!(m, Motion::Left | Motion::Right | Motion::Up | Motion::Down);
+        let structural = kind == MotionKind::Move && arrow && self.structure.is_some() && self.selections.len() == 1;
+        if structural && let Some((p, edge)) = self.struct_motion(m, edge) {
+            self.set_caret(p);
+            if let (Some(sv), Pos::Slot(s)) = (self.structure.as_mut(), p) {
+                sv.edge = edge.map(|e| (s, e));
+            }
+            self.refresh();
+        } else {
+            self.flat_motion(m, kind, layout);
+        }
+        self.normalize();
+        let forward = match (before.and_then(|p| self.order(p)), self.cursor().and_then(|p| self.order(p))) {
+            (Some(a), Some(b)) => b >= a,
+            _ => true,
+        };
+        self.settle(forward);
+    }
+
+    /// Where an arrow takes the cursor of a structure, and on which edge of
+    /// the slot it is then. Left and Right go to the previous and next
+    /// sibling, stopping first right before (Left) or after (Right) the
+    /// selected expression; past the first or the last sibling they go to
+    /// the parent. Up goes to the parent and Down to the first child. From
+    /// the cell itself, Left, Up and Right leave it. In a token, Left and
+    /// Right move through its text until its ends, where it is committed.
+    /// `None`: the motion is not structural (it moves through the stops).
+    fn struct_motion(&mut self, m: Motion, edge: Option<Edge>) -> Option<(Pos, Option<Edge>)> {
+        let cell = self.structure.as_ref()?.cell;
+        let (slot, edge) = match self.cursor()? {
+            Pos::Token(o) => {
+                let len = self.structure.as_ref()?.token.as_ref()?.text.len();
+                let edge = match m {
+                    Motion::Left => o == 0,
+                    Motion::Right => o >= len,
+                    _ => true,
+                };
+                if !edge {
+                    return None;
+                }
+                self.commit_token();
+                self.refresh();
+                self.normalize();
+                // Leaving the token's end is leaving the slot past its edge.
+                let past = match m {
+                    Motion::Right => Some(Edge::After),
+                    Motion::Left => Some(Edge::Before),
+                    _ => None,
+                };
+                match self.cursor()? {
+                    Pos::Slot(s) => (s, past),
+                    _ => return None,
+                }
+            }
+            Pos::Slot(s) => (s, edge),
+            _ => return None,
+        };
+        let g = self.engine.graph();
+        let slots = &self.view.slots;
+        let parent = if slot == Slot::Node(cell) { None } else { structure::displayed_parent(g, slots, slot) };
+        let here = Some(Pos::Slot(slot));
+        // The stops of the cell, to leave it.
+        let inside = |s: &&crate::view::Stop| s.cell == cell && is_structural(s.pos);
+        let first = self.view.stops.iter().position(|s| inside(&s));
+        let last = self.view.stops.iter().rposition(|s| inside(&s));
+        let before = first.and_then(|i| i.checked_sub(1)).and_then(|i| self.view.stops.get(i)).map(|s| s.pos);
+        let after = last.and_then(|i| self.view.stops.get(i + 1)).map(|s| s.pos);
+        let plain = |p: Option<Pos>| p.map(|p| (p, None));
+        if m == Motion::Down {
+            return plain(structure::displayed_children(g, slots, slot).first().map(|c| Pos::Slot(*c)).or(here));
+        }
+        let Some(parent) = parent else {
+            return match m {
+                Motion::Left | Motion::Up => plain(before.or(here)),
+                _ => plain(after.or(here)),
+            };
+        };
+        // Expressions have edges, where text can be typed next to them.
+        let edges = matches!(slot, Slot::Node(_))
+            && !structure::is_hole(g, slot)
+            && matches!(structure::family(g, slot), Family::Expr | Family::CellExpr);
+        match (m, edge) {
+            (Motion::Up, _) => plain(Some(Pos::Slot(parent))),
+            (Motion::Right, None) if edges => Some((Pos::Slot(slot), Some(Edge::After))),
+            (Motion::Left, None) if edges => Some((Pos::Slot(slot), Some(Edge::Before))),
+            (Motion::Right, Some(Edge::Before)) | (Motion::Left, Some(Edge::After)) => plain(here),
+            _ => {
+                let siblings = structure::displayed_children(g, slots, parent);
+                let next = siblings.iter().position(|s| *s == slot).and_then(|i| match m {
+                    Motion::Right => siblings.get(i + 1),
+                    _ => i.checked_sub(1).and_then(|j| siblings.get(j)),
+                });
+                plain(Some(Pos::Slot(*next.unwrap_or(&parent))))
+            }
+        }
+    }
+
+    /// The edge of its slot the main cursor is at (`None`: on the slot).
+    pub fn edge(&self) -> Option<Edge> {
+        match (self.cursor(), self.structure.as_ref()?.edge) {
+            (Some(Pos::Slot(s)), Some((e, edge))) if e == s => Some(edge),
+            _ => None,
+        }
+    }
+
+    /// A motion through the stops of the view.
+    fn flat_motion(&mut self, m: Motion, kind: MotionKind, layout: &dyn Layout) {
         match kind {
             // Without cursors, a motion starts one: where it leads from the
             // start of the document (from its end for Left and Up).
@@ -742,12 +949,6 @@ impl Editor {
                 }
             }
         }
-        self.normalize();
-        let forward = match (before.and_then(|p| self.order(p)), self.cursor().and_then(|p| self.order(p))) {
-            (Some(a), Some(b)) => b >= a,
-            _ => true,
-        };
-        self.settle(forward);
     }
 
     /// A selection's ends in document order.
@@ -837,6 +1038,9 @@ impl Editor {
     }
 
     fn set_caret(&mut self, p: Pos) {
+        if let Some(sv) = self.structure.as_mut() {
+            sv.edge = None;
+        }
         self.selections = vec![Selection::caret(p)];
         self.primary = 0;
     }
@@ -1200,6 +1404,72 @@ impl Editor {
         });
     }
 
+    /// Selects the next hole of the open cell after the cursor (`forward`)
+    /// or the one before it, going around the cell; without another hole,
+    /// goes to the next (or previous) leaf, leaving the cell past its ends.
+    /// False outside a structure.
+    fn jump_to_hole(&mut self, forward: bool, layout: &dyn Layout) -> bool {
+        if self.structure.is_none() {
+            return false;
+        }
+        if matches!(self.cursor(), Some(Pos::Token(_))) {
+            self.commit_token();
+            self.refresh();
+            self.normalize();
+        }
+        let Some(Pos::Slot(here)) = self.cursor() else { return false };
+        // Slots in document order (enclosing ones first).
+        let g = self.engine.graph();
+        let slots: Vec<Slot> = self.view.slots.iter().map(|r| r.slot).collect();
+        let at = slots.iter().position(|s| *s == here);
+        let holes: Vec<usize> = (0..slots.len()).filter(|&i| Some(i) != at && structure::is_hole(g, slots[i])).collect();
+        let next = match (forward, at) {
+            (true, Some(at)) => holes.iter().find(|&&i| i > at).or(holes.first()),
+            (false, Some(at)) => holes.iter().rev().find(|&&i| i < at).or(holes.last()),
+            (true, None) => holes.first(),
+            (false, None) => holes.last(),
+        };
+        match next {
+            Some(&i) => {
+                self.set_caret(Pos::Slot(slots[i]));
+                self.refresh();
+                self.normalize();
+                self.settle(forward);
+            }
+            // No other hole: through the leaves in order, into the
+            // selected node and out of the cell past its ends.
+            None => {
+                self.flat_motion(if forward { Motion::Right } else { Motion::Left }, MotionKind::Move, layout);
+                self.normalize();
+                self.settle(forward);
+            }
+        }
+        true
+    }
+
+    /// Keeps the code of the cell under the cursor shown while it is not
+    /// edited, or stops showing it.
+    fn toggle_code(&mut self) -> bool {
+        let cell = match (self.source.as_ref(), self.structure.as_ref()) {
+            (Some(s), _) => Some(s.cell),
+            (_, Some(s)) => Some(s.cell),
+            _ => self.cursor().and_then(|p| self.cell_of(p)),
+        };
+        let Some(cell) = cell.filter(|c| self.engine.prose_cell(*c).is_none()) else {
+            self.status = "there is no code here".into();
+            return false;
+        };
+        match self.shown_code.iter().position(|c| *c == cell) {
+            Some(i) => {
+                self.shown_code.remove(i);
+            }
+            None => self.shown_code.push(cell),
+        }
+        self.refresh();
+        self.normalize();
+        true
+    }
+
     fn new_code_cell(&mut self) {
         let anchor_cell = match (self.source.as_ref(), self.structure.as_ref()) {
             (Some(s), _) => Some(s.cell),
@@ -1232,7 +1502,7 @@ impl Editor {
             });
             self.engine.insert_cells(index + 1, &[hole_cell, rest]);
             let Node::ExprItem(hole) = *self.engine.graph().get(hole_cell) else { return };
-            self.structure = Some(StructView { cell: hole_cell, token: None });
+            self.structure = Some(StructView { cell: hole_cell, token: None, edge: None });
             self.set_caret(Pos::Slot(Slot::Node(hole)));
             self.refresh();
             return;
@@ -1254,7 +1524,7 @@ impl Editor {
         }
         let cell = self.engine.items()[index];
         let Node::ExprItem(hole) = *self.engine.graph().get(cell) else { return };
-        self.structure = Some(StructView { cell, token: None });
+        self.structure = Some(StructView { cell, token: None, edge: None });
         self.set_caret(Pos::Slot(Slot::Node(hole)));
         self.refresh();
     }
@@ -1264,7 +1534,7 @@ impl Editor {
     /// Opens a cell for structural editing, selecting its first slot (or its
     /// last one, coming back).
     fn open_structure(&mut self, cell: CellId, at_start: bool) {
-        self.structure = Some(StructView { cell, token: None });
+        self.structure = Some(StructView { cell, token: None, edge: None });
         self.selections.clear();
         self.refresh();
         let mut slots = self.view.stops.iter().filter(|s| s.cell == cell && matches!(s.pos, Pos::Slot(_)));
@@ -1307,20 +1577,54 @@ impl Editor {
     /// something to commit.
     fn commit_token(&mut self) -> bool {
         let Some(t) = self.structure.as_mut().and_then(|s| s.token.take()) else { return false };
-        self.map(|q| if matches!(q, Pos::Token(_)) { Pos::Slot(t.slot) } else { q });
-        if !t.text.trim().is_empty()
-            && let Err(e) = self.fill(t.slot, &t.text, false)
-        {
-            self.status = format!("`{}`: {e}", t.text.trim());
+        if let Some(edge) = t.edge {
+            // Text typed next to the slot is read with the slot's own.
+            let text = t.text.trim();
+            if !text.is_empty() {
+                let own = self.own_text(t.origin);
+                let src = match edge {
+                    Edge::Before => format!("{text} {own}"),
+                    Edge::After => format!("{own} {text}"),
+                };
+                if let Err(e) = self.fill(t.origin, &src, false, false) {
+                    self.status = format!("`{src}`: {e}");
+                }
+            }
+            self.engine.merge_undo(t.undo_mark);
+            self.map(|q| if matches!(q, Pos::Token(_)) { Pos::Slot(t.origin) } else { q });
+            return true;
         }
+        // What was typed is already in the slot, unless it does not parse:
+        // then the slot gets back what it held.
+        let slot = match &t.error {
+            Some(e) => {
+                self.restore(&t.original);
+                self.status = format!("`{}`: {e}", t.text.trim());
+                t.origin
+            }
+            None if t.text.trim().is_empty() => t.origin,
+            None => t.slot,
+        };
+        self.engine.merge_undo(t.undo_mark);
+        self.map(|q| if matches!(q, Pos::Token(_)) { Pos::Slot(slot) } else { q });
         true
+    }
+
+    /// Drops what is being typed, giving the slot back what it held.
+    fn drop_token(&mut self) -> Option<Token> {
+        let t = self.structure.as_mut().and_then(|s| s.token.take())?;
+        self.restore(&t.original);
+        self.map(|q| if matches!(q, Pos::Token(_)) { Pos::Slot(t.origin) } else { q });
+        Some(t)
     }
 
     /// Replaces a slot with `src` read as what the slot holds (an expression,
     /// a pattern, a type, a name; an item at the top of a cell). With `wrap`,
-    /// what the slot held goes into the first hole of `src`. Returns the node
+    /// what the slot held goes into the first hole of `src` (with `reuse`,
+    /// when the holes of `src` match its parts, they fill them instead: see
+    /// [`Editor::reuse_children`]). Returns the node
     /// that changed (the slot's node, or the cell when an item replaced it).
-    fn fill(&mut self, slot: Slot, src: &str, wrap: bool) -> Result<NodeId, String> {
+    fn fill(&mut self, slot: Slot, src: &str, wrap: bool, reuse: bool) -> Result<NodeId, String> {
         let Some(cell) = self.structure.as_ref().map(|s| s.cell) else { return Err("no cell is open".into()) };
         let n = match slot {
             Slot::Name(owner, i) => {
@@ -1358,7 +1662,9 @@ impl Editor {
         });
         let (root, is_item) = parsed?;
         let target = if is_item { cell } else { n };
-        if wrap {
+        if wrap && reuse && self.reuse_children(n, root) {
+            // The template took the place of what the slot held, with its children.
+        } else if wrap {
             // What the slot held (an expression cell: its expression).
             let g = self.engine.graph();
             let old = match g.get(n) {
@@ -1378,6 +1684,51 @@ impl Editor {
         Ok(target)
     }
 
+    /// When the holes of a template (`root`, detached) match the children of
+    /// what a slot holds (`n`) one for one, a name for each name and a node
+    /// for each node, fills them with those children: one construct replaces
+    /// another keeping its parts (`let f = …` expanded with `let rec ? = ?`
+    /// gives `let rec f = …`; `a + b` with `? * ?` gives `a * b`). Returns
+    /// whether it did.
+    fn reuse_children(&mut self, n: NodeId, root: NodeId) -> bool {
+        let g = self.engine.graph();
+        let old = match g.get(n) {
+            Node::ExprItem(e) => *e,
+            Node::Hole => return false,
+            _ => n,
+        };
+        let children = structure::child_slots(g, old);
+        let holes = structure::holes(g, root);
+        let same_kinds = children.iter().zip(&holes).all(|(c, h)| matches!((c, h), (Slot::Node(_), Slot::Node(_)) | (Slot::Name(..), Slot::Name(..))));
+        if children.is_empty() || children.len() != holes.len() || !same_kinds {
+            return false;
+        }
+        for (child, hole) in children.into_iter().zip(holes) {
+            let g = self.engine.graph();
+            let edit = match (child, hole) {
+                (Slot::Node(c), Slot::Node(h)) => Edit::Replace { id: h, node: g.get(c).clone() },
+                (Slot::Name(o, i), Slot::Name(owner, j)) => {
+                    let name = structure::name_of(g, o, i).unwrap_or_default();
+                    match structure::with_name(g, owner, j, &name) {
+                        Ok(node) => Edit::Replace { id: owner, node },
+                        Err(_) => continue,
+                    }
+                }
+                _ => unreachable!("kinds were checked"),
+            };
+            self.engine.apply(edit);
+        }
+        true
+    }
+
+    /// A slot's text, to be read again with text typed next to it: in
+    /// parentheses unless it is a leaf, so that it stays one operand.
+    fn own_text(&self, slot: Slot) -> String {
+        let g = self.engine.graph();
+        let text = sw_syntax::print_node(g, slot_node(slot));
+        if structure::is_leaf(g, slot) { text } else { format!("({text})") }
+    }
+
     /// Selects the first hole of a node, or the node itself.
     fn select_in(&mut self, node: NodeId) {
         let slot = structure::first_hole(self.engine.graph(), node).unwrap_or(Slot::Node(node));
@@ -1387,20 +1738,53 @@ impl Editor {
     fn struct_insert(&mut self, head: Pos, t: &str) {
         let Some(sv) = self.structure.as_mut() else { return };
         if t == "\n" {
-            // Enter commits what is being typed.
-            if let Some(slot) = sv.token.as_ref().map(|t| t.slot) {
+            // Enter commits what is being typed, and goes on to its first
+            // hole; else it adds an element after the selected one (an
+            // argument, an arm, a parameter…; not a cell: that is
+            // `add_sibling` or `new_code_cell`).
+            let typed = sv.token.is_some();
+            if typed {
                 self.commit_token();
                 self.refresh();
-                self.select_in(slot_node(slot));
-                if let Slot::Name(..) = slot {
-                    self.set_caret(Pos::Slot(slot));
+            }
+            let Some(Pos::Slot(slot)) = self.cursor() else { return };
+            let g = self.engine.graph();
+            match slot {
+                Slot::Node(n) if typed && let Some(h) = structure::first_hole(g, n) => self.set_caret(Pos::Slot(h)),
+                // A parameter: the next one.
+                Slot::Name(owner, _) if matches!(g.get(owner), Node::Fn(..)) => {
+                    self.add_sibling();
+                }
+                // Another name (a definition's, an import's): what is left
+                // to fill of its owner.
+                Slot::Name(owner, _) => {
+                    if let Some(h) = structure::first_hole(g, owner) {
+                        self.set_caret(Pos::Slot(h));
+                    }
+                }
+                Slot::Node(n) => {
+                    let cell = self.structure.as_ref().map(|s| s.cell);
+                    if Some(n) != cell && g.parent(n) != cell {
+                        self.add_sibling();
+                    }
                 }
             }
             return;
         }
         match head {
             Pos::Slot(slot) => {
-                sv.token = Some(Token { slot, text: t.to_string() });
+                let cell = sv.cell;
+                let g = self.engine.graph();
+                let mut original = vec![(slot_node(slot), g.get(slot_node(slot)).clone())];
+                if slot_node(slot) != cell {
+                    original.push((cell, g.get(cell).clone()));
+                }
+                let undo_mark = self.engine.undo_mark();
+                let edge = sv.edge.filter(|(s, _)| *s == slot).map(|(_, e)| e);
+                let token = Token { slot, text: t.to_string(), error: None, origin: slot, original, undo_mark, edge };
+                if let Some(sv) = self.structure.as_mut() {
+                    sv.token = Some(token);
+                }
                 self.set_caret(Pos::Token(t.len()));
             }
             Pos::Token(o) => {
@@ -1409,8 +1793,50 @@ impl Editor {
                 tok.text.insert_str(o, t);
                 self.set_caret(Pos::Token(o + t.len()));
             }
-            _ => {}
+            _ => return,
         }
+        self.preview_token();
+    }
+
+    /// Puts nodes back as they were.
+    fn restore(&mut self, nodes: &[(NodeId, Node)]) {
+        for (id, node) in nodes {
+            if self.engine.graph().get(*id) != node {
+                self.engine.apply(Edit::Replace { id: *id, node: node.clone() });
+            }
+        }
+    }
+
+    /// Reads what is being typed into its slot, so that the cell is
+    /// evaluated with it. Text that cannot be read leaves the last version
+    /// that could, and says why; empty text gives the slot back as it was.
+    /// The token's edits undo as one step.
+    fn preview_token(&mut self) {
+        let Some(sv) = self.structure.as_ref() else { return };
+        let cell = sv.cell;
+        let Some(t) = sv.token.clone() else { return };
+        // Text next to the slot is read with it when it is committed.
+        if t.edge.is_some() {
+            return;
+        }
+        let g = self.engine.graph();
+        let last: Vec<(NodeId, Node)> = t.original.iter().map(|(id, _)| (*id, g.get(*id).clone())).collect();
+        self.restore(&t.original);
+        let result = if t.text.trim().is_empty() { Ok(None) } else { self.fill(t.origin, &t.text, false, false).map(Some) };
+        let (slot, error) = match result {
+            // An item replaced the cell: the text stands for all of it.
+            Ok(Some(target)) if target == cell && matches!(t.origin, Slot::Node(n) if n != cell) => (Slot::Node(cell), None),
+            Ok(_) => (t.origin, None),
+            Err(e) => {
+                self.restore(&last);
+                (t.slot, Some(e))
+            }
+        };
+        if let Some(tok) = self.structure.as_mut().and_then(|s| s.token.as_mut()) {
+            tok.slot = slot;
+            tok.error = error;
+        }
+        self.engine.merge_undo(t.undo_mark);
     }
 
     fn struct_delete(&mut self, head: Pos, backward: bool) {
@@ -1425,12 +1851,11 @@ impl Editor {
                     let (a, b) = (x.min(o), x.max(o));
                     tok.text.replace_range(a..b, "");
                     self.set_caret(Pos::Token(a));
+                    self.preview_token();
                 }
                 // Deleting past an empty token gives the slot back.
                 None if tok.text.is_empty() => {
-                    let slot = tok.slot;
-                    sv.token = None;
-                    self.set_caret(Pos::Slot(slot));
+                    self.commit_token();
                 }
                 None => {}
             }
@@ -1469,10 +1894,18 @@ impl Editor {
             Slot::Node(n) => g.parent(n),
         };
         let Some(parent) = parent else { return };
-        if let Some(node) = structure::without_child(g, parent, slot) {
-            self.engine.apply(Edit::Replace { id: parent, node });
-        }
-        self.set_caret(Pos::Slot(Slot::Node(parent)));
+        let Some(node) = structure::without_child(g, parent, slot) else {
+            self.set_caret(Pos::Slot(Slot::Node(parent)));
+            return;
+        };
+        // The element before it is selected (or else the first one left).
+        let before = structure::displayed_children(g, &self.view.slots, Slot::Node(parent));
+        let at = before.iter().position(|s| *s == slot).unwrap_or(0);
+        self.engine.apply(Edit::Replace { id: parent, node });
+        self.refresh();
+        let after = structure::displayed_children(self.engine.graph(), &self.view.slots, Slot::Node(parent));
+        let target = before[..at].iter().rev().find(|s| after.contains(s)).or(after.first());
+        self.set_caret(Pos::Slot(target.copied().unwrap_or(Slot::Node(parent))));
     }
 
     /// Accepts the selected suggestion.
@@ -1481,22 +1914,75 @@ impl Editor {
         let Some(e) = suggestions.get(self.suggestion.min(suggestions.len().saturating_sub(1))).cloned() else {
             return false;
         };
+        // A name already typed in full has nothing to expand to.
+        if !e.prose && self.typed_word().is_some_and(|(w, _)| *w == *e.template) {
+            return false;
+        }
         self.suggestion = 0;
         if e.prose { self.expand_prose(&e) } else { self.expand_code(&e) }
     }
 
+    /// Replaces the word typed before the caret with the expansion. With
+    /// nothing else typed, the template goes over what the slot held (into
+    /// its first hole); else it is spliced into the text, and a template that
+    /// starts with a hole (`? * ?`) takes the text before the word as its
+    /// first operand (`x *` gives `x * ?`), one that ends with a hole the text
+    /// after it as its last. Typed right after a slot, the slot's text comes
+    /// before what is typed (so `+` after `f(x)` gives `f(x) + ?`); typed right
+    /// before it, after (`-` before `x` gives `? - x`).
     fn expand_code(&mut self, e: &Expansion) -> bool {
-        let Some(t) = self.structure.as_mut().and_then(|s| s.token.take()) else { return false };
-        match self.fill(t.slot, &e.template, true) {
+        let Some(Pos::Token(o)) = self.cursor() else { return false };
+        let Some(t) = self.structure.as_ref().and_then(|s| s.token.as_ref()) else { return false };
+        let text = t.text.clone();
+        let own = t.edge.map(|edge| (edge, self.own_text(t.origin)));
+        let o = o.min(text.len());
+        let word = last_word(&text[..o]);
+        let (mut before, mut after) = (text[..o - word.len()].to_string(), text[o..].to_string());
+        match &own {
+            Some((Edge::After, own)) => before = format!("{own} {before}"),
+            Some((Edge::Before, own)) => after = format!("{after} {own}"),
+            None => {}
+        }
+        let source = if before.trim().is_empty() && after.trim().is_empty() {
+            None
+        } else {
+            let template = e.template.trim();
+            let mut src = template.to_string();
+            let left = template.starts_with('?') && !before.trim().is_empty();
+            let right = template.ends_with('?') && !after.trim().is_empty() && (template.len() > 1 || !left);
+            if left {
+                src = src.replacen('?', before.trim(), 1);
+            }
+            if right {
+                let at = src.rfind('?').expect("the template ends with a hole");
+                src.replace_range(at..at + 1, after.trim());
+            }
+            let before = if left { "" } else { before.as_str() };
+            let after = if right { "" } else { after.as_str() };
+            Some(format!("{before}{src}{after}"))
+        };
+        // The text typed is not kept as it was: the slot gets back what it
+        // held before it is filled.
+        let Some(t) = self.drop_token() else { return false };
+        let result = match &source {
+            // Over the slot the expansion replaces it (keeping its parts when
+            // they match).
+            None => self.fill(t.origin, &e.template, true, true),
+            Some(src) => self.fill(t.origin, src, false, false),
+        };
+        match result {
             Ok(target) => {
+                self.engine.merge_undo(t.undo_mark);
                 self.refresh();
                 self.select_in(target);
             }
             Err(msg) => {
                 self.status = format!("expansion `{}`: {msg}", e.name);
+                self.set_caret(Pos::Token(t.text.len()));
                 if let Some(sv) = self.structure.as_mut() {
                     sv.token = Some(t);
                 }
+                self.preview_token();
             }
         }
         self.refresh();
@@ -1565,7 +2051,7 @@ impl Editor {
             self.set_caret(Pos::Prose { node: p, offset: 0 });
         } else if let Some(hole) = structure::first_hole(g, target) {
             let cell = g.cell_of(self.engine.doc(), slot_node(hole)).unwrap_or(target);
-            self.structure = Some(StructView { cell, token: None });
+            self.structure = Some(StructView { cell, token: None, edge: None });
             self.set_caret(Pos::Slot(hole));
         } else if let Some(p) = self.after_cell(Some(cell_or(g, self.engine.doc(), target))) {
             self.set_caret(p);
@@ -1583,15 +2069,11 @@ impl Editor {
             self.refresh();
         }
         let Some(Pos::Slot(slot)) = self.cursor() else { return false };
-        let parent = match slot {
-            Slot::Name(owner, _) => owner,
-            Slot::Node(n) if n == cell => return false,
-            Slot::Node(n) => match self.engine.graph().parent(n) {
-                Some(p) => p,
-                None => return false,
-            },
-        };
-        self.set_caret(Pos::Slot(Slot::Node(parent)));
+        if slot == Slot::Node(cell) {
+            return false;
+        }
+        let Some(parent) = structure::displayed_parent(self.engine.graph(), &self.view.slots, slot) else { return false };
+        self.set_caret(Pos::Slot(parent));
         self.refresh();
         true
     }
@@ -1655,7 +2137,7 @@ impl Editor {
             (g.add(Node::ExprItem(h)), h)
         });
         self.engine.insert_cells(index + 1, &[new]);
-        self.structure = Some(StructView { cell: new, token: None });
+        self.structure = Some(StructView { cell: new, token: None, edge: None });
         self.set_caret(Pos::Slot(Slot::Node(hole)));
         self.refresh();
         true
@@ -1799,6 +2281,23 @@ impl Editor {
             let _ = tx.send(msg);
         });
     }
+}
+
+/// The word at the end of `text`: a name (letters, digits, `_`, `.`) or an
+/// operator; empty after a space.
+fn last_word(text: &str) -> &str {
+    let name = |c: char| c.is_alphanumeric() || c == '_' || c == '.';
+    let op = |c: char| "+-*/%=<>!&|^~".contains(c);
+    let Some(last) = text.chars().next_back() else { return "" };
+    let class: &dyn Fn(char) -> bool = if name(last) {
+        &name
+    } else if op(last) {
+        &op
+    } else {
+        return "";
+    };
+    let start = text.char_indices().rev().take_while(|(_, c)| class(*c)).last().map_or(text.len(), |(i, _)| i);
+    &text[start..]
 }
 
 /// The cell holding a node (or the node itself, when it is a cell).

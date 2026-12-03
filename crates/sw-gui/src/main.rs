@@ -100,7 +100,7 @@ fn syntax_color(kind: Highlight) -> Color32 {
 
 fn block_font(kind: BlockKind) -> (f32, bool) {
     match kind {
-        BlockKind::Source | BlockKind::Output => (11.0, true),
+        BlockKind::Source | BlockKind::Code | BlockKind::Output => (11.0, true),
         BlockKind::Chips => (9.0, true),
         // A gap between cells is as tall as the space between blocks.
         BlockKind::Gap => (8.0, false),
@@ -298,7 +298,7 @@ impl App {
         // Whole physical pixels: glyphs must land on the pixel grid.
         let snap = |v: f32| (v * ppp).round() / ppp;
         for (i, block) in view.blocks.iter().enumerate() {
-            let pad = if block.kind == BlockKind::Source { 8.0 } else { 0.0 };
+            let pad = if matches!(block.kind, BlockKind::Source | BlockKind::Code) { 8.0 } else { 0.0 };
             let layout = self.layout_block(&view, i, ((width - 2.0 * pad) * ppp).floor(), ppp, &mut next_cache);
             let size = Vec2::new(layout.width / ppp, layout.height / ppp) + Vec2::splat(2.0 * pad);
             let (rect, response) = ui.allocate_exact_size(Vec2::new(width.max(size.x), size.y.ceil()), Sense::click_and_drag());
@@ -318,6 +318,9 @@ impl App {
             if block.kind == BlockKind::Source {
                 painter.rect_filled(rect, 4.0, palette::SURFACE);
                 painter.rect_stroke(rect, 4.0, Stroke::new(1.0, palette::SELECTION), egui::StrokeKind::Inside);
+            }
+            if block.kind == BlockKind::Code {
+                painter.rect_filled(rect, 4.0, palette::SURFACE);
             }
             if block.kind == BlockKind::Output {
                 painter.rect_filled(rect.expand(4.0), 3.0, palette::SURFACE);

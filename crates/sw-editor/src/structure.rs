@@ -10,13 +10,38 @@
 
 use sw_graph::{Arm, Graph, Node, NodeId, Param, Slot};
 
-use crate::view::Pos;
+use crate::view::{Pos, SlotRange};
 
 /// What is being typed into a slot (it replaces the slot when committed).
 #[derive(Clone, Debug, PartialEq)]
+///
+/// What is typed is read into the slot as it is typed: the graph always
+/// holds the last version that could be read (`error` says why the text, as
+/// it is, cannot), so the cell is evaluated live.
 pub struct Token {
+    /// The slot the text is shown in place of (the whole cell, once the text
+    /// is an item replacing it).
     pub slot: Slot,
     pub text: String,
+    /// Why the text cannot be read into the slot.
+    pub error: Option<String>,
+    /// The slot the token was started on.
+    pub origin: Slot,
+    /// What the slot (and its cell) held before the token: given back when
+    /// the token is dropped or does not parse.
+    pub original: Vec<(NodeId, Node)>,
+    /// Where the token's undo steps start (see `Engine::undo_mark`).
+    pub undo_mark: usize,
+    /// Typed right before or after the slot: the text goes with the slot's
+    /// own (shown next to it), read together when committed.
+    pub edge: Option<Edge>,
+}
+
+/// A side of a slot where the cursor can be, right before or after it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Edge {
+    Before,
+    After,
 }
 
 /// A cell open for structural editing.
@@ -24,6 +49,9 @@ pub struct Token {
 pub struct StructView {
     pub cell: NodeId,
     pub token: Option<Token>,
+    /// The cursor, on this slot, is right before or after it (a caret, not
+    /// a selection): what is typed there goes with the slot's text.
+    pub edge: Option<(Slot, Edge)>,
 }
 
 /// What a slot holds, which decides how text typed into it is read.
@@ -186,6 +214,51 @@ pub fn first_hole(g: &Graph, root: NodeId) -> Option<Slot> {
     node.children().into_iter().find_map(|c| first_hole(g, c))
 }
 
+/// The slots directly under a node, in source order: binder names and child
+/// nodes (an import's names are not counted).
+pub fn child_slots(g: &Graph, n: NodeId) -> Vec<Slot> {
+    let mut out = vec![];
+    match g.get(n) {
+        Node::ImportItem(_) => {}
+        Node::LetItem(b) => {
+            out.push(Slot::Name(n, 0));
+            out.extend(b.ann.map(Slot::Node));
+            out.push(Slot::Node(b.value));
+        }
+        Node::LetIn(b, body) => {
+            out.push(Slot::Name(n, 0));
+            out.extend(b.ann.map(Slot::Node));
+            out.push(Slot::Node(b.value));
+            out.push(Slot::Node(*body));
+        }
+        Node::Fn(params, body) => {
+            for (i, p) in params.iter().enumerate() {
+                out.push(Slot::Name(n, i));
+                out.extend(p.ann.map(Slot::Node));
+            }
+            out.push(Slot::Node(*body));
+        }
+        node => out.extend(node.children().into_iter().map(Slot::Node)),
+    }
+    out
+}
+
+/// Every hole of a subtree, in source order (see [`first_hole`]).
+pub fn holes(g: &Graph, root: NodeId) -> Vec<Slot> {
+    if matches!(g.get(root), Node::Hole) {
+        return vec![Slot::Node(root)];
+    }
+    let mut out = vec![];
+    for s in child_slots(g, root) {
+        match s {
+            Slot::Name(..) if is_hole(g, s) => out.push(s),
+            Slot::Name(..) => {}
+            Slot::Node(c) => out.extend(holes(g, c)),
+        }
+    }
+    out
+}
+
 /// The first prose literal without text of a subtree, in source order.
 pub fn first_empty_prose(g: &Graph, root: NodeId) -> Option<NodeId> {
     match g.get(root) {
@@ -279,6 +352,38 @@ pub fn enclosing_call(g: &Graph, mut node: NodeId) -> Option<(NodeId, NodeId)> {
             _ => node = parent,
         }
     }
+}
+
+/// The slot enclosing `slot` in the structural view: its nearest ancestor
+/// (the owner, for a name) that is shown as a slot of its own.
+pub fn displayed_parent(g: &Graph, slots: &[SlotRange], slot: Slot) -> Option<Slot> {
+    let shown = |n: NodeId| slots.iter().any(|r| r.slot == Slot::Node(n));
+    let mut n = match slot {
+        Slot::Name(owner, _) if shown(owner) => return Some(Slot::Node(owner)),
+        Slot::Name(owner, _) => owner,
+        Slot::Node(n) => n,
+    };
+    loop {
+        n = g.parent(n)?;
+        if shown(n) {
+            return Some(Slot::Node(n));
+        }
+    }
+}
+
+/// The slots directly inside `slot` in the structural view, in the order
+/// they are shown.
+pub fn displayed_children(g: &Graph, slots: &[SlotRange], slot: Slot) -> Vec<Slot> {
+    let mut children: Vec<&SlotRange> =
+        slots.iter().filter(|r| r.slot != slot && displayed_parent(g, slots, r.slot) == Some(slot)).collect();
+    children.sort_by_key(|r| (r.block, r.start, std::cmp::Reverse(r.end)));
+    let mut out: Vec<Slot> = vec![];
+    for r in children {
+        if !out.contains(&r.slot) {
+            out.push(r.slot);
+        }
+    }
+    out
 }
 
 /// Whether a position belongs to the structural view.

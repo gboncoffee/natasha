@@ -63,8 +63,10 @@ the `#no_editor` directive gets none of it, and binds everything itself.
   cells without visible content;
 * putting the cursor on code (moving onto it or clicking it) opens the cell's
   *structure* in place: the graph itself is edited, slot by slot (see
-  [Structural editing](#structural-editing)). Moving out closes it again; a
-  cell left as a lone hole is removed;
+  [Structural editing](#structural-editing)). While it is edited, an
+  expression cell keeps showing its result below the code (as it shows in the
+  document, or as an output), updated live; the cursor does not stop in it.
+  Moving out closes it again; a cell left as a lone hole is removed;
 * the document's `toggle_source()` action opens the *text* of the cell under the
   cursor instead (from its structure, or from prose): every keystroke reparses it
   and, when it parses, replaces the cell and re-evaluates the document live; one
@@ -75,6 +77,11 @@ the `#no_editor` directive gets none of it, and binds everything itself.
 * the cursor can also stop between two cells that are not prose (and before
   the first or after the last one): typing there creates a new prose cell in
   that place. Between cells shown as blocks the gap is an empty line;
+* the document's `toggle_code()` action keeps the code of the cell under the
+  cursor shown while it is not being edited, above its result (the code of a
+  definition takes the place of its chip); used again, the cell shows only its
+  result again. This lasts while the document is open, it is not saved
+  (`Ctrl+Shift+E` in the example);
 * there can be several cursors, each possibly selecting text; typing,
   deleting and moving apply to all of them, and one action undoes as one step;
 * if the cell holding the key bindings breaks, its last valid bindings stay
@@ -87,21 +94,67 @@ editing the cursor selects a *slot*: a node or a binder's name. Unfilled
 slots are *holes*, shown (and saved) as `?`; a cell with holes is an error of
 its own until they are filled, and errors stay local.
 
-* Typing into a slot starts a *token* shown in its place. Leaving the slot (or
-  `Enter`) commits it: the text is read as what the slot holds (an expression,
-  a pattern, a type, a name, or a whole item at the top of a cell), so `x`,
-  `42`, `"hi"` or `f(1, ?)` all work; text that does not parse is not committed.
+* The arrows move through the tree: `Left` and `Right` go to the previous and
+  next sibling, and past the first or the last one to the parent; `Up` goes to
+  the parent and `Down` to the first child. From the cell itself, `Left`, `Up`
+  and `Right` leave it.
+* On an expression (not a hole), `Right` first stops right *after* it and
+  `Left` right *before* it: a caret, the expression not selected. What is
+  typed there is read together with the expression's text when committed
+  (`- 3` after `2 * y` gives `2 * y - 3`; the expression stays one operand).
+  An expansion there takes the expression as an operand: one that starts
+  with a hole, typed after it (`+` after `f(x)` gives `f(x) + ?`); one that
+  ends with a hole, typed before it (`*` before `f(x)` gives `? * f(x)`).
+  Leaving a token by its end goes past its edge, to the next slot.
+* Typing into a slot starts a *token* shown in its place. The text is read as
+  what the slot holds (an expression, a pattern, a type, a name, or a whole
+  item at the top of a cell), so `x`, `42`, `"hi"` or `f(1, ?)` all work, and it
+  is read *as it is typed*: the slot is filled at once and the cell evaluated
+  live. While the text does not parse, the slot keeps its last valid version
+  and the parse error is shown. Leaving the slot (or `Enter`) commits it; text
+  that does not parse then gives the slot back what it held. A token undoes as
+  one step.
+* `Enter` commits what is typed and selects its first hole; when there is none
+  (or nothing was typed) it adds an element after the selected one, as
+  `add_sibling()` does: an argument, a list element, a match arm, a parameter.
+  After a definition's name it goes to what is left to fill of the definition;
+  at the top of a cell it only commits (new cells come from `add_sibling()` or
+  `new_code_cell()`).
 * While typing, the document's **expansions** whose name starts with the token
   are offered; `expand()` accepts the selected one (`next_suggestion()`,
   `prev_suggestion()` choose), replacing the slot with the expansion's template
   and selecting its first hole. A template is source text with `?` holes,
   parsed when expanded (`if ? then ? else ?`); a definition template expanded
   inside an expression becomes `let … in ?`.
-* Expanding over a slot that is not a hole puts what it held into the
+* Every name in scope is an expansion too (after the document's own, which
+  win): the document's definitions, what it imports, and the parameters, local
+  definitions and pattern variables around the slot. A function expands to a
+  call with a hole per argument: with `factorial` defined, `fact` offers
+  `factorial`, which expands to `factorial(?)` (or, over a selected `5`, to
+  `factorial(5)`).
+* `next_hole()` selects the next hole of the cell after the cursor (the first
+  one, past the last) and `prev_hole()` the one before it; without another
+  hole they go to the next or previous leaf, in the order of the text (into a
+  selected node, and out of the cell past its ends). `std/editor` binds them to `Tab` (when
+  there is nothing to expand) and `Shift+Tab`.
+* Suggestions follow the last word typed before the caret (a name or an
+  operator), so code can be typed in reading order: in `x * fact` the word is
+  `fact`, and expanding it gives `x * factorial(?)`. A template that starts
+  with a hole takes the text typed before the word as its first operand: `x *`
+  expanded with `*` gives `x * ?`, the cursor in the new hole; one that ends
+  with a hole takes the text typed after the word (with the caret before it)
+  as its last operand. After a space
+  there is no word, and nothing is offered.
+* Expanding over a slot that is not a hole replaces one construct with
+  another keeping its parts, when the template's holes match the selected
+  node's children one for one (a name for each name, a node for each node):
+  select `let f = …`, type `rec`, expand: `let rec f = …`; select `a * b`,
+  type `+`, expand: `a + b`. Otherwise what the slot held goes into the
   template's first hole: select `5`, type `+`, expand: `5 + ?`.
 * `select_parent()` selects the enclosing node; deleting a slot empties it (a
   hole, a name to give), deleting a hole removes it from its list (arguments,
-  elements, parameters, arms) or selects its parent, and deleting the whole
+  elements, parameters, arms) and selects the element before it, or else
+  selects its parent, and deleting the whole
   cell removes it. `add_sibling()` adds a hole after the selected element (or a
   new cell after the selected one), and `new_code_cell()` starts a cell as a hole
   (in the middle of a text, the text is split there and the cell goes between
@@ -129,7 +182,7 @@ prose_expansion("it", "italic(/**/)");
 `match`, operators, lists…; `\it`, `\bf`, `\u`, `\st`, `\code`, `\title`, `\section`…,
 and `\cell`, `\let`, `\fn`, `\key`, `\button`, which start code right where
 the cursor is in the text) and
-binds `Tab` (expand), `Ctrl+N`/`Ctrl+P` (choose), `Ctrl+Up` (select the
+binds the arrows (the tree), `Tab` (expand), `Ctrl+N`/`Ctrl+P` (choose), `Ctrl+Up` (select the
 parent), `Alt+Enter` (add an element) and `Ctrl+U` (unwrap).
 
 Code is colored by what each piece is: keywords, names being defined, names
@@ -338,7 +391,7 @@ actions when the user presses the key or button.
 | `undo`, `redo`, `save`, `quit` | `() -> Action` |
 | `return` | `() -> Action` (leave the visited document; from the first one, quit) |
 | `load` | `Text -> Doc` (see [Loading documents](#loading-documents)) |
-| `toggle_source`, `new_code_cell` | `() -> Action` |
+| `toggle_source`, `toggle_code`, `new_code_cell`, `next_hole`, `prev_hole` | `() -> Action` |
 | `expand`, `next_suggestion`, `prev_suggestion` | `() -> Action` |
 | `select_parent`, `unwrap`, `add_sibling` | `() -> Action` |
 | `either` | `(Action, Action) -> Action` (the second when the first does not apply) |

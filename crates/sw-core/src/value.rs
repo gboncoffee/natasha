@@ -166,6 +166,14 @@ pub enum Action {
     Quit,
     /// Show or hide the source of the cell at the cursor.
     ToggleSource,
+    /// Keep showing the code of the cell at the cursor (with its result)
+    /// while it is not being edited, or stop showing it.
+    ToggleCode,
+    /// In a structure, select the next hole of the cell (the first one, past
+    /// the last), or the next leaf when there is no other hole.
+    NextHole,
+    /// The same, backwards.
+    PrevHole,
     /// Insert an empty code cell (a hole) after the cursor and select it.
     NewCodeCell,
     /// Accept the selected suggestion: expand what was typed (a word in a
@@ -593,6 +601,9 @@ impl fmt::Display for Action {
             Action::Save => "save",
             Action::Quit => "quit",
             Action::ToggleSource => "toggle_source",
+            Action::ToggleCode => "toggle_code",
+            Action::NextHole => "next_hole",
+            Action::PrevHole => "prev_hole",
             Action::NewCodeCell => "new_code_cell",
             Action::Expand => "expand",
             Action::NextSuggestion => "next_suggestion",

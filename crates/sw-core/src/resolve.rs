@@ -167,6 +167,11 @@ impl GlobalTable {
         t
     }
 
+    /// Every value name visible (qualified ones included).
+    pub fn values(&self) -> impl Iterator<Item = (&String, &GlobalEntry)> {
+        self.values.iter()
+    }
+
     pub fn value(&self, name: &str) -> Option<&GlobalEntry> {
         self.values.get(name)
     }

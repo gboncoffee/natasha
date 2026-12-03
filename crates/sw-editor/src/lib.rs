@@ -10,6 +10,6 @@ pub mod structure;
 pub mod view;
 
 pub use editor::{Editor, Layout, NoLayout, Selection, SourceView};
-pub use structure::{StructView, Token};
+pub use structure::{Edge, StructView, Token};
 pub use sw_syntax::Highlight;
 pub use view::{BlockKind, CellSpan, Pos, Run, SlotRange, Stop, Style, View, ViewBlock};

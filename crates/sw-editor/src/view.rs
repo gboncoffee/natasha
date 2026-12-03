@@ -10,7 +10,7 @@ use sw_graph::{Node, Slot};
 use sw_syntax::{Highlight, HighlightSpan};
 
 use crate::editor::SourceView;
-use crate::structure::{self, StructView};
+use crate::structure::{self, Edge, StructView};
 
 /// A cursor position in the document model (also the language's `Position`).
 pub use sw_core::value::Pos;
@@ -86,6 +86,9 @@ pub enum BlockKind {
     Error,
     /// The editable source of a cell.
     Source,
+    /// The code of a cell shown while it is not being edited (see
+    /// `toggle_code`): moving onto it opens its structure.
+    Code,
     /// A row of chips standing for consecutive cells without visible content.
     Chips,
     /// An empty line between two cells shown as blocks, where text can be
@@ -262,8 +265,12 @@ enum Shape {
     Block,
 }
 
-fn shape(engine: &Engine, cell: CellId, source: Option<&SourceView>, open: Option<&StructView>) -> Shape {
-    if source.is_some_and(|s| s.cell == cell) || open.is_some_and(|s| s.cell == cell) || !engine.cell_errors(cell).is_empty() {
+fn shape(engine: &Engine, cell: CellId, source: Option<&SourceView>, open: Option<&StructView>, shown: &[CellId]) -> Shape {
+    if source.is_some_and(|s| s.cell == cell)
+        || open.is_some_and(|s| s.cell == cell)
+        || !engine.cell_errors(cell).is_empty()
+        || shown.contains(&cell)
+    {
         return Shape::Block;
     }
     match engine.graph().get(cell) {
@@ -298,8 +305,15 @@ struct Builder {
 
 /// Builds the view of the engine's document. If `source` is open, that cell
 /// is shown as its editable source; if `open` is, that cell is shown as its
-/// structure, with `selected` (the main cursor's slot) given a stop.
-pub fn build(engine: &Engine, source: Option<&SourceView>, open: Option<&StructView>, selected: Option<Slot>) -> View {
+/// structure, with `selected` (the main cursor's slot) given a stop. The
+/// cells in `shown` show their code above their result.
+pub fn build(
+    engine: &Engine,
+    source: Option<&SourceView>,
+    open: Option<&StructView>,
+    selected: Option<Slot>,
+    shown: &[CellId],
+) -> View {
     let mut b = Builder::default();
     // Between two cells that are not prose (and at the ends of the document)
     // the cursor can stop, to start new text there.
@@ -310,30 +324,45 @@ pub fn build(engine: &Engine, source: Option<&SourceView>, open: Option<&StructV
             && !source.is_some_and(|s| s.cell == cell)
             && !open.is_some_and(|s| s.cell == cell);
         if !prose && !prev_prose {
-            b.gap(prev, shape(engine, cell, source, open));
+            b.gap(prev, shape(engine, cell, source, open, shown));
         }
         prev = Some(cell);
         prev_prose = prose;
         let errors = engine.cell_errors(cell);
         let error_text = (!errors.is_empty())
             .then(|| errors.iter().map(|d| engine.format_diagnostic(cell, d)).collect::<Vec<_>>().join("; "));
+        // A cell being edited shows its result below it, as it changes.
         if let Some(src) = source
             && src.cell == cell
         {
+            let ok = error_text.is_none();
             b.source(cell, src, error_text);
+            if ok {
+                b.result(engine, cell);
+            }
             continue;
         }
         if let Some(sv) = open
             && sv.cell == cell
         {
+            let ok = error_text.is_none();
             b.structure(engine, sv, selected, error_text);
+            if ok {
+                b.result(engine, cell);
+            }
             continue;
+        }
+        let code = shown.contains(&cell) && engine.prose_cell(cell).is_none();
+        if code {
+            b.code(engine, cell);
         }
         if let Some(text) = error_text {
             b.simple(BlockKind::Error, cell, text);
             continue;
         }
         match engine.graph().get(cell) {
+            // The code says what the chip would.
+            Node::LetItem(_) | Node::TypeItem(_) | Node::ImportItem(_) | Node::DirectiveItem(_) if code => {}
             Node::LetItem(binding) => b.chip(format!("let {}", binding.name), cell),
             Node::TypeItem(d) => b.chip(format!("type {}", d.name), cell),
             Node::ImportItem(i) => b.chip(
@@ -499,6 +528,51 @@ impl Builder {
         }
     }
 
+    /// The code of a cell, not being edited: a block of its own, with a stop
+    /// on the cell.
+    fn code(&mut self, engine: &Engine, cell: CellId) {
+        self.flush_any();
+        let proj = sw_syntax::project_item(engine.graph(), cell);
+        let block = self.view.blocks.len();
+        let kinds = char_kinds(&proj.text, &proj.highlights);
+        let runs = code_runs(&proj.text, |i| Style { code: true, computed: true, syntax: kinds[i], ..Style::default() });
+        let len = proj.text.chars().count();
+        self.view.stops.push(Stop { block, display: 0, pos: Pos::Cell(cell), cell });
+        self.view.computed.push(CellSpan { block, start: 0, end: len, cell });
+        self.view.blocks.push(ViewBlock { kind: BlockKind::Code, runs, len });
+    }
+
+    /// The result of an expression cell being edited, below its code: as it
+    /// shows in the document (or as an output, when it is not document
+    /// content). It is only shown: the cursor does not stop in it.
+    fn result(&mut self, engine: &Engine, cell: CellId) {
+        if !matches!(engine.graph().get(cell), Node::ExprItem(_)) {
+            return;
+        }
+        let Some(v) = engine.cell_value(cell) else { return };
+        self.flush_any();
+        let mut sub = Builder::default();
+        if sub.content(cell, v) {
+            sub.flush_any();
+        } else {
+            let ty = engine.cell_type(cell).map(|t| t.to_string()).unwrap_or_default();
+            let text = format!("{v} : {ty}");
+            let len = text.chars().count();
+            let style = Style { code: true, computed: true, ..Style::default() };
+            sub.view.blocks.push(ViewBlock { kind: BlockKind::Output, runs: vec![Run { text, style }], len });
+        }
+        // Its buttons still work; its text is not a place for the cursor.
+        let offset = self.view.actions.len();
+        self.view.actions.extend(sub.view.actions);
+        for mut block in sub.view.blocks {
+            for run in &mut block.runs {
+                run.style.button = run.style.button.map(|i| i + offset);
+                run.style.computed = true;
+            }
+            self.view.blocks.push(block);
+        }
+    }
+
     /// A block with a single run and one stop at its start.
     fn simple(&mut self, kind: BlockKind, cell: CellId, text: String) {
         self.flush_any();
@@ -543,7 +617,21 @@ impl Builder {
         let cell = sv.cell;
         let proj = sw_syntax::project_item(g, cell);
         let block = self.view.blocks.len();
-        let token = sv.token.as_ref().and_then(|t| Some((proj.spans.iter().find(|s| s.slot == t.slot).copied()?, t)));
+        // What is being typed that does not parse says so, over the cell's errors.
+        let errors = match sv.token.as_ref().and_then(|t| t.error.as_ref()) {
+            Some(e) => Some(format!("parse error: {e}")),
+            None => errors,
+        };
+        // A token typed next to its slot is shown there, not in its place.
+        let token = sv.token.as_ref().and_then(|t| {
+            let span = proj.spans.iter().find(|s| s.slot == t.slot).copied()?;
+            let span = match t.edge {
+                Some(Edge::Before) => sw_syntax::SlotSpan { end: span.start, ..span },
+                Some(Edge::After) => sw_syntax::SlotSpan { start: span.end, ..span },
+                None => span,
+            };
+            Some((span, t))
+        });
         // The text shown, and the display index of a byte offset of the projection.
         let chars = |s: &str| s.chars().count();
         let text = match token {
@@ -567,7 +655,9 @@ impl Builder {
                         n += 1;
                     }
                     stops.push(Stop { block, display: n, pos: Pos::Token(t.text.len()), cell });
-                    continue;
+                    if t.edge.is_none() {
+                        continue;
+                    }
                 }
                 // Inside the slot being replaced: not shown.
                 if span.start >= tok.start && span.end <= tok.end {
