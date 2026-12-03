@@ -250,8 +250,12 @@ impl Engine {
 
     /// Reads, parses and evaluates the document in the file `path`.
     pub fn open(path: &Path) -> Result<Engine, String> {
-        let src = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let dir = std::fs::canonicalize(path).ok().and_then(|p| p.parent().map(Path::to_path_buf));
+        let src = crate::files::read_text(path)?;
+        let dir = if crate::files::is_memory(path) {
+            None
+        } else {
+            std::fs::canonicalize(path).ok().and_then(|p| p.parent().map(Path::to_path_buf))
+        };
         Engine::load_in(&src, dir).map_err(|e| format!("{}:{e}", path.display()))
     }
 

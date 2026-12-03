@@ -71,6 +71,10 @@ pub fn key_of(path: &str, base: Option<&Path>) -> ModKey {
     if path == "builtin" {
         return ModKey::Builtin;
     }
+    // An anonymous document (see `files`): in memory, by its name.
+    if path.starts_with("mem:") {
+        return ModKey::File(PathBuf::from(if path.ends_with(".sw") { path.to_string() } else { format!("{path}.sw") }));
+    }
     let mut p = if path.starts_with('/') {
         PathBuf::from(path)
     } else if path.starts_with("./") || path.starts_with("../") {
@@ -96,7 +100,7 @@ pub fn source(key: &ModKey) -> Result<Source, String> {
     match key {
         ModKey::Root | ModKey::Builtin => Err(format!("{key} has no source")),
         ModKey::File(p) => {
-            let text = std::fs::read_to_string(p).map_err(|e| format!("cannot read module {}: {e}", p.display()))?;
+            let text = crate::files::read_text(p).map_err(|e| format!("cannot read module {e}"))?;
             Ok(Source { path: p.clone(), text })
         }
     }

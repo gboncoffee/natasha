@@ -14,8 +14,8 @@ This repository contains the language core and a first WYSIWYG window.
 title(1, /*O Software*/); /*
 O */; italic(/*software*/); /* quer automatizar tudo.*/
 
-key("F5", command("echo hello world"));
-button("Say hello world", command("echo hello world"));
+key("F5", command("echo hello world", ""));
+button("Say hello world", command("echo hello world", ""));
 ```
 
 renders as
@@ -301,7 +301,7 @@ Expression cells produce document content according to their value:
 * a non-empty `List` of those adds each element;
 * `()` adds nothing; any other value is shown as an output block (`3 : Int`).
 
-Evaluation is **pure**: `command("...")` builds an `Action` value; the host runs
+Evaluation is **pure**: `command("...", "")` builds an `Action` value; the host runs
 actions when the user presses the key or button.
 
 | Builtin | Type |
@@ -314,8 +314,7 @@ actions when the user presses the key or button.
 | `italic`, `bold`, `underline`, `strike` | `Inline -> Inline` |
 | `color`, `background` | `(Text, Inline) -> Inline` (`"#rrggbb"` or `"#rrggbbaa"`) |
 | `key`, `button` | `(Text, Action) -> Item` |
-| `command` | `Text -> Action` (run a shell command; the last line of its output shows in the status bar) |
-| `command_to` | `(Text, Text) -> Action` (run a shell command, writing its output to a file as it comes: a cell reading the file follows it live) |
+| `command` | `(Text, Text) -> Action` (run a shell command, writing its output to the file as it comes: a cell reading the file follows it live; `""`: the last line of the output shows in the status bar) |
 | `open_window` | `Doc -> Action` (edit a document in a new window) |
 | `inline_button` | `(Text, Action) -> Inline` (a button inside the text) |
 | `copy`, `cut`, `paste` | `() -> Action` |
@@ -355,6 +354,13 @@ The rich text builtins are only typography: fonts, sizes, styles and colors
 `std/hypertext` in terms of them, and the prelude gives every document its
 `title(level, body)` (a paragraph of large bold text) and `code(text)`
 (monospace, colored, on a lifted background).
+
+Files whose path starts with `mem:` (`mem:notes`, `mem:run/ls.log`) are
+**anonymous**: they live in memory, shared by every window, and are never
+written to disk. Otherwise they are files like any other: read, written,
+loaded, imported or edited as documents (saving an anonymous document keeps
+it in memory). `command("make", "mem:build")` with a cell reading
+`mem:build` shows the build's output as it runs.
 
 `read_file` runs while the document is evaluated, and the file becomes an
 input of the cell that read it, like a dependency: when the file changes on

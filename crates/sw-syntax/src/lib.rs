@@ -130,8 +130,8 @@ mod tests {
     const EXAMPLE: &str = r#"title(1, /*O Software*/); /*
 O */; italic(/*software*/); /* quer automatizar tudo.*/
 
-key("F5", command("echo hello world"));
-button("Say hello world", command("echo hello world"));
+key("F5", command("echo hello world", ""));
+button("Say hello world", command("echo hello world", ""));
 "#;
 
     fn roundtrip(src: &str) -> String {
@@ -151,8 +151,8 @@ button("Say hello world", command("echo hello world"));
         assert_eq!(
             printed,
             "title(1, /*O Software*/);\n/*\nO */\nitalic(/*software*/);\n/* quer automatizar tudo.*/\n\
-             key(\"F5\", command(\"echo hello world\"));\n\
-             button(\"Say hello world\", command(\"echo hello world\"));\n"
+             key(\"F5\", command(\"echo hello world\", \"\"));\n\
+             button(\"Say hello world\", command(\"echo hello world\", \"\"));\n"
         );
     }
 

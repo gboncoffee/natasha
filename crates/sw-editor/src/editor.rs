@@ -172,7 +172,7 @@ impl Editor {
 
     /// Opens a document; a file that does not exist yet is a new, empty one.
     pub fn open_or_new(path: &Path) -> Result<Editor, String> {
-        if path.exists() {
+        if sw_core::files::exists(path) {
             return Editor::open(path);
         }
         let engine = Engine::load_in("", path.parent().map(Path::to_path_buf)).map_err(|e| e.to_string())?;
@@ -516,7 +516,8 @@ impl Editor {
             }),
             Action::Either(a, b) => return self.exec(a, layout) || self.exec(b, layout),
             Action::Pass => {}
-            Action::Command(cmd) => self.command(cmd),
+            Action::Command(cmd, None) => self.command(cmd),
+            Action::Command(cmd, Some(path)) => self.command_to(cmd, path),
             Action::WriteFile(path, text) => self.write_file(path, text),
             Action::Export(path, backend) => match self.engine.export(&backend.0) {
                 Ok(text) => {
@@ -579,7 +580,6 @@ impl Editor {
                     self.delete(true);
                 }
             }
-            Action::CommandTo(cmd, path) => self.command_to(cmd, path),
             Action::Paste => {
                 if self.clipboard.is_empty() {
                     return false;
@@ -1631,7 +1631,7 @@ impl Editor {
     /// Enters another document (a file that does not exist yet is a new,
     /// empty document); this one is kept as it is until `return()`.
     fn visit(&mut self, path: &Path) {
-        let engine = if path.exists() {
+        let engine = if sw_core::files::exists(path) {
             Engine::open(path)
         } else {
             Ok(Engine::load_in("", path.parent().map(Path::to_path_buf)).expect("an empty document parses"))
@@ -1684,7 +1684,7 @@ impl Editor {
             self.status = "no file to save to".into();
             return;
         };
-        self.status = match std::fs::write(path, self.engine.source()) {
+        self.status = match sw_core::files::write(path, self.engine.source().as_bytes()) {
             Ok(()) => format!("saved {}", path.display()),
             Err(e) => format!("cannot save {}: {e}", path.display()),
         };
@@ -1694,24 +1694,22 @@ impl Editor {
     /// document's directory unless the module computing it made it absolute.
     fn write_file(&mut self, path: &str, text: &str) {
         let path = sw_core::files::resolve(self.engine.base_dir(), path);
-        self.status = match std::fs::write(&path, text.as_bytes()) {
+        self.status = match sw_core::files::write(&path, text.as_bytes()) {
             Ok(()) => format!("wrote {}", path.display()),
             Err(e) => format!("cannot write {}: {e}", path.display()),
         };
     }
 
     /// Runs a command in the background, writing its output to `path` as
-    /// it comes: what reads the file follows it.
+    /// it comes (an anonymous file, `mem:…`, stays in memory): what reads
+    /// the file follows it.
     fn command_to(&mut self, cmd: &str, path: &str) {
-        use std::io::{Read, Write};
+        use std::io::Read;
         let path = PathBuf::from(path);
-        let mut file = match std::fs::File::create(&path) {
-            Ok(f) => f,
-            Err(e) => {
-                self.status = format!("cannot write {}: {e}", path.display());
-                return;
-            }
-        };
+        if let Err(e) = sw_core::files::write(&path, b"") {
+            self.status = format!("cannot write {}: {e}", path.display());
+            return;
+        }
         let child = std::process::Command::new("sh")
             .arg("-c")
             .arg(format!("exec 2>&1; {cmd}"))
@@ -1732,7 +1730,7 @@ impl Editor {
             let mut out = child.stdout.take().expect("piped");
             let mut buf = [0u8; 4096];
             while let Ok(n) = out.read(&mut buf) {
-                if n == 0 || file.write_all(&buf[..n]).and_then(|_| file.flush()).is_err() {
+                if n == 0 || sw_core::files::append(&path, &buf[..n]).is_err() {
                     break;
                 }
             }

@@ -365,3 +365,24 @@ fn handlers_load_documents_when_called() {
     assert!(e.call(&f, vec![sw_core::Value::Int(1)]).is_err());
     assert_eq!(e.call_loading(&f, vec![sw_core::Value::Int(1)]).unwrap().to_string(), "8");
 }
+
+#[test]
+fn anonymous_files_live_in_memory() {
+    use sw_core::files;
+    let p = std::path::Path::new("mem:test/notes");
+    files::write(p, b"one").unwrap();
+    let mut e = ok("let fs = import \"std/fs\";\nfs.read_or(\"mem:test/notes\", \"?\");");
+    assert_eq!(val(&e, 1), "\"one\"");
+    files::append(p, b" two").unwrap();
+    assert!(e.files_changed());
+    e.update();
+    assert_eq!(val(&e, 1), "\"one two\"");
+    assert!(!p.exists(), "never on disk");
+    // An anonymous document is loaded, imported or visited like a file.
+    let e = engine("let d = load(\"mem:test/doc\");\nlet n: Int = d.n;\nn;");
+    assert!(e.diagnostics().iter().any(|m| m.contains("cannot read module mem:test/doc.sw")), "{:?}", e.diagnostics());
+    files::write(std::path::Path::new("mem:test/doc.sw"), b"let n = 5;").unwrap();
+    let e = ok("let d = load(\"mem:test/doc\");\nlet n: Int = d.n;\nn;");
+    assert_eq!(val(&e, 2), "5");
+    assert_eq!(last("let m = import \"mem:test/doc\"; m.n + 1;"), "6");
+}

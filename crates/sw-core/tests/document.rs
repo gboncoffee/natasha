@@ -8,8 +8,8 @@ fn user_example_renders() {
     let e = ok(include_str!("../../../examples/hello.sw"));
     let doc = e.document();
     assert_eq!(doc.to_markdown(), "**O Software**\n\nO *software* quer automatizar tudo.");
-    assert_eq!(doc.key("F5"), Some(&Action::Command("echo hello world".into())));
-    assert_eq!(doc.button("Say hello world"), Some(&Action::Command("echo hello world".into())));
+    assert_eq!(doc.key("F5"), Some(&Action::Command("echo hello world".into(), None)));
+    assert_eq!(doc.button("Say hello world"), Some(&Action::Command("echo hello world".into(), None)));
 }
 
 #[test]

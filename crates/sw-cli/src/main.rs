@@ -142,11 +142,22 @@ fn run_action(e: &Engine, a: &Action) {
             Err(err) => println!("cannot export {path}: {err}"),
         },
         Action::Seq(xs) => xs.iter().for_each(|x| run_action(e, x)),
-        Action::Command(cmd) => {
+        Action::Command(cmd, None) => {
             println!("$ {cmd}");
             match std::process::Command::new("sh").arg("-c").arg(&**cmd).status() {
                 Ok(s) if !s.success() => println!("(exit status: {s})"),
                 Ok(_) => {}
+                Err(err) => println!("failed to run: {err}"),
+            }
+        }
+        Action::Command(cmd, Some(out)) => {
+            println!("$ {cmd} > {out}");
+            match std::process::Command::new("sh").arg("-c").arg(format!("exec 2>&1; {cmd}")).output() {
+                Ok(o) => {
+                    if let Err(err) = sw_core::files::write(std::path::Path::new(&**out), &o.stdout) {
+                        println!("cannot write {out}: {err}");
+                    }
+                }
                 Err(err) => println!("failed to run: {err}"),
             }
         }

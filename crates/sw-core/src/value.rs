@@ -130,8 +130,11 @@ impl fmt::Display for Motion {
 /// Something the host should do. Evaluation is pure: actions are data.
 #[derive(Clone, Debug, PartialEq, Hash)]
 pub enum Action {
-    /// Run a shell command.
-    Command(Rc<str>),
+    /// Run a shell command. Its output (standard output and error) is
+    /// written to the file, if any, as it comes (path made absolute like
+    /// `WriteFile`'s; `mem:` files are anonymous, in memory); without one its
+    /// last line shows in the status bar.
+    Command(Rc<str>, Option<Rc<str>>),
     /// Render the document with a backend (a function `List<Content> ->
     /// Text`) and write the result to a file (path made absolute like
     /// `WriteFile`'s).
@@ -193,9 +196,6 @@ pub enum Action {
     Copy,
     Cut,
     Paste,
-    /// Run a shell command, writing its output (standard output and error)
-    /// to a file as it comes (paths absolute like `WriteFile`'s).
-    CommandTo(Rc<str>, Rc<str>),
     /// Edit a document (a file, absolute) in a new window.
     OpenWindow(Rc<std::path::Path>),
 }
@@ -558,7 +558,10 @@ impl fmt::Display for Inline {
 impl fmt::Display for Action {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let name = match self {
-            Action::Command(c) => return write!(f, "command({})", sw_syntax::escape_str(c)),
+            Action::Command(c, out) => {
+                let out = out.as_deref().unwrap_or("");
+                return write!(f, "command({}, {})", sw_syntax::escape_str(c), sw_syntax::escape_str(out));
+            }
             Action::Export(p, b) => return write!(f, "export({}, {})", sw_syntax::escape_str(p), b.0),
             Action::Insert(t) => return write!(f, "insert({})", sw_syntax::escape_str(t)),
             Action::WriteFile(p, t) => {
@@ -600,7 +603,6 @@ impl fmt::Display for Action {
             Action::Copy => "copy",
             Action::Cut => "cut",
             Action::Paste => "paste",
-            Action::CommandTo(c, p) => return write!(f, "command_to({}, {})", sw_syntax::escape_str(c), sw_syntax::escape_str(p)),
             Action::OpenWindow(p) => return write!(f, "open_window(load({}))", sw_syntax::escape_str(&p.to_string_lossy())),
         };
         write!(f, "{name}()")

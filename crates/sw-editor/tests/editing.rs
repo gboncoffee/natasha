@@ -621,7 +621,7 @@ fn command_output_is_written_as_it_comes() {
     let dir = std::env::temp_dir().join(format!("sw-editor-cmd-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let doc = dir.join("doc.sw");
-    std::fs::write(&doc, "let fs = import \"std/fs\";\nbutton(\"Run\", command_to(\"echo one; sleep 0.3; echo two >&2\", \"out.log\"));\ncode(fs.read_or(\"out.log\", \"\"));\n").unwrap();
+    std::fs::write(&doc, "let fs = import \"std/fs\";\nbutton(\"Run\", command(\"echo one; sleep 0.3; echo two >&2\", \"out.log\"));\ncode(fs.read_or(\"out.log\", \"\"));\n").unwrap();
     let mut e = Editor::open(&doc).unwrap();
     assert!(e.click("Run", &NoLayout));
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -640,6 +640,24 @@ fn command_output_is_written_as_it_comes() {
     }
     assert!(seen_one, "the output shows before the command ends");
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn running_a_command_in_a_window_of_its_own() {
+    let mut e = std_editor("let ui = import \"std/ui\";\nbutton(\"Run\", ui.run(\"echo out-of-ls\"));");
+    assert!(e.click("Run", &NoLayout));
+    assert_eq!(e.new_windows.len(), 1);
+    let path = e.new_windows[0].clone();
+    assert!(path.to_string_lossy().starts_with("mem:run/"), "{path:?}");
+    let mut w = Editor::open_or_new(&path).unwrap();
+    assert!(w.engine.diagnostics().is_empty(), "{:?}", w.engine.diagnostics());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !w.view().plain().contains("out-of-ls") {
+        assert!(std::time::Instant::now() < deadline, "{}", w.view().plain());
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        w.poll();
+    }
+    assert!(w.view().plain().contains("Run again"));
 }
 
 // ------------------------------------------------------- structural editing

@@ -29,7 +29,7 @@ let output_document = fn(cmd, log)
     "let fs = import \"std/fs\";",
     "let ui = import \"std/ui\";",
     "title(1, code(" ++ literal("$ " ++ cmd) ++ "));",
-    "ui.button(\"Run again\", command_to(" ++ literal(cmd) ++ ", " ++ literal(log) ++ "));",
+    "ui.button(\"Run again\", command(" ++ literal(cmd) ++ ", " ++ literal(log) ++ "));",
     "/* */",
     "ui.button(\"Close\", quit());",
     "/*\n\n*/",
@@ -38,14 +38,14 @@ let output_document = fn(cmd, log)
   ])
 end;
 
-/*The action of running a shell command and showing its output, live, in a new window: a document of its own in /tmp, that can run the command again.*/
+/*The action of running a shell command and showing its output, live, in a new window: an anonymous document (in memory, never saved unless written somewhere), that can run the command again.*/
 let run = fn(cmd)
-  let base = "/tmp/sw-run-" ++ slug(cmd) in
+  let base = "mem:run/" ++ slug(cmd) in
   let log = base ++ ".log" in
   let doc = base ++ ".sw" in
   builtin.seq([
     builtin.write_file(doc, output_document(cmd, log)),
-    builtin.command_to(cmd, log),
+    builtin.command(cmd, log),
     builtin.open_window(builtin.load(doc))
   ])
 end;
