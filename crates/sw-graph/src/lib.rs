@@ -18,6 +18,7 @@ new_key_type! {
 /// A `let` binding (top-level definition or local `let ... in`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Binding {
+    /// Empty: a hole, still to be named.
     pub name: String,
     pub rec: bool,
     /// Optional type annotation (a type node).
@@ -28,6 +29,7 @@ pub struct Binding {
 /// A function parameter.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Param {
+    /// Empty: a hole, still to be named.
     pub name: String,
     /// Optional type annotation (a type node).
     pub ann: Option<NodeId>,
@@ -191,6 +193,10 @@ pub enum Node {
     Quote(NodeId),
     Splice(NodeId),
 
+    /// An empty place still to be filled (printed `?`). Holes stand for an
+    /// expression, a pattern or a type, depending on where they are.
+    Hole,
+
     // ---- patterns ----
     PWild,
     PVar(String),
@@ -265,6 +271,7 @@ impl Node {
             | Node::Unit
             | Node::Prose(_)
             | Node::Var(_)
+            | Node::Hole
             | Node::PWild
             | Node::PVar(_)
             | Node::PInt(_)
@@ -285,6 +292,19 @@ impl Node {
             Node::LetItem(_) | Node::TypeItem(_) | Node::ExprItem(_) | Node::ImportItem(_) | Node::DirectiveItem(_)
         )
     }
+}
+
+/// A place of the graph that can be selected and filled while editing:
+/// a node, or a name that is part of a node (a binder).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Slot {
+    Node(NodeId),
+    /// The `index`-th name of a node: the name of a `let` binding
+    /// ([`Node::LetItem`], [`Node::LetIn`]: index 0), of a function
+    /// parameter ([`Node::Fn`]), or of an import ([`Node::ImportItem`]: the
+    /// module's path, 0; its alias, 1; the names it brings, from 2). An empty
+    /// name is a hole.
+    Name(NodeId, usize),
 }
 
 /// An edit of the graph. Every modification is expressed as replacing the

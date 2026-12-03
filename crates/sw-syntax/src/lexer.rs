@@ -75,11 +75,13 @@ pub struct Token {
     pub tok: Tok,
     /// Byte offset in the source.
     pub pos: usize,
+    /// Byte offset of its end.
+    pub end: usize,
 }
 
 const SYMBOLS: &[&str] = &[
     "=>", "->", "==", "!=", "<=", ">=", "&&", "||", "++", "(", ")", "{", "}", "[", "]", ",", ";",
-    ":", "=", "|", "+", "-", "*", "/", "<", ">", "!",
+    ":", "=", "|", "+", "-", "*", "/", "<", ">", "!", "?",
 ];
 
 pub fn tokenize(src: &str) -> Result<Vec<Token>, ParseError> {
@@ -116,7 +118,7 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, ParseError> {
                 text.push(ch);
                 i += ch.len_utf8();
             }
-            out.push(Token { tok: Tok::Prose(text), pos: start });
+            out.push(Token { tok: Tok::Prose(text), pos: start, end: i });
             continue;
         }
         if c == b'"' {
@@ -143,7 +145,7 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, ParseError> {
                     other => text.push(other),
                 }
             }
-            out.push(Token { tok: Tok::Str(text), pos: start });
+            out.push(Token { tok: Tok::Str(text), pos: start, end: i });
             continue;
         }
         if c.is_ascii_digit() {
@@ -153,7 +155,7 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, ParseError> {
             let n = src[start..i]
                 .parse::<i64>()
                 .map_err(|_| ParseError::at(src, start, "integer literal too large"))?;
-            out.push(Token { tok: Tok::Int(n), pos: start });
+            out.push(Token { tok: Tok::Int(n), pos: start, end: i });
             continue;
         }
         if c == b'#' && bytes.get(i + 1).is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_') {
@@ -161,7 +163,7 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, ParseError> {
             while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
                 i += 1;
             }
-            out.push(Token { tok: Tok::Directive(src[start + 1..i].to_string()), pos: start });
+            out.push(Token { tok: Tok::Directive(src[start + 1..i].to_string()), pos: start, end: i });
             continue;
         }
         if c.is_ascii_alphabetic() || c == b'_' {
@@ -192,7 +194,7 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, ParseError> {
             } else {
                 Tok::Lower(word.to_string())
             };
-            out.push(Token { tok, pos: start });
+            out.push(Token { tok, pos: start, end: i });
             continue;
         }
         let Some(sym) = SYMBOLS.iter().find(|s| src[i..].starts_with(**s)) else {
@@ -200,8 +202,8 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, ParseError> {
             return Err(ParseError::at(src, i, format!("unexpected character `{ch}`")));
         };
         i += sym.len();
-        out.push(Token { tok: Tok::Sym(sym), pos: start });
+        out.push(Token { tok: Tok::Sym(sym), pos: start, end: i });
     }
-    out.push(Token { tok: Tok::Eof, pos: src.len() });
+    out.push(Token { tok: Tok::Eof, pos: src.len(), end: src.len() });
     Ok(out)
 }

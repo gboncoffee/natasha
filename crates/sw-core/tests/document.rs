@@ -124,3 +124,28 @@ fn motions_are_typed() {
     e.update();
     assert!(!e.diagnostics().is_empty());
 }
+
+#[test]
+fn expansions_are_items() {
+    let e = ok(r#"
+        [expansion("if", "if ? then ? else ?"), prose_expansion("it", "italic(/**/)")];
+        key("Tab", either(expand(), insert("  ")));
+    "#);
+    assert_eq!(ty(&e, 0), "List<Item>");
+    let doc = e.document();
+    let names: Vec<(String, bool)> = doc.expansions.iter().map(|x| (x.name.to_string(), x.prose)).collect();
+    assert_eq!(names, [("if".to_string(), false), ("it".to_string(), true)]);
+    assert_eq!(doc.key("Tab").unwrap().to_string(), r#"either(expand(), insert("  "))"#);
+}
+
+#[test]
+fn holes_are_errors_of_their_cell_only() {
+    let e = engine("let a = 1 + ?; let ? = 2; let b = fn(?) 1 end; match 1 with | ? => 0 end; let c: ? = 1; let d = 3;");
+    for i in 0..5 {
+        assert!(!e.cell_errors(e.items()[i]).is_empty(), "cell {i}");
+    }
+    assert_eq!(val(&e, 5), "3");
+    let d = e.diagnostics().join("\n");
+    assert!(d.contains("hole (`?`) is still to be filled"), "{d}");
+    assert!(d.contains("a name is still to be given"), "{d}");
+}

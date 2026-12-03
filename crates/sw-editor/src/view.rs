@@ -6,9 +6,11 @@ use std::rc::Rc;
 use sw_core::Engine;
 use sw_core::ir::CellId;
 use sw_core::value::{Block, Inline, Item, Origin, Value};
-use sw_graph::Node;
+use sw_graph::{Node, Slot};
+use sw_syntax::{Highlight, HighlightSpan};
 
 use crate::editor::SourceView;
+use crate::structure::{self, StructView};
 
 /// A cursor position in the document model (also the language's `Position`).
 pub use sw_core::value::Pos;
@@ -23,6 +25,39 @@ pub struct Style {
     pub chip: bool,
     /// Text computed by code (not editable in place).
     pub computed: bool,
+    /// What the text is, in code (open sources and structures).
+    pub syntax: Option<Highlight>,
+}
+
+/// The kind of each character of some code, from its highlight spans
+/// (byte offsets).
+fn char_kinds(text: &str, spans: &[HighlightSpan]) -> Vec<Option<Highlight>> {
+    let mut kinds = vec![None; text.chars().count()];
+    let mut spans = spans.iter().peekable();
+    for (i, (byte, _)) in text.char_indices().enumerate() {
+        while spans.peek().is_some_and(|h| h.end <= byte) {
+            spans.next();
+        }
+        if let Some(h) = spans.peek()
+            && h.start <= byte
+        {
+            kinds[i] = Some(h.kind);
+        }
+    }
+    kinds
+}
+
+/// Runs of code, one per change of style.
+fn code_runs(text: &str, style: impl Fn(usize) -> Style) -> Vec<Run> {
+    let mut runs: Vec<Run> = vec![];
+    for (i, ch) in text.chars().enumerate() {
+        let style = style(i);
+        match runs.last_mut() {
+            Some(r) if r.style == style => r.text.push(ch),
+            _ => runs.push(Run { text: ch.to_string(), style }),
+        }
+    }
+    runs
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -81,12 +116,27 @@ pub struct CellSpan {
     pub cell: CellId,
 }
 
+/// Characters `start..end` of a block show a slot of the cell open for
+/// structural editing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SlotRange {
+    pub block: usize,
+    pub start: usize,
+    pub end: usize,
+    pub slot: Slot,
+    /// A leaf (a name, a literal, a hole…: where the cursor stops), or the
+    /// token being typed.
+    pub leaf: bool,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct View {
     pub blocks: Vec<ViewBlock>,
     /// In document order.
     pub stops: Vec<Stop>,
     pub computed: Vec<CellSpan>,
+    /// Slots of the structural view, enclosing ones first.
+    pub slots: Vec<SlotRange>,
 }
 
 impl View {
@@ -121,7 +171,44 @@ impl View {
                 .map(|(i, _)| i),
             Pos::Cell(c) => self.stops.iter().position(|s| s.cell == c),
             Pos::Gap(_) => None,
+            Pos::Token(offset) => self
+                .stops
+                .iter()
+                .enumerate()
+                .filter_map(|(i, s)| match s.pos {
+                    Pos::Token(o) if o <= offset => Some((i, o)),
+                    _ => None,
+                })
+                .max_by_key(|(_, o)| *o)
+                .map(|(i, _)| i),
+            // A slot without a stop of its own: the first stop inside it.
+            Pos::Slot(slot) => {
+                let r = self.slot_range(slot)?;
+                self.stops.iter().position(|s| (s.block, s.display) >= (r.block, r.start))
+            }
         }
+    }
+
+    /// The node whose own text (a keyword, an operator, punctuation) is at a
+    /// position of the structural view, not one of its leaves: the innermost
+    /// slot containing it. `display` is a caret position: the character after
+    /// it counts, or the one before it when that one is a space.
+    pub fn slot_at(&self, block: usize, display: usize) -> Option<Slot> {
+        let text: Vec<char> = self.blocks.get(block)?.text().chars().collect();
+        let at = match text.get(display) {
+            Some(c) if !c.is_whitespace() => display,
+            _ => display.checked_sub(1).filter(|&i| text.get(i).is_some_and(|c| !c.is_whitespace()))?,
+        };
+        let inside = |r: &&SlotRange| r.block == block && r.start <= at && at < r.end;
+        if self.slots.iter().filter(inside).any(|r| r.leaf) {
+            return None;
+        }
+        self.slots.iter().filter(inside).min_by_key(|r| r.end - r.start).map(|r| r.slot)
+    }
+
+    /// Where a slot of the structural view is shown.
+    pub fn slot_range(&self, slot: Slot) -> Option<SlotRange> {
+        self.slots.iter().find(|r| r.slot == slot).copied()
     }
 
     /// The cell whose computed content is at a position (including the
@@ -149,8 +236,8 @@ enum Shape {
     Block,
 }
 
-fn shape(engine: &Engine, cell: CellId, source: Option<&SourceView>) -> Shape {
-    if source.is_some_and(|s| s.cell == cell) || !engine.cell_errors(cell).is_empty() {
+fn shape(engine: &Engine, cell: CellId, source: Option<&SourceView>, open: Option<&StructView>) -> Shape {
+    if source.is_some_and(|s| s.cell == cell) || open.is_some_and(|s| s.cell == cell) || !engine.cell_errors(cell).is_empty() {
         return Shape::Block;
     }
     match engine.graph().get(cell) {
@@ -184,17 +271,20 @@ struct Builder {
 }
 
 /// Builds the view of the engine's document. If `source` is open, that cell
-/// is shown as its editable source.
-pub fn build(engine: &Engine, source: Option<&SourceView>) -> View {
+/// is shown as its editable source; if `open` is, that cell is shown as its
+/// structure, with `selected` (the main cursor's slot) given a stop.
+pub fn build(engine: &Engine, source: Option<&SourceView>, open: Option<&StructView>, selected: Option<Slot>) -> View {
     let mut b = Builder::default();
     // Between two cells that are not prose (and at the ends of the document)
     // the cursor can stop, to start new text there.
     let mut prev: Option<CellId> = None;
     let mut prev_prose = false;
     for &cell in engine.items() {
-        let prose = engine.prose_cell(cell).is_some() && !source.is_some_and(|s| s.cell == cell);
+        let prose = engine.prose_cell(cell).is_some()
+            && !source.is_some_and(|s| s.cell == cell)
+            && !open.is_some_and(|s| s.cell == cell);
         if !prose && !prev_prose {
-            b.gap(prev, shape(engine, cell, source));
+            b.gap(prev, shape(engine, cell, source, open));
         }
         prev = Some(cell);
         prev_prose = prose;
@@ -205,6 +295,12 @@ pub fn build(engine: &Engine, source: Option<&SourceView>) -> View {
             && src.cell == cell
         {
             b.source(cell, src, error_text);
+            continue;
+        }
+        if let Some(sv) = open
+            && sv.cell == cell
+        {
+            b.structure(engine, sv, selected, error_text);
             continue;
         }
         if let Some(text) = error_text {
@@ -238,6 +334,7 @@ fn items_label(items: &[&Item]) -> String {
         [Item::Key(k, _)] => format!("key {k}"),
         [Item::Button(l, _)] => format!("button {l}"),
         [Item::Handler(_)] => "on_event".into(),
+        [Item::Expansion(e)] => format!("expansion {}", e.name),
         _ => format!("{} bindings", items.len()),
     }
 }
@@ -380,14 +477,88 @@ impl Builder {
             n += 1;
         }
         self.view.stops.push(Stop { block, display: n, pos: Pos::Source(src.buffer.len()), cell });
-        let style = Style { code: true, ..Style::default() };
-        self.view.blocks.push(ViewBlock { kind: BlockKind::Source, runs: vec![Run { text: src.buffer.clone(), style }], len: n });
+        let kinds = char_kinds(&src.buffer, &sw_syntax::highlight_text(&src.buffer));
+        let runs = code_runs(&src.buffer, |i| Style { code: true, syntax: kinds[i], ..Style::default() });
+        self.view.blocks.push(ViewBlock { kind: BlockKind::Source, runs, len: n });
         // Parse errors of the buffer, or errors of the cell's last valid version.
         let message = match (&src.error, errors) {
             (Some(e), _) => Some(format!("parse error: {e}")),
             (None, e) => e,
         };
         if let Some(text) = message {
+            let len = text.chars().count();
+            let style = Style { computed: true, ..Style::default() };
+            self.view.blocks.push(ViewBlock { kind: BlockKind::Error, runs: vec![Run { text, style }], len });
+        }
+    }
+
+    /// The cell open for structural editing: its projection, with a stop at
+    /// each leaf slot (and at the selected slot), the token being typed in
+    /// place of its slot, holes shown as chips.
+    fn structure(&mut self, engine: &Engine, sv: &StructView, selected: Option<Slot>, errors: Option<String>) {
+        self.flush_any();
+        let g = engine.graph();
+        let cell = sv.cell;
+        let proj = sw_syntax::project_item(g, cell);
+        let block = self.view.blocks.len();
+        let token = sv.token.as_ref().and_then(|t| Some((proj.spans.iter().find(|s| s.slot == t.slot).copied()?, t)));
+        // The text shown, and the display index of a byte offset of the projection.
+        let chars = |s: &str| s.chars().count();
+        let text = match token {
+            Some((span, t)) => format!("{}{}{}", &proj.text[..span.start], t.text, &proj.text[span.end..]),
+            None => proj.text.clone(),
+        };
+        let display = |off: usize| match token {
+            Some((span, t)) if off >= span.end => chars(&proj.text[..span.start]) + chars(&t.text) + chars(&proj.text[span.end..off]),
+            _ => chars(&proj.text[..off]),
+        };
+        let mut stops = vec![];
+        let mut holes = vec![];
+        for span in &proj.spans {
+            if let Some((tok, t)) = token {
+                if span.slot == tok.slot {
+                    let start = display(tok.start);
+                    self.view.slots.push(SlotRange { block, start, end: start + chars(&t.text), slot: span.slot, leaf: true });
+                    let mut n = start;
+                    for (byte, _) in t.text.char_indices() {
+                        stops.push(Stop { block, display: n, pos: Pos::Token(byte), cell });
+                        n += 1;
+                    }
+                    stops.push(Stop { block, display: n, pos: Pos::Token(t.text.len()), cell });
+                    continue;
+                }
+                // Inside the slot being replaced: not shown.
+                if span.start >= tok.start && span.end <= tok.end {
+                    continue;
+                }
+            }
+            let (start, end) = (display(span.start), display(span.end));
+            let leaf = structure::is_leaf(g, span.slot);
+            self.view.slots.push(SlotRange { block, start, end, slot: span.slot, leaf });
+            if structure::is_hole(g, span.slot) {
+                holes.push((start, end));
+            }
+            if structure::is_leaf(g, span.slot) || selected == Some(span.slot) {
+                stops.push(Stop { block, display: start, pos: Pos::Slot(span.slot), cell });
+            }
+        }
+        // Enclosing slots come first: a selected node's stop precedes the
+        // leaf starting at the same place.
+        stops.sort_by_key(|s| s.display);
+        self.view.stops.extend(stops);
+        // Kinds from the graph; the token being typed, from its text.
+        let mut kinds = char_kinds(&proj.text, &proj.highlights);
+        if let Some((span, t)) = token {
+            let (a, b) = (chars(&proj.text[..span.start]), chars(&proj.text[..span.end]));
+            kinds.splice(a..b, char_kinds(&t.text, &sw_syntax::highlight_text(&t.text)));
+        }
+        let runs = code_runs(&text, |i| {
+            let hole = holes.iter().any(|&(a, b)| a <= i && i < b);
+            Style { code: true, chip: hole, syntax: kinds.get(i).copied().flatten(), ..Style::default() }
+        });
+        let len = chars(&text);
+        self.view.blocks.push(ViewBlock { kind: BlockKind::Source, runs, len });
+        if let Some(text) = errors {
             let len = text.chars().count();
             let style = Style { computed: true, ..Style::default() };
             self.view.blocks.push(ViewBlock { kind: BlockKind::Error, runs: vec![Run { text, style }], len });
@@ -447,11 +618,15 @@ impl Layout {
     fn stop(&mut self, pos: Pos, cell: CellId) {
         let new = Stop { block: self.block, display: self.len, pos, cell };
         // Cell stops always count: they select a cell even where a text
-        // position is at the same place.
+        // position is at the same place. So do the ends of two different
+        // pieces of prose (plain text and italic text after it): the cursor
+        // can be in either, and an empty one is only reachable this way.
+        let other_prose = |a: Pos, b: Pos| matches!((a, b), (Pos::Prose { node: x, .. }, Pos::Prose { node: y, .. }) if x != y);
         if let Some(last) = self.stops.last_mut()
             && last.display == self.len
             && !matches!(pos, Pos::Cell(_) | Pos::Gap(_))
             && !matches!(last.pos, Pos::Cell(_) | Pos::Gap(_))
+            && !other_prose(last.pos, pos)
         {
             // Two stops at the same place: keep the earliest source position.
             if let (Pos::Prose { node: a, offset: x }, Pos::Prose { node: b, offset: y }) = (last.pos, pos)

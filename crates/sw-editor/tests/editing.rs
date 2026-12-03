@@ -5,14 +5,18 @@ use sw_editor::{BlockKind, Editor, NoLayout, Pos};
 
 const KEYS: &str = r#"
 let rec map = fn(f, xs) match xs with | [] => [] | Cons(x, r) => Cons(f(x), map(f, r)) end end;
-map(fn(c) key(c, insert(c)) end, chars("abcdefghijklmnopqrstuvwxyz é"));
+map(fn(c) key(c, insert(c)) end, chars("abcdefghijklmnopqrstuvwxyz é0123456789+?\\,().\""));
 [key("Enter", insert("\n")), key("Backspace", delete_backward()), key("Delete", delete_forward()),
  key("Left", move(Left)), key("Right", move(Right)), key("Up", move(Up)), key("Down", move(Down)),
  key("Home", move(LineStart)), key("End", move(LineEnd)),
  key("Shift+Left", extend(Left)), key("Shift+Right", extend(Right)), key("Shift+Home", extend(LineStart)),
  key("Shift+End", extend(LineEnd)), key("Alt+Down", add_cursor(Down)), key("Escape", single_cursor()),
  key("Ctrl+Z", undo()), key("Ctrl+Y", redo()), key("Ctrl+E", toggle_source()), key("Ctrl+Enter", new_code_cell()),
- key("Ctrl+Q", quit()), key("Ctrl+Home", move(DocStart)), key("Ctrl+End", move(DocEnd))];
+ key("Ctrl+Q", quit()), key("Ctrl+Home", move(DocStart)), key("Ctrl+End", move(DocEnd)),
+ key("Tab", either(expand(), insert("  "))), key("Ctrl+N", next_suggestion()), key("Ctrl+P", prev_suggestion()),
+ key("Ctrl+Up", select_parent()), key("Ctrl+U", unwrap()), key("Alt+Enter", add_sibling())];
+[expansion("let", "let ? = ?"), expansion("if", "if ? then ? else ?"), expansion("+", "? + ?"),
+ expansion("italic", "italic(?)"), prose_expansion("it", "italic(/**/)"), prose_expansion("bf", "bold(/**/)")];
 on_event((), fn(s, ev) match ev with
   | Click("Left", _, p) => (s, move(To(p)))
   | Click("Shift+Left", _, p) => (s, extend(To(p)))
@@ -42,6 +46,18 @@ fn typing(e: &mut Editor, text: &str) {
         let name = if c == '\n' { "Enter".to_string() } else { c.to_string() };
         keys(e, &[&name]);
     }
+}
+
+/// Text of the slot selected by the main cursor (structural editing).
+fn selected_text(e: &Editor) -> Option<String> {
+    let Some(Pos::Slot(slot)) = e.cursor() else { return None };
+    let r = e.view().slot_range(slot)?;
+    Some(e.view().blocks[r.block].text().chars().skip(r.start).take(r.end - r.start).collect())
+}
+
+/// Source of the item at `index`.
+fn item_source(e: &Editor, index: usize) -> String {
+    sw_syntax::print_item(e.engine.graph(), e.engine.items()[index])
 }
 
 /// First line of the view (the document content before the binding chips).
@@ -101,60 +117,65 @@ fn accented_characters() {
 }
 
 #[test]
-fn moving_onto_computed_text_edits_its_code() {
+fn moving_onto_computed_text_edits_its_structure() {
     let mut e = editor("/*a*/ show_inline(123) /*b*/");
     assert_eq!(first_line(&e), "a123b");
     keys(&mut e, &["Right", "Right"]);
-    // On the computed value: its source opens, the cursor at its start.
-    let src = e.source.as_ref().unwrap();
-    assert_eq!((src.cell, src.buffer.as_str()), (e.engine.items()[1], "show_inline(123);"));
-    assert_eq!(e.cursor(), Some(Pos::Source(0)));
-    keys(&mut e, &["End", "Right"]);
-    // Leaving the source closes it; the text after the value is edited.
-    assert!(e.source.is_none());
+    // On the computed value: its structure opens, its first slot selected.
+    assert_eq!(e.structure.as_ref().map(|s| s.cell), Some(e.engine.items()[1]));
+    assert_eq!(selected_text(&e).as_deref(), Some("show_inline"));
+    assert_eq!(text_blocks(&e)[1], "show_inline(123);");
+    keys(&mut e, &["End"]);
+    assert_eq!(selected_text(&e).as_deref(), Some("123"));
+    keys(&mut e, &["Right"]);
+    // Leaving the structure closes it; the text after the value is edited.
+    assert!(e.structure.is_none());
     typing(&mut e, "x");
     assert_eq!(first_line(&e), "a123xb");
-    // Coming back from the right enters the source at its end.
+    // Coming back from the right selects its last slot.
     keys(&mut e, &["Left", "Left"]);
-    assert_eq!(e.cursor(), Some(Pos::Source("show_inline(123);".len())));
+    assert_eq!(selected_text(&e).as_deref(), Some("123"));
     keys(&mut e, &["Home", "Left"]);
-    assert!(e.source.is_none());
+    assert!(e.structure.is_none());
 }
 
 #[test]
-fn clicking_computed_text_opens_its_source() {
+fn clicking_computed_text_opens_its_structure() {
     let mut e = editor("/*a*/ show_inline(123) /*b*/");
     // "a123b": a click on the "2".
     e.pointer("Left", 1, 0, 2, &NoLayout);
-    assert_eq!(e.source.as_ref().map(|s| s.cell), Some(e.engine.items()[1]));
+    assert_eq!(e.structure.as_ref().map(|s| s.cell), Some(e.engine.items()[1]));
     // A click on prose closes it again.
     let b = e.view().plain().lines().position(|l| l.contains('b')).unwrap();
     let col = e.view().blocks[b].text().find('b').unwrap();
     e.pointer("Left", 1, b, col + 1, &NoLayout);
-    assert!(e.source.is_none());
+    assert!(e.structure.is_none());
     assert_eq!(first_line(&e), "a123b");
 }
 
 #[test]
 fn closing_a_source_puts_the_cursor_after_the_cell() {
-    // Followed by prose: at its start.
+    // Followed by prose: at its start. Ctrl+E goes from the structure to
+    // the text, and closes the text.
     let mut e = editor("/*a*/ show_inline(123) /*b*/");
     keys(&mut e, &["Right", "Right", "Ctrl+E"]);
-    assert!(e.source.is_none());
+    assert_eq!(e.source.as_ref().map(|s| s.buffer.as_str()), Some("show_inline(123);"));
+    keys(&mut e, &["Ctrl+E"]);
+    assert!(e.source.is_none() && e.structure.is_none());
     let Some(Pos::Prose { offset: 0, .. }) = e.cursor() else { panic!("{:?}", e.cursor()) };
     typing(&mut e, "x");
     assert_eq!(first_line(&e), "a123xb");
 
     // Followed by code: in the gap after it.
     let mut e = editor("let a = 1; let b = 2;");
-    keys(&mut e, &["Right", "Ctrl+E"]);
+    keys(&mut e, &["Right", "Ctrl+E", "Ctrl+E"]);
     assert_eq!(e.cursor(), Some(Pos::Gap(Some(e.engine.items()[0]))));
     typing(&mut e, "x");
     assert!(e.engine.source().starts_with("let a = 1;\n/*x*/\nlet b = 2;\n"), "{}", e.engine.source());
 
     // A removed (empty) cell: where it was.
     let mut e = editor("let a = 1; let b = 2;");
-    keys(&mut e, &["Right", "End", "Shift+Home", "Backspace", "Ctrl+E"]);
+    keys(&mut e, &["Right", "Ctrl+E", "End", "Shift+Home", "Backspace", "Ctrl+E"]);
     assert!(e.engine.source().starts_with("let b = 2;"), "{}", e.engine.source());
     assert_eq!(e.cursor(), Some(Pos::Gap(None)));
 }
@@ -166,7 +187,8 @@ fn new_code_cell_without_cursor_goes_at_the_end() {
     let n = e.engine.items().len();
     keys(&mut e, &["Ctrl+Enter"]);
     assert_eq!(e.engine.items().len(), n + 1);
-    assert_eq!(e.source.as_ref().map(|s| s.cell), e.engine.items().last().copied());
+    assert_eq!(e.structure.as_ref().map(|s| s.cell), e.engine.items().last().copied());
+    assert_eq!(selected_text(&e).as_deref(), Some("?"));
     // Closing it empty removes it again.
     keys(&mut e, &["Ctrl+E"]);
     assert_eq!(e.engine.items().len(), n);
@@ -217,8 +239,8 @@ fn text_typed_in_a_gap_before_prose_joins_it() {
 fn source_editing_is_live() {
     let mut e = editor("let n = 5;\n/*Value: */ show_inline(n * 2)");
     assert_eq!(text_blocks(&e)[..2], [" let n ", "Value: 10"]);
-    // From the gap at the start, onto the chip of `let n = 5;`: its source opens.
-    keys(&mut e, &["Right"]);
+    // From the gap at the start, onto the chip of `let n = 5;`, then its text.
+    keys(&mut e, &["Right", "Ctrl+E"]);
     assert_eq!(e.source.as_ref().unwrap().buffer, "let n = 5;");
     keys(&mut e, &["End", "Left", "Backspace"]);
     // `let n = ;` does not parse: the graph keeps the last valid version.
@@ -380,8 +402,8 @@ fn adjacent_prose_cells_are_merged() {
     // When removing the code between them, as one undo step.
     let mut e = editor("/*a*/ let x = 1; /*b*/");
     keys(&mut e, &["End", "Right"]);
-    assert!(e.source.is_some());
-    keys(&mut e, &["End", "Shift+Home", "Backspace", "Ctrl+E"]);
+    assert!(e.structure.is_some());
+    keys(&mut e, &["Ctrl+E", "End", "Shift+Home", "Backspace", "Ctrl+E"]);
     assert!(e.engine.source().starts_with("/*ab*/\n"), "{}", e.engine.source());
     assert_eq!(e.cursor(), Some(Pos::Prose { node: prose_node(&e, 0), offset: 1 }));
     keys(&mut e, &["Ctrl+Z"]);
@@ -389,7 +411,7 @@ fn adjacent_prose_cells_are_merged() {
 
     // When typing after a code cell that precedes prose: the text joins it.
     let mut e = editor("let x = 1;\n/*b*/");
-    keys(&mut e, &["Right", "Ctrl+E"]);
+    keys(&mut e, &["Right", "Ctrl+E", "Ctrl+E"]);
     typing(&mut e, "a");
     typing(&mut e, "c");
     assert!(e.engine.source().starts_with("let x = 1;\n/*acb*/\n"), "{}", e.engine.source());
@@ -431,9 +453,9 @@ fn documents_open_without_a_cursor() {
 fn removing_the_cursor_closes_the_source() {
     let mut e = editor("let x = 1;");
     keys(&mut e, &["Right"]);
-    assert!(e.source.is_some());
+    assert!(e.structure.is_some());
     e.pointer_outside("Left", 1, &NoLayout);
-    assert!(e.source.is_none());
+    assert!(e.structure.is_none());
     assert_eq!(e.cursor(), None);
     assert!(e.engine.source().starts_with("let x = 1;"));
 }
@@ -479,4 +501,225 @@ fn write_file_writes_utf8_next_to_the_document() {
     assert!(e.click("Write", &NoLayout));
     assert_eq!(std::fs::read(dir.join("out.txt")).unwrap(), "olá 😀".as_bytes());
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+// ------------------------------------------------------- structural editing
+
+#[test]
+fn expansions_build_code_slot_by_slot() {
+    let mut e = editor("/*x*/");
+    keys(&mut e, &["End", "Ctrl+Enter"]);
+    let cell = e.engine.items()[1];
+    typing(&mut e, "le");
+    assert_eq!(e.suggestions().iter().map(|x| x.name.to_string()).collect::<Vec<_>>(), ["let"]);
+    keys(&mut e, &["Tab"]);
+    assert_eq!(item_source(&e, 1), "let ? = ?;");
+    assert_eq!(e.cursor(), Some(Pos::Slot(sw_graph::Slot::Name(cell, 0))));
+    typing(&mut e, "n");
+    keys(&mut e, &["Right"]);
+    assert_eq!(item_source(&e, 1), "let n = ?;");
+    assert_eq!(selected_text(&e).as_deref(), Some("?"));
+    typing(&mut e, "if");
+    keys(&mut e, &["Tab"]);
+    assert_eq!(item_source(&e, 1), "let n = if ? then\n  ?\nelse\n  ?;");
+    typing(&mut e, "1 ");
+    keys(&mut e, &["Right"]);
+    // Leaving a slot commits what was typed, read as code of the slot's kind.
+    typing(&mut e, "2");
+    keys(&mut e, &["Right"]);
+    typing(&mut e, "3");
+    keys(&mut e, &["Enter"]);
+    assert_eq!(item_source(&e, 1), "let n = if 1 then\n  2\nelse\n  3;");
+    assert_eq!(selected_text(&e).as_deref(), Some("3"));
+    // Each step undoes alone.
+    keys(&mut e, &["Ctrl+Z"]);
+    assert_eq!(item_source(&e, 1), "let n = if 1 then\n  2\nelse\n  ?;");
+    keys(&mut e, &["Ctrl+Z", "Ctrl+Z", "Ctrl+Z"]);
+    assert_eq!(item_source(&e, 1), "let n = ?;");
+    // Holes are errors of their cell, shown in place.
+    assert!(e.view().plain().contains("still to be filled"), "{}", e.view().plain());
+}
+
+#[test]
+fn typed_code_is_parsed_into_the_slot() {
+    let mut e = editor("/*x*/");
+    keys(&mut e, &["End", "Ctrl+Enter"]);
+    typing(&mut e, "f(1, ?)");
+    keys(&mut e, &["Enter"]);
+    assert_eq!(item_source(&e, 1), "f(1, ?);");
+    // The first hole of what was typed is selected.
+    assert_eq!(selected_text(&e).as_deref(), Some("?"));
+    typing(&mut e, "(2");
+    keys(&mut e, &["Enter"]);
+    // Something that does not parse is not committed.
+    assert_eq!(item_source(&e, 1), "f(1, ?);");
+    assert!(e.status.contains("(2"), "{}", e.status);
+}
+
+#[test]
+fn expanding_a_selected_node_wraps_it() {
+    let mut e = editor("let x = 5;");
+    keys(&mut e, &["Right", "Right"]);
+    assert_eq!(selected_text(&e).as_deref(), Some("5"));
+    typing(&mut e, "+");
+    keys(&mut e, &["Tab"]);
+    assert_eq!(item_source(&e, 0), "let x = 5 + ?;");
+    typing(&mut e, "1");
+    keys(&mut e, &["Ctrl+Up"]);
+    assert_eq!(item_source(&e, 0), "let x = 5 + 1;");
+    assert_eq!(selected_text(&e).as_deref(), Some("5 + 1"));
+    // Deleting a node leaves a hole; deleting the hole selects its parent.
+    keys(&mut e, &["Backspace"]);
+    assert_eq!(item_source(&e, 0), "let x = ?;");
+    keys(&mut e, &["Backspace"]);
+    assert_eq!(selected_text(&e).as_deref(), Some("let x = ?;"));
+    // Deleting the whole cell removes it.
+    let n = e.engine.items().len();
+    keys(&mut e, &["Backspace"]);
+    assert_eq!(e.engine.items().len(), n - 1);
+    assert!(e.structure.is_none());
+}
+
+#[test]
+fn suggestions_can_be_chosen_and_siblings_added() {
+    let mut e = editor("/*x*/");
+    keys(&mut e, &["End", "Ctrl+Enter"]);
+    typing(&mut e, "i");
+    let names: Vec<String> = e.suggestions().iter().map(|x| x.name.to_string()).collect();
+    assert_eq!(names, ["if", "italic"]);
+    keys(&mut e, &["Ctrl+N", "Tab"]);
+    assert_eq!(item_source(&e, 1), "italic(?);");
+    typing(&mut e, "a");
+    keys(&mut e, &["Alt+Enter"]);
+    assert_eq!(item_source(&e, 1), "italic(a, ?);");
+    // An empty hole in a list goes away.
+    keys(&mut e, &["Backspace"]);
+    assert_eq!(item_source(&e, 1), "italic(a);");
+}
+
+#[test]
+fn prose_expansions_split_the_text() {
+    let mut e = editor("/*ab*/");
+    keys(&mut e, &["End"]);
+    typing(&mut e, "\\i");
+    assert_eq!(e.suggestions().iter().map(|x| x.name.to_string()).collect::<Vec<_>>(), ["it"]);
+    keys(&mut e, &["Tab"]);
+    assert!(e.engine.source().starts_with("/*ab*/\nitalic(/**/);\n"), "{}", e.engine.source());
+    typing(&mut e, "cd");
+    assert!(e.engine.source().starts_with("/*ab*/\nitalic(/*cd*/);\n"), "{}", e.engine.source());
+    assert_eq!(first_line(&e), "abcd");
+    let italic: Vec<bool> = e.view().blocks[0].runs.iter().map(|r| r.style.italic).collect();
+    assert_eq!(italic, [false, true]);
+    // Unwrapping makes it plain text again, merged with the text before.
+    keys(&mut e, &["Ctrl+U"]);
+    assert!(e.engine.source().starts_with("/*abcd*/\n"), "{}", e.engine.source());
+    typing(&mut e, "e");
+    assert_eq!(first_line(&e), "abcde");
+    keys(&mut e, &["Ctrl+Z", "Ctrl+Z"]);
+    assert!(e.engine.source().starts_with("/*ab*/\nitalic(/*cd*/);\n"), "{}", e.engine.source());
+
+    // In the middle of the text: the text after it is a cell of its own.
+    let mut e = editor("/*xy*/");
+    keys(&mut e, &["Home", "Right"]);
+    typing(&mut e, "\\bf");
+    keys(&mut e, &["Tab"]);
+    typing(&mut e, "q");
+    assert!(e.engine.source().starts_with("/*x*/\nbold(/*q*/);\n/*y*/\n"), "{}", e.engine.source());
+
+    // Without a matching expansion, Tab does what it did.
+    let mut e = editor("/*xy*/");
+    keys(&mut e, &["End"]);
+    typing(&mut e, "\\zz");
+    keys(&mut e, &["Tab"]);
+    assert!(e.engine.source().starts_with("/*xy\\\\zz  */"), "{}", e.engine.source());
+}
+
+#[test]
+fn prose_expansions_inside_code() {
+    let mut e = editor("title(1, /*ab*/)");
+    keys(&mut e, &["Right", "Right"]);
+    typing(&mut e, "\\it");
+    keys(&mut e, &["Tab"]);
+    typing(&mut e, "z");
+    assert!(e.engine.source().starts_with("title(1, cat([/*a*/, italic(/*z*/), /*b*/]));"), "{}", e.engine.source());
+    assert_eq!(first_line(&e), "azb");
+}
+
+#[test]
+fn code_is_colored_by_kind() {
+    use sw_editor::Highlight;
+    let kind_of = |e: &Editor, word: &str| -> Option<Highlight> {
+        let block = e.view().blocks.iter().find(|b| b.kind == BlockKind::Source).unwrap();
+        block.runs.iter().find(|r| r.text == word).and_then(|r| r.style.syntax)
+    };
+    let mut e = editor("let x = if true then 1 else 2;");
+    // The structure: kinds from the graph.
+    keys(&mut e, &["Right"]);
+    assert_eq!(kind_of(&e, "let"), Some(Highlight::Keyword));
+    assert_eq!(kind_of(&e, "x"), Some(Highlight::Definition));
+    assert_eq!(kind_of(&e, "true"), Some(Highlight::Constant));
+    keys(&mut e, &["Right", "Right", "Right", "Backspace"]);
+    assert_eq!(kind_of(&e, "?"), Some(Highlight::Hole));
+    // What is typed into a slot is colored as it is typed.
+    typing(&mut e, "\"s\"");
+    assert_eq!(kind_of(&e, "\"s\""), Some(Highlight::String));
+    // The text source: kinds from its tokens.
+    keys(&mut e, &["Ctrl+E"]);
+    assert!(e.source.is_some());
+    assert_eq!(kind_of(&e, "then"), Some(Highlight::Keyword));
+    assert_eq!(kind_of(&e, "\"s\""), Some(Highlight::String));
+}
+
+#[test]
+fn clicking_a_keyword_selects_its_node() {
+    let mut e = editor("let x = if true then 1 else 2;");
+    keys(&mut e, &["Right"]);
+    let block = e.view().blocks.iter().position(|b| b.kind == BlockKind::Source).unwrap();
+    let text = e.view().blocks[block].text();
+    let col = |word: &str| text.find(word).unwrap();
+    // On `let` (its start or its end): the whole definition.
+    e.pointer("Left", 1, block, col("let") + 1, &NoLayout);
+    assert_eq!(selected_text(&e).as_deref(), Some(text.as_str()));
+    e.pointer("Left", 1, block, col("let") + 3, &NoLayout);
+    assert_eq!(selected_text(&e).as_deref(), Some(text.as_str()));
+    // On `else`: the conditional.
+    e.pointer("Left", 1, block, col("else"), &NoLayout);
+    assert_eq!(selected_text(&e).as_deref(), Some(&text[col("if")..text.len() - 1]));
+    // On a leaf: the leaf, as before.
+    e.pointer("Left", 1, block, col("true"), &NoLayout);
+    assert_eq!(selected_text(&e).as_deref(), Some("true"));
+    // The selected definition can be replaced by typing over it.
+    e.pointer("Left", 1, block, col("let"), &NoLayout);
+    typing(&mut e, "f(1)");
+    keys(&mut e, &["Enter"]);
+    assert_eq!(item_source(&e, 0), "f(1);");
+}
+
+#[test]
+fn the_names_of_an_import_are_slots() {
+    let mut e = editor("import std.list as l (map, filter);");
+    keys(&mut e, &["Right"]);
+    assert_eq!(selected_text(&e).as_deref(), Some("std.list"));
+    keys(&mut e, &["Right"]);
+    assert_eq!(selected_text(&e).as_deref(), Some("l"));
+    keys(&mut e, &["Right", "Right"]);
+    assert_eq!(selected_text(&e).as_deref(), Some("filter"));
+    // A name can be retyped; an imported name deleted.
+    keys(&mut e, &["Backspace"]);
+    assert_eq!(item_source(&e, 0), "import std.list as l (map);");
+    // Clicking the module's name selects it; clicking `import`, the item.
+    let block = e.view().blocks.iter().position(|b| b.kind == BlockKind::Source).unwrap();
+    let text = e.view().blocks[block].text();
+    e.pointer("Left", 1, block, text.find("list").unwrap(), &NoLayout);
+    assert_eq!(selected_text(&e).as_deref(), Some("std.list"));
+    typing(&mut e, "std.text");
+    keys(&mut e, &["Enter"]);
+    assert_eq!(item_source(&e, 0), "import std.text as l (map);");
+    e.pointer("Left", 1, block, 1, &NoLayout);
+    assert_eq!(selected_text(&e).as_deref(), Some("import std.text as l (map);"));
+    // A path that is not one is refused.
+    e.pointer("Left", 1, block, text.find("std").unwrap(), &NoLayout);
+    typing(&mut e, "9");
+    keys(&mut e, &["Enter"]);
+    assert_eq!(item_source(&e, 0), "import std.text as l (map);");
 }

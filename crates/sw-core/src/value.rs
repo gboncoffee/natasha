@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use rustc_hash::FxHasher;
 
-use sw_graph::NodeId;
+use sw_graph::{NodeId, Slot};
 
 use crate::builtins::Builtin;
 use crate::eval::Closure;
@@ -49,6 +49,10 @@ pub enum Pos {
     /// Between two cells, right after the given one (`None`: at the start of
     /// the document). Typing there creates a prose cell.
     Gap(Option<NodeId>),
+    /// On a slot (a node or a name) of the cell open for structural editing.
+    Slot(Slot),
+    /// Inside the text being typed into a slot, at a byte offset.
+    Token(usize),
 }
 
 /// Where a cursor goes (the `Motion` type of the language).
@@ -130,8 +134,36 @@ pub enum Action {
     Quit,
     /// Show or hide the source of the cell at the cursor.
     ToggleSource,
-    /// Insert an empty code cell after the cursor and show its source.
+    /// Insert an empty code cell (a hole) after the cursor and select it.
     NewCodeCell,
+    /// Accept the selected suggestion: expand what was typed (a word in a
+    /// slot of code, or `\word` in prose) with its expansion.
+    Expand,
+    /// Select the next (or previous) suggestion.
+    NextSuggestion,
+    PrevSuggestion,
+    /// Select the node enclosing the selected one (structural code editing).
+    SelectParent,
+    /// Replace the call enclosing the cursor with its argument holding the
+    /// cursor (`italic(/*x*/)` becomes `/*x*/`).
+    Unwrap,
+    /// Insert a hole after the selected element of a list, arguments,
+    /// parameters or arms.
+    AddSibling,
+    /// Run the first action; when it does not apply (nothing to expand, no
+    /// enclosing node…), run the second one instead.
+    Either(Box<Action>, Box<Action>),
+}
+
+/// An expansion offered while typing: `name` typed in a slot of code (or
+/// `\name` in prose) can be replaced by `template`, source text whose `?`
+/// are holes (`if ? then ? else ?`). In prose templates, the first empty
+/// prose literal `/**/` (or the first hole) is where the cursor goes.
+#[derive(Clone, Debug, PartialEq, Hash)]
+pub struct Expansion {
+    pub name: Rc<str>,
+    pub template: Rc<str>,
+    pub prose: bool,
 }
 
 /// Interface bindings declared by a document.
@@ -140,6 +172,7 @@ pub enum Item {
     Key(Rc<str>, Action),
     Button(Rc<str>, Action),
     Handler(Rc<Handler>),
+    Expansion(Rc<Expansion>),
 }
 
 /// An event handler (`on_event`): its initial state and a function from the
@@ -432,6 +465,13 @@ impl fmt::Display for Action {
             Action::Quit => "quit",
             Action::ToggleSource => "toggle_source",
             Action::NewCodeCell => "new_code_cell",
+            Action::Expand => "expand",
+            Action::NextSuggestion => "next_suggestion",
+            Action::PrevSuggestion => "prev_suggestion",
+            Action::SelectParent => "select_parent",
+            Action::Unwrap => "unwrap",
+            Action::AddSibling => "add_sibling",
+            Action::Either(a, b) => return write!(f, "either({a}, {b})"),
         };
         write!(f, "{name}()")
     }
@@ -463,6 +503,13 @@ impl fmt::Display for Value {
                 Item::Key(k, a) => write!(f, "key({}, {a})", sw_syntax::escape_str(k)),
                 Item::Button(l, a) => write!(f, "button({}, {a})", sw_syntax::escape_str(l)),
                 Item::Handler(h) => write!(f, "on_event({}, {})", h.init, h.handle),
+                Item::Expansion(e) => write!(
+                    f,
+                    "{}({}, {})",
+                    if e.prose { "prose_expansion" } else { "expansion" },
+                    sw_syntax::escape_str(&e.name),
+                    sw_syntax::escape_str(&e.template)
+                ),
             },
             Value::Action(a) => write!(f, "{a}"),
             Value::Tuple(xs) => {

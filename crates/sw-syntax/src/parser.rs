@@ -114,6 +114,11 @@ impl<'s, 'g> Parser<'s, 'g> {
         Ok(name)
     }
 
+    /// A binder's name, or `?` for a name still to be given (empty).
+    fn binder_name(&mut self) -> PResult<String> {
+        if self.eat_sym("?") { Ok(String::new()) } else { self.expect_simple_lower() }
+    }
+
     fn expect_simple_upper(&mut self) -> PResult<String> {
         let at = self.pos();
         let name = self.expect_upper()?;
@@ -213,7 +218,7 @@ impl<'s, 'g> Parser<'s, 'g> {
     /// After `let`: `[rec] name [: type] = expr`.
     fn binding(&mut self) -> PResult<Binding> {
         let rec = self.eat_kw(Kw::Rec);
-        let name = self.expect_simple_lower()?;
+        let name = self.binder_name()?;
         let ann = if self.eat_sym(":") { Some(self.ty()?) } else { None };
         self.expect_sym("=")?;
         let value = self.expr()?;
@@ -314,6 +319,10 @@ impl<'s, 'g> Parser<'s, 'g> {
                 self.bump();
                 Node::Var(s)
             }
+            Tok::Sym("?") => {
+                self.bump();
+                Node::Hole
+            }
             Tok::Kw(Kw::True) => {
                 self.bump();
                 Node::Bool(true)
@@ -362,7 +371,7 @@ impl<'s, 'g> Parser<'s, 'g> {
                 self.bump();
                 self.expect_sym("(")?;
                 let params = self.list(")", |p| {
-                    let name = p.expect_simple_lower()?;
+                    let name = p.binder_name()?;
                     let ann = if p.eat_sym(":") { Some(p.ty()?) } else { None };
                     Ok(Param { name, ann })
                 })?;
@@ -394,12 +403,16 @@ impl<'s, 'g> Parser<'s, 'g> {
 
     // ------------------------------------------------------------- patterns
 
-    fn pattern(&mut self) -> PResult<NodeId> {
+    pub fn pattern(&mut self) -> PResult<NodeId> {
         let tok = self.peek().clone();
         let node = match tok {
             Tok::Lower(_) => {
                 let s = self.expect_simple_lower()?;
                 if s == "_" { Node::PWild } else { Node::PVar(s) }
+            }
+            Tok::Sym("?") => {
+                self.bump();
+                Node::Hole
             }
             Tok::Int(n) => {
                 self.bump();
@@ -457,6 +470,10 @@ impl<'s, 'g> Parser<'s, 'g> {
             Tok::Lower(_) => {
                 let name = self.expect_simple_lower()?;
                 (Some(Node::TVar(name)), None)
+            }
+            Tok::Sym("?") => {
+                self.bump();
+                (Some(Node::Hole), None)
             }
             Tok::Sym("(") => {
                 self.bump();

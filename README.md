@@ -58,14 +58,16 @@ start new documents from a copy of it. In the window:
 * code shows as its result: computed text (blue), outputs, or gray chips for
   cells without visible content;
 * putting the cursor on code (moving onto it or clicking it) opens the cell's
-  source in place, entered at its start or, when coming back, at its end:
-  every keystroke reparses it and, when it parses, replaces the cell and
-  re-evaluates the document live. Moving out closes it again; an empty source
-  removes its cell, one that does not parse keeps the last valid version;
-* the document's `toggle_source()` action closes the source on the spot, putting
-  the cursor right after the cell (at the start of the prose that follows, or in
-  the gap between cells, where typing starts new prose), or opens the
-  source of the cell under the cursor, prose included (`Ctrl+E` in the example);
+  *structure* in place: the graph itself is edited, slot by slot (see
+  [Structural editing](#structural-editing)). Moving out closes it again; a
+  cell left as a lone hole is removed;
+* the document's `toggle_source()` action opens the *text* of the cell under the
+  cursor instead (from its structure, or from prose): every keystroke reparses it
+  and, when it parses, replaces the cell and re-evaluates the document live; one
+  that does not parse keeps the last valid version, and an empty one removes its
+  cell. Used again, it closes the text on the spot, putting the cursor right after
+  the cell (at the start of the prose that follows, or in the gap between cells,
+  where typing starts new prose) (`Ctrl+E` in the example);
 * the cursor can also stop between two cells that are not prose (and before
   the first or after the last one): typing there creates a new prose cell in
   that place. Between cells shown as blocks the gap is an empty line;
@@ -73,6 +75,61 @@ start new documents from a copy of it. In the window:
   deleting and moving apply to all of them, and one action undoes as one step;
 * if the cell holding the key bindings breaks, its last valid bindings stay
   active, so it can always be fixed.
+
+### Structural editing
+
+Code is not edited as text but as the graph it is. In a cell open for
+editing the cursor selects a *slot*: a node or a binder's name. Unfilled
+slots are *holes*, shown (and saved) as `?`; a cell with holes is an error of
+its own until they are filled, and errors stay local.
+
+* Typing into a slot starts a *token* shown in its place. Leaving the slot (or
+  `Enter`) commits it: the text is read as what the slot holds (an expression,
+  a pattern, a type, a name, or a whole item at the top of a cell), so `x`,
+  `42`, `"hi"` or `f(1, ?)` all work; text that does not parse is not committed.
+* While typing, the document's **expansions** whose name starts with the token
+  are offered; `expand()` accepts the selected one (`next_suggestion()`,
+  `prev_suggestion()` choose), replacing the slot with the expansion's template
+  and selecting its first hole. A template is source text with `?` holes,
+  parsed when expanded (`if ? then ? else ?`); a definition template expanded
+  inside an expression becomes `let … in ?`.
+* Expanding over a slot that is not a hole puts what it held into the
+  template's first hole: select `5`, type `+`, expand: `5 + ?`.
+* `select_parent()` selects the enclosing node; deleting a slot empties it (a
+  hole, a name to give), deleting a hole removes it from its list (arguments,
+  elements, parameters, arms) or selects its parent, and deleting the whole
+  cell removes it. `add_sibling()` adds a hole after the selected element (or a
+  new cell after the selected one), and `new_code_cell()` starts a cell as a hole.
+* In **prose**, expansions are typed after a backslash: `\it` offers the prose
+  expansion `it`, and expanding it splits the text at the cursor around the
+  template (`/*ab*/ italic(/*|*/) /*cd*/`, the cursor in its first empty prose
+  literal, or else its first hole). Inside prose that is part of code
+  (`title(1, /*…*/)`) the text becomes `cat([/*before*/, template, /*after*/])`.
+* `unwrap()` replaces the call enclosing the cursor with its argument holding
+  it: italic text becomes plain again (and merges with the prose around it),
+  `f(g(x))` with `g(x)` selected becomes `g(x)`.
+* `either(a, b)` runs `b` when `a` does not apply, so one key can expand when
+  there is something to expand and do something else otherwise
+  (`key("Tab", either(expand(), insert("  ")))`).
+
+Expansions are items, like keys:
+
+```
+expansion("if", "if ? then ? else ?");
+prose_expansion("it", "italic(/**/)");
+```
+
+`std.editor` defines a set of them (definitions, functions, conditionals,
+`match`, operators, lists…; `\it`, `\bf`, `\code`, `\title`, `\section`…) and
+binds `Tab` (expand), `Ctrl+N`/`Ctrl+P` (choose), `Ctrl+Up` (select the
+parent), `Alt+Enter` (add an element) and `Ctrl+U` (unwrap).
+
+Code is colored by what each piece is: keywords, names being defined, names
+used, constructors and types, constants, strings, prose, operators and holes.
+In a structure the kinds come from the graph itself (the printer tags what it
+prints, so a parameter and a variable differ); what is being typed into a slot
+and the text of an open source are colored from their tokens, so they are
+colored even while they do not parse.
 
 ### Selections and events
 
@@ -190,6 +247,8 @@ Errors are local: a broken cell only blocks the cells that depend on it.
   lengths and indices count characters.
 * `a.b` (no spaces) is a qualified name: `b` defined by the module imported as `a`.
 * `#name` is a directive; the only one is `#no_prelude`.
+* `?` is a hole: an expression, pattern, type or binder name still to be
+  given (`let ? = if ? then 1 else ?;`).
 * Items are separated by optional `;`.
 
 ### Items
@@ -232,7 +291,8 @@ Expression cells produce document content according to their value:
 
 * `Inline` is appended to the current run of text;
 * `Block` (from `title`, `paragraph`) ends the run of text and adds a block;
-* `Item` (from `key`, `button`, `on_event`) declares an interface binding;
+* `Item` (from `key`, `button`, `on_event`, `expansion`, `prose_expansion`)
+  declares an interface binding;
 * a non-empty `List` of those adds each element;
 * `()` adds nothing; any other value is shown as an output block (`3 : Int`).
 
@@ -256,6 +316,10 @@ actions when the user presses the key or button.
 | `on_event` | `(s, (s, Event) -> (s, Action)) -> Item` |
 | `undo`, `redo`, `save`, `quit` | `() -> Action` |
 | `toggle_source`, `new_code_cell` | `() -> Action` |
+| `expand`, `next_suggestion`, `prev_suggestion` | `() -> Action` |
+| `select_parent`, `unwrap`, `add_sibling` | `() -> Action` |
+| `either` | `(Action, Action) -> Action` (the second when the first does not apply) |
+| `expansion`, `prose_expansion` | `(Text, Text) -> Item` (name, template with `?` holes) |
 | `int_to_text` | `Int -> Text` |
 | `chars` | `Text -> List<Text>` |
 | `show` | `a -> Text` (any value, as source-like text) |
@@ -321,7 +385,7 @@ One module per feature; each imports only what it builds on.
 | `std.text` | `length`, `slice`, `char_at`, `chars`, `from_chars`, `concat`, `join`, `split`, `lines`, `trim`, `starts_with`, `ends_with`, `contains`, `index_of`, `repeat`, `is_empty`, `from_int`, `to_int` |
 | `std.inline` | text to rich text: `from_text`, `from_lines`, `join`, `show`, `italic`, `bold`, `code`, `cat` |
 | `std.fs` | `read`, `write`, `read_or(path, default)` |
-| `std.editor` | the editor: `typing`, `keys` and `mouse`, applied on import |
+| `std.editor` | the editor: `typing`, `keys`, `mouse`, `code_expansions` and `prose_expansions`, applied on import |
 
 ### Code as a first-class value (macros)
 
@@ -352,9 +416,11 @@ early cutoff, CLI/REPL, WYSIWYG window with document-defined keys and buttons,
 desktop-quality text with automatic font fallback, multiple cursors and
 selections, clicks as events handled by the document, modules with a
 prelude and a standard library (the editor itself is one), whole-file reading
-(tracked as an input) and writing.
+(tracked as an input) and writing, structural editing of code with holes and
+document-defined expansions (in prose too).
 
-Next: clipboard actions, word motions, drag and hover events, a structural
-code editor (with selection of nodes), color emoji,
+Next: clipboard actions, word motions, drag and hover events, wrapping a
+prose selection with an expansion, typed holes (expected types shown and used
+to rank expansions), color emoji,
 finer-grained incrementality (sub-expressions), exhaustiveness checking, and a
 stable on-disk format with node identities.

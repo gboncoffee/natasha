@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use eframe::egui::{self, Align2, CentralPanel, Color32, Event, FontId, Panel, Rect, ScrollArea, Sense, Shape, Stroke, Vec2, pos2};
 use sw_editor::keys::key_event_name;
-use sw_editor::{BlockKind, Editor, Layout, Pos, View};
+use sw_editor::{BlockKind, Editor, Highlight, Layout, Pos, View};
 use sw_text::{FontStyle, FontSystem, Span, SpanStyle, TextLayout};
 use theme::palette;
 
@@ -58,6 +58,21 @@ struct App {
 const MAX_WIDTH: f32 = 760.0;
 
 /// Size of a block's text in points, and whether it is monospace.
+/// The color of a kind of code.
+fn syntax_color(kind: Highlight) -> Color32 {
+    match kind {
+        Highlight::Keyword => palette::PURPLE,
+        Highlight::Definition => palette::BLUE,
+        Highlight::Variable => palette::FOREGROUND,
+        Highlight::Constructor | Highlight::Type => palette::YELLOW,
+        Highlight::Constant => palette::ORANGE,
+        Highlight::String => palette::GREEN,
+        Highlight::Prose => palette::COMMENT,
+        Highlight::Operator => palette::AQUA,
+        Highlight::Hole => palette::RED,
+    }
+}
+
 fn block_font(kind: BlockKind) -> (f32, bool) {
     match kind {
         BlockKind::Heading(1) => (24.0, false),
@@ -187,6 +202,9 @@ impl App {
                     style.color = rgba(palette::COMMENT);
                     style.background = Some(rgba(palette::CURRENT_LINE));
                 }
+                if let Some(kind) = s.syntax {
+                    style.color = rgba(syntax_color(kind));
+                }
                 Span { text: &run.text, style }
             })
             .collect();
@@ -214,6 +232,8 @@ impl App {
         let mut layouts = Vec::with_capacity(view.blocks.len());
         let mut next_cache = HashMap::new();
         let mut clicked = None;
+        // Where the suggestions of the main cursor show: below its caret.
+        let mut popup_at = None;
         // Clicks that land on no block are outside the document's text.
         let outside = ui.interact(ui.clip_rect(), ui.scope_id().with("outside"), Sense::click());
         // Whole physical pixels: glyphs must land on the pixel grid.
@@ -257,6 +277,9 @@ impl App {
                 let min = origin + Vec2::new(x / ppp, top / ppp);
                 let caret = Rect::from_min_size(pos2(snap(min.x), min.y), Vec2::new(1.5, h / ppp));
                 ui.painter().rect_filled(caret, 0.0, palette::FOREGROUND);
+                if primary {
+                    popup_at = Some(caret.left_bottom() + Vec2::new(0.0, 4.0));
+                }
                 if primary && cursor_moved {
                     ui.scroll_to_rect(caret.expand(24.0), None);
                 }
@@ -279,6 +302,9 @@ impl App {
             layouts.push(layout);
         }
         self.atlas.upload(ui.ctx());
+        if let Some(at) = popup_at {
+            self.suggestions(ui.ctx(), at);
+        }
         self.cache = next_cache;
         self.layouts = layouts;
         let layout = GuiLayout { layouts: &self.layouts };
@@ -287,6 +313,28 @@ impl App {
         } else if let Some((name, count)) = click_of(&outside, modifiers) {
             self.editor.pointer_outside(&name, count, &layout);
         }
+    }
+}
+
+impl App {
+    /// The expansions offered for what is typed at the main cursor, the
+    /// selected one highlighted.
+    fn suggestions(&self, ctx: &egui::Context, at: egui::Pos2) {
+        let suggestions = self.editor.suggestions();
+        if suggestions.is_empty() {
+            return;
+        }
+        let selected = self.editor.suggestion_index().min(suggestions.len() - 1);
+        egui::Area::new(egui::Id::unique("suggestions")).fixed_pos(at).order(egui::Order::Foreground).show(ctx, |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                for (i, e) in suggestions.iter().enumerate() {
+                    let prefix = if e.prose { "\\" } else { "" };
+                    let text = egui::RichText::new(format!("{prefix}{}   {}", e.name, e.template)).monospace();
+                    let text = if i == selected { text.color(palette::FOREGROUND).background_color(palette::SELECTION) } else { text.color(palette::COMMENT) };
+                    ui.label(text);
+                }
+            });
+        });
     }
 }
 
@@ -323,6 +371,9 @@ impl eframe::App for App {
                 }
                 if self.editor.source.is_some() {
                     ui.colored_label(palette::YELLOW, "editing source");
+                }
+                if self.editor.structure.is_some() {
+                    ui.colored_label(palette::YELLOW, "editing structure");
                 }
                 ui.colored_label(palette::AQUA, &self.editor.status);
             });

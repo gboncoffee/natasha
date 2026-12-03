@@ -11,10 +11,10 @@ mod printer;
 
 use std::fmt;
 
-use sw_graph::{Graph, Node, NodeId};
+use sw_graph::{BinOp, Graph, Node, NodeId};
 
 pub use lexer::is_keyword;
-pub use printer::{escape_prose, escape_str, print_document, print_item, print_node};
+pub use printer::{Highlight, HighlightSpan, Projection, SlotSpan, escape_prose, escape_str, print_document, print_item, print_node, project_item};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ParseError {
@@ -68,6 +68,57 @@ pub fn parse_expr(g: &mut Graph, src: &str) -> Result<NodeId, ParseError> {
     let e = p.expr()?;
     if !p.at_eof() {
         return Err(ParseError::at(src, src.len(), "trailing input after expression"));
+    }
+    Ok(e)
+}
+
+/// Kinds of the pieces of code written as text, from its tokens alone (the
+/// text need not parse): for coloring code that is being typed. Text that
+/// does not even tokenize (an unterminated literal) has no kinds.
+pub fn highlight_text(src: &str) -> Vec<HighlightSpan> {
+    use lexer::{Kw, Tok};
+    let Ok(toks) = lexer::tokenize(src) else { return vec![] };
+    let mut out = vec![];
+    let mut prev: Option<&Tok> = None;
+    for t in &toks {
+        let kind = match &t.tok {
+            Tok::Kw(Kw::True | Kw::False) | Tok::Int(_) => Some(Highlight::Constant),
+            Tok::Kw(_) | Tok::Directive(_) => Some(Highlight::Keyword),
+            Tok::Str(_) => Some(Highlight::String),
+            Tok::Prose(_) => Some(Highlight::Prose),
+            Tok::Lower(_) if matches!(prev, Some(Tok::Kw(Kw::Let | Kw::Rec))) => Some(Highlight::Definition),
+            Tok::Lower(_) => Some(Highlight::Variable),
+            Tok::Upper(_) => Some(Highlight::Constructor),
+            Tok::Sym("?") => Some(Highlight::Hole),
+            Tok::Sym(s) if matches!(*s, "!" | "->" | "=>") || BinOp::ALL.iter().any(|op| op.symbol() == *s) => {
+                Some(Highlight::Operator)
+            }
+            _ => None,
+        };
+        if let Some(kind) = kind {
+            out.push(HighlightSpan { start: t.pos, end: t.end, kind });
+        }
+        prev = Some(&t.tok);
+    }
+    out
+}
+
+/// Parses a single pattern.
+pub fn parse_pattern(g: &mut Graph, src: &str) -> Result<NodeId, ParseError> {
+    let mut p = parser::Parser::new(src, g)?;
+    let e = p.pattern()?;
+    if !p.at_eof() {
+        return Err(ParseError::at(src, src.len(), "trailing input after pattern"));
+    }
+    Ok(e)
+}
+
+/// Parses a single type.
+pub fn parse_type(g: &mut Graph, src: &str) -> Result<NodeId, ParseError> {
+    let mut p = parser::Parser::new(src, g)?;
+    let e = p.ty()?;
+    if !p.at_eof() {
+        return Err(ParseError::at(src, src.len(), "trailing input after type"));
     }
     Ok(e)
 }
@@ -148,6 +199,74 @@ button("Say hello world", command("echo hello world"));
     }
 
     #[test]
+    fn holes_roundtrip() {
+        let printed = roundtrip("let ? = ?; f(?, x); match ? with | ? => ? | Some(?) => fn(?, y: ?) ? end end; let z: ? -> List<?> = ?;");
+        assert_eq!(
+            printed,
+            "let ? = ?;\nf(?, x);\nmatch ? with\n| ? => ?\n| Some(?) =>\n  fn(?, y: ?)\n    ?\n  end\nend;\nlet z: ? -> List<?> = ?;\n"
+        );
+        let mut g = Graph::new();
+        let item = parse_item(&mut g, "let ? = ?;").unwrap();
+        let Node::LetItem(b) = g.get(item) else { panic!() };
+        assert_eq!((b.name.as_str(), g.get(b.value)), ("", &Node::Hole));
+    }
+
+    #[test]
+    fn projection_marks_slots() {
+        let mut g = Graph::new();
+        let item = parse_item(&mut g, "let f = fn(x) g(x, 1) end;").unwrap();
+        let p = project_item(&g, item);
+        assert_eq!(p.text, "let f = fn(x)\n  g(x, 1)\nend;");
+        let at = |slot: sw_graph::Slot| p.spans.iter().find(|s| s.slot == slot).map(|s| &p.text[s.start..s.end]);
+        assert_eq!(at(sw_graph::Slot::Node(item)), Some(p.text.as_str()));
+        assert_eq!(at(sw_graph::Slot::Name(item, 0)), Some("f"));
+        let Node::LetItem(b) = g.get(item) else { panic!() };
+        let Node::Fn(_, body) = g.get(b.value) else { panic!() };
+        assert_eq!(at(sw_graph::Slot::Name(b.value, 0)), Some("x"));
+        assert_eq!(at(sw_graph::Slot::Node(*body)), Some("g(x, 1)"));
+    }
+
+    #[test]
+    fn code_is_highlighted_by_kind() {
+        use Highlight as H;
+        let src = "let f = fn(x: Int) if x > 0 then Some(\"a\") else /*b*/ end;";
+        let mut g = Graph::new();
+        let item = parse_item(&mut g, src).unwrap();
+        let p = project_item(&g, item);
+        let kinds = |spans: &[HighlightSpan], text: &str| -> Vec<(String, Highlight)> {
+            spans.iter().map(|h| (text[h.start..h.end].to_string(), h.kind)).collect()
+        };
+        let expected: Vec<(String, Highlight)> = [
+            ("let", H::Keyword),
+            ("f", H::Definition),
+            ("fn", H::Keyword),
+            ("x", H::Definition),
+            ("Int", H::Type),
+            ("if", H::Keyword),
+            ("x", H::Variable),
+            (">", H::Operator),
+            ("0", H::Constant),
+            ("then", H::Keyword),
+            ("Some", H::Constructor),
+            ("\"a\"", H::String),
+            ("else", H::Keyword),
+            ("/*b*/", H::Prose),
+            ("end", H::Keyword),
+        ]
+        .into_iter()
+        .map(|(s, k)| (s.to_string(), k))
+        .collect();
+        assert_eq!(kinds(&p.highlights, &p.text), expected);
+        // From the text alone, the same pieces (parameters and types are
+        // only told apart by the graph).
+        let from_text = kinds(&highlight_text(src), src);
+        assert_eq!(from_text.len(), expected.len());
+        assert_eq!(from_text[1], ("f".to_string(), H::Definition));
+        assert_eq!(from_text[4], ("Int".to_string(), H::Constructor));
+        assert!(highlight_text("f(/* open").is_empty());
+    }
+
+    #[test]
     fn prose_escapes() {
         let mut g = Graph::new();
         let doc = parse_document(&mut g, r"/* a \*/ b \\ c **/").unwrap();
@@ -164,6 +283,15 @@ button("Say hello world", command("echo hello world"));
         assert_eq!((err.line, err.column), (1, 9));
         let err = parse_document(&mut g, "a;\n/* open").unwrap_err();
         assert_eq!(err.line, 2);
+    }
+
+    #[test]
+    fn functions_conditionals_and_matches_always_break() {
+        let printed = roundtrip("let rec fact = fn(n) if n == 0 then 1 else n * fact(n - 1) end; match x with | _ => 0 end;");
+        assert_eq!(
+            printed,
+            "let rec fact = fn(n)\n  if n == 0 then\n    1\n  else\n    n * fact(n - 1)\nend;\nmatch x with\n| _ => 0\nend;\n"
+        );
     }
 
     #[test]

@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use crate::ir::TyCon;
 use crate::types::{Scheme, Ty};
-use crate::value::{Action, Block, Handler, Inline, Item, Motion, Value};
+use crate::value::{Action, Block, Expansion, Handler, Inline, Item, Motion, Value};
 
 macro_rules! builtins {
     ($($variant:ident => $name:literal),* $(,)?) => {
@@ -60,6 +60,16 @@ builtins! {
     Quit => "quit",
     ToggleSource => "toggle_source",
     NewCodeCell => "new_code_cell",
+    Expand => "expand",
+    NextSuggestion => "next_suggestion",
+    PrevSuggestion => "prev_suggestion",
+    SelectParent => "select_parent",
+    Unwrap => "unwrap",
+    AddSibling => "add_sibling",
+    Either => "either",
+    // ---- expansions
+    ExpansionItem => "expansion",
+    ProseExpansionItem => "prose_expansion",
 }
 
 impl Builtin {
@@ -81,6 +91,12 @@ impl Builtin {
             Builtin::Quit => Action::Quit,
             Builtin::ToggleSource => Action::ToggleSource,
             Builtin::NewCodeCell => Action::NewCodeCell,
+            Builtin::Expand => Action::Expand,
+            Builtin::NextSuggestion => Action::NextSuggestion,
+            Builtin::PrevSuggestion => Action::PrevSuggestion,
+            Builtin::SelectParent => Action::SelectParent,
+            Builtin::Unwrap => Action::Unwrap,
+            Builtin::AddSibling => Action::AddSibling,
             _ => return None,
         })
     }
@@ -100,6 +116,8 @@ impl Builtin {
             Builtin::Text | Builtin::Code => f(vec![c(Text)], c(Inline)),
             Builtin::Cat => f(vec![list(c(Inline))], c(Inline)),
             Builtin::Key | Builtin::Button => f(vec![c(Text), c(Action)], c(Item)),
+            Builtin::ExpansionItem | Builtin::ProseExpansionItem => f(vec![c(Text), c(Text)], c(Item)),
+            Builtin::Either => f(vec![c(Action), c(Action)], c(Action)),
             Builtin::IntToText => f(vec![c(Int)], c(Text)),
             Builtin::Show => return Scheme { vars: 1, ty: f(vec![Ty::Gen(0)], c(Text)) },
             Builtin::ShowInline => return Scheme { vars: 1, ty: f(vec![Ty::Gen(0)], c(Inline)) },
@@ -157,6 +175,15 @@ impl Builtin {
             }
             (Builtin::Key, [k, a]) => Value::Item(Rc::new(Item::Key(text(k)?, action(a)?))),
             (Builtin::Button, [l, a]) => Value::Item(Rc::new(Item::Button(text(l)?, action(a)?))),
+            (Builtin::ExpansionItem | Builtin::ProseExpansionItem, [n, t]) => {
+                let (name, template) = (text(n)?, text(t)?);
+                if name.is_empty() {
+                    return Err("an expansion needs a name".into());
+                }
+                let prose = self == Builtin::ProseExpansionItem;
+                Value::Item(Rc::new(Item::Expansion(Rc::new(Expansion { name, template, prose }))))
+            }
+            (Builtin::Either, [a, b]) => Value::Action(Rc::new(Action::Either(Box::new(action(a)?), Box::new(action(b)?)))),
             (Builtin::IntToText, [Value::Int(i)]) => Value::Text(i.to_string().into()),
             (Builtin::Show, [v]) => Value::Text(v.to_string().into()),
             (Builtin::ShowInline, [v]) => Value::Inline(Rc::new(match v {

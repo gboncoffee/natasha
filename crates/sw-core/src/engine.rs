@@ -338,6 +338,21 @@ impl Engine {
         Ok(n)
     }
 
+    /// Inserts detached items (built with [`Engine::detached`]) at `index`.
+    pub fn insert_cells(&mut self, index: usize, cells: &[NodeId]) {
+        let mut items = self.items().to_vec();
+        let at = index.min(items.len());
+        items.splice(at..at, cells.iter().copied());
+        self.apply(Edit::Replace { id: self.doc, node: Node::Doc(items) });
+    }
+
+    /// Adds detached nodes to the graph (parsing a template, building new
+    /// nodes): they become part of the document only through edits
+    /// ([`Engine::apply`]), so `f` must not change existing nodes.
+    pub fn detached<R>(&mut self, f: impl FnOnce(&mut Graph) -> R) -> R {
+        f(&mut self.graph)
+    }
+
     pub fn append(&mut self, src: &str) -> Result<usize, ParseError> {
         self.insert_items(usize::MAX, src)
     }

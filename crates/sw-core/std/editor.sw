@@ -7,7 +7,7 @@ let typing = map(fn(c) key(c, insert(c)) end, chars(printable));
 /*Editing, moving, selecting (Shift), several cursors (Alt+Up, Alt+Down, Escape), undo, saving and opening sources.*/
 let keys = [
   key("Enter", insert("\n")),
-  key("Tab", insert("  ")),
+  key("Tab", either(expand(), insert("  "))),
   key("Backspace", delete_backward()),
   key("Delete", delete_forward()),
   key("Left", move(Left)),
@@ -35,7 +35,51 @@ let keys = [
   key("Ctrl+S", save()),
   key("Ctrl+Q", quit()),
   key("Ctrl+E", toggle_source()),
-  key("Ctrl+Enter", new_code_cell())
+  key("Ctrl+Enter", new_code_cell()),
+  key("Ctrl+N", next_suggestion()),
+  key("Ctrl+P", prev_suggestion()),
+  key("Ctrl+Up", select_parent()),
+  key("Ctrl+U", unwrap()),
+  key("Alt+Enter", add_sibling())
+];
+
+/*Structural editing. Code is edited as a tree: in an open cell the cursor selects a slot (a name, a value, a hole shown as ?), and what is typed replaces it when the cursor leaves it or Enter is pressed. A word typed in a slot is offered the expansions below whose name starts with it; Tab accepts the selected one (Ctrl+N and Ctrl+P choose), replacing the slot with the expansion, whose holes are filled the same way. Expanding over a node puts it into the expansion's first hole (5, then +, gives 5 + ?). Ctrl+Up selects the enclosing node, Backspace empties a slot (and removes an empty one from its list), Alt+Enter adds an element after the selected one, and Ctrl+U replaces a call with its argument under the cursor.*/
+let code_expansions = [
+  expansion("let", "let ? = ?"),
+  expansion("rec", "let rec ? = fn(?) ? end"),
+  expansion("fn", "fn(?) ? end"),
+  expansion("if", "if ? then ? else ?"),
+  expansion("match", "match ? with | ? => ? end"),
+  expansion("call", "?(?)"),
+  expansion("list", "[?]"),
+  expansion("tuple", "(?, ?)"),
+  expansion("quote", "quote { ? }"),
+  expansion("splice", "splice { ? }"),
+  expansion("key", "key(?, ?)"),
+  expansion("button", "button(?, ?)"),
+  expansion("+", "? + ?"),
+  expansion("-", "? - ?"),
+  expansion("*", "? * ?"),
+  expansion("/", "? / ?"),
+  expansion("++", "? ++ ?"),
+  expansion("==", "? == ?"),
+  expansion("!=", "? != ?"),
+  expansion("<", "? < ?"),
+  expansion("<=", "? <= ?"),
+  expansion(">", "? > ?"),
+  expansion(">=", "? >= ?"),
+  expansion("&&", "? && ?"),
+  expansion("||", "? || ?")
+];
+
+/*In prose, expansions start with a backslash: \\it then Tab makes the text that follows italic (the text is split around it), and Ctrl+U makes it plain again.*/
+let prose_expansions = [
+  prose_expansion("it", "italic(/**/)"),
+  prose_expansion("bf", "bold(/**/)"),
+  prose_expansion("code", "code(?)"),
+  prose_expansion("title", "title(1, /**/)"),
+  prose_expansion("section", "title(2, /**/)"),
+  prose_expansion("subsection", "title(3, /**/)")
 ];
 
 /*A click places the cursor, Shift+click selects up to it, Alt+click adds a cursor, and a click outside the text leaves no cursor.*/
@@ -52,3 +96,5 @@ end);
 typing;
 keys;
 mouse;
+code_expansions;
+prose_expansions;

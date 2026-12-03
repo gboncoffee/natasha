@@ -11,10 +11,11 @@ use std::rc::Rc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use sw_core::ir::{CellId, CtorRef};
-use sw_core::value::{Data, Handler, Motion};
+use sw_core::value::{Data, Expansion, Handler, Motion};
 use sw_core::{Action, Engine, Value};
-use sw_graph::{Edit, Node, NodeId};
+use sw_graph::{Edit, Node, NodeId, Slot};
 
+use crate::structure::{self, Family, StructView, Token, is_structural, slot_node};
 use crate::view::{Pos, View, build};
 
 /// The source of a cell opened for editing as text.
@@ -106,6 +107,10 @@ pub struct Editor {
     /// Index of the main selection (the one sources and scrolling follow).
     primary: usize,
     pub source: Option<SourceView>,
+    /// The cell open for structural editing.
+    pub structure: Option<StructView>,
+    /// Index of the selected suggestion (see [`Editor::suggestions`]).
+    suggestion: usize,
     pub path: Option<PathBuf>,
     pub status: String,
     pub quit: bool,
@@ -136,6 +141,8 @@ impl Editor {
             selections: vec![],
             primary: 0,
             source: None,
+            structure: None,
+            suggestion: 0,
             path,
             status: String::new(),
             quit: false,
@@ -162,7 +169,11 @@ impl Editor {
     /// Recomputes the document and the view.
     fn refresh(&mut self) {
         self.engine.update();
-        self.view = build(&self.engine, self.source.as_ref());
+        let selected = match self.cursor() {
+            Some(Pos::Slot(s)) => Some(s),
+            _ => None,
+        };
+        self.view = build(&self.engine, self.source.as_ref(), self.structure.as_ref(), selected);
     }
 
     // ------------------------------------------------------------ queries
@@ -205,7 +216,62 @@ impl Editor {
                 }
             }
         }
+        // A selected slot of the structural view shows as selected text.
+        for s in &self.selections {
+            if let Pos::Slot(slot) = s.head
+                && let Some(r) = self.view.slot_range(slot)
+                && r.start < r.end
+            {
+                out.push((r.block, r.start, r.end));
+            }
+        }
         out
+    }
+
+    /// Expansions offered for what is being typed at the main cursor: a word
+    /// in a slot of code, or `\word` in prose. Later definitions of a name
+    /// take precedence; an exact match comes first.
+    pub fn suggestions(&self) -> Vec<Rc<Expansion>> {
+        let Some((word, prose)) = self.typed_word() else { return vec![] };
+        let mut seen: Vec<&str> = vec![];
+        let mut out: Vec<Rc<Expansion>> = vec![];
+        for e in self.engine.document().expansions.iter().rev() {
+            if e.prose == prose && e.name.starts_with(&*word) && !seen.contains(&&*e.name) {
+                seen.push(&e.name);
+                out.push(e.clone());
+            }
+        }
+        out.reverse();
+        out.sort_by_key(|e| *e.name != *word);
+        out
+    }
+
+    /// Index of the selected suggestion in [`Editor::suggestions`].
+    pub fn suggestion_index(&self) -> usize {
+        self.suggestion
+    }
+
+    /// The word being typed at the main cursor, and whether it is in prose.
+    fn typed_word(&self) -> Option<(String, bool)> {
+        let sel = self.selections.get(self.primary)?;
+        if !sel.is_empty() {
+            return None;
+        }
+        match sel.head {
+            Pos::Token(_) => {
+                let t = self.structure.as_ref()?.token.as_ref()?;
+                let word = t.text.trim();
+                (!word.is_empty() && matches!(t.slot, Slot::Node(_))).then(|| (word.to_string(), false))
+            }
+            Pos::Prose { node, offset } => {
+                let text = self.prose_text(node)?;
+                let before = text.get(..offset)?;
+                let bs = before.rfind('\\')?;
+                let word = &before[bs + 1..];
+                word.chars().all(|c| c.is_alphanumeric() || c == '_').then(|| (word.to_string(), true))
+            }
+            _ => None,
+        }
     }
 
     /// Order of a position in the document (index of its stop).
@@ -217,6 +283,7 @@ impl Editor {
     fn cell_of(&self, p: Pos) -> Option<CellId> {
         match p {
             Pos::Source(_) => self.source.as_ref().map(|s| s.cell),
+            Pos::Slot(_) | Pos::Token(_) => self.structure.as_ref().map(|s| s.cell),
             Pos::Cell(c) => Some(c),
             Pos::Prose { node, .. } => self.engine.graph().cell_of(self.engine.doc(), node),
             Pos::Gap(_) => None,
@@ -246,7 +313,10 @@ impl Editor {
     /// for double and triple clicks. Clicks only reach event handlers: a
     /// document without one ignores the mouse.
     pub fn pointer(&mut self, button: &str, count: u32, block: usize, display: usize, layout: &dyn Layout) -> bool {
+        // In a structure, a click on a node's own text (a keyword, an
+        // operator) selects the node, like select_parent() from inside it.
         let pos = match self.view.cell_at(block, display) {
+            _ if let Some(slot) = self.view.slot_at(block, display) => Pos::Slot(slot),
             Some(cell) => Pos::Cell(cell),
             None => match self.view.nearest(block, display) {
                 Some(i) => self.view.stops[i].pos,
@@ -346,10 +416,10 @@ impl Editor {
     }
 
     /// Merges prose cells that became adjacent and removes empty ones (the
-    /// cell whose source is open is left alone until it closes), moving
-    /// cursors along.
+    /// cell whose source or structure is open is left alone until it
+    /// closes), moving cursors along.
     fn merge_prose(&mut self) {
-        let keep = self.source.as_ref().map(|s| s.cell);
+        let keep = self.source.as_ref().map(|s| s.cell).or(self.structure.as_ref().map(|s| s.cell));
         let merges = self.engine.merge_adjacent_prose(keep);
         let empty = self.engine.remove_empty_prose(keep);
         if merges.is_empty() && empty.is_empty() {
@@ -374,9 +444,14 @@ impl Editor {
         self.normalize();
     }
 
-    fn exec(&mut self, action: &Action, layout: &dyn Layout) {
+    /// Runs an action; returns false when it did not apply (nothing to
+    /// expand, no enclosing node…), for [`Action::Either`].
+    fn exec(&mut self, action: &Action, layout: &dyn Layout) -> bool {
         match action {
-            Action::Seq(xs) => xs.iter().for_each(|a| self.exec(a, layout)),
+            Action::Seq(xs) => xs.iter().for_each(|a| {
+                self.exec(a, layout);
+            }),
+            Action::Either(a, b) => return self.exec(a, layout) || self.exec(b, layout),
             Action::Pass => {}
             Action::Command(cmd) => self.command(cmd),
             Action::WriteFile(path, text) => self.write_file(path, text),
@@ -401,6 +476,12 @@ impl Editor {
                 if std::mem::take(&mut self.source_dirty) {
                     self.reparse();
                 }
+                // What was being typed is dropped, not committed.
+                if let Some(sv) = self.structure.as_mut()
+                    && let Some(t) = sv.token.take()
+                {
+                    self.map(|q| if matches!(q, Pos::Token(_)) { Pos::Slot(t.slot) } else { q });
+                }
                 let done = if *action == Action::Undo { self.engine.undo() } else { self.engine.redo() };
                 if !done {
                     self.status = format!("nothing to {}", if *action == Action::Undo { "undo" } else { "redo" });
@@ -409,18 +490,40 @@ impl Editor {
                 self.refresh();
                 self.collapse();
                 self.normalize();
+                self.resync_structure();
             }
             Action::Save => self.save(),
             Action::Quit => self.quit = true,
             Action::ToggleSource => {
                 if self.source.is_some() {
                     self.close_source();
+                } else if let Some(cell) = self.structure.as_ref().map(|s| s.cell) {
+                    // From the structure to the text of the same cell.
+                    self.finish_structure();
+                    if self.engine.cell_index(cell).is_some() {
+                        self.open_cell(cell, true);
+                    } else {
+                        self.selections.clear();
+                        self.refresh();
+                    }
                 } else {
                     self.open_source();
                 }
             }
             Action::NewCodeCell => self.new_code_cell(),
+            Action::Expand => return self.expand(),
+            Action::NextSuggestion | Action::PrevSuggestion => {
+                let n = self.suggestions().len();
+                if n == 0 {
+                    return false;
+                }
+                self.suggestion = if *action == Action::NextSuggestion { (self.suggestion + 1) % n } else { (self.suggestion + n - 1) % n };
+            }
+            Action::SelectParent => return self.select_parent(),
+            Action::Unwrap => return self.unwrap(),
+            Action::AddSibling => return self.add_sibling(),
         }
+        true
     }
 
     // ------------------------------------------------------------ cursor
@@ -454,6 +557,8 @@ impl Editor {
 
     fn motion(&mut self, m: Motion, kind: MotionKind, layout: &dyn Layout) {
         let before = self.cursor();
+        // The structural view has a single cursor selecting slots.
+        let kind = if self.structure.is_some() && kind == MotionKind::Extend { MotionKind::Move } else { kind };
         match kind {
             // Without cursors, a motion starts one: where it leads from the
             // start of the document (from its end for Left and Up).
@@ -499,7 +604,7 @@ impl Editor {
                 if let Some(p) = self.target(from, m, layout) {
                     // Cursors are added in the same piece of text: an open
                     // source does not mix with cursors elsewhere.
-                    if self.source.is_none() || matches!(p, Pos::Source(_)) {
+                    if self.structure.is_none() && (self.source.is_none() || matches!(p, Pos::Source(_))) {
                         self.selections.push(Selection::caret(p));
                         self.primary = self.selections.len() - 1;
                     }
@@ -521,7 +626,11 @@ impl Editor {
             (Some(a), Some(h)) if h == a => {
                 // Same stop: compare offsets inside the same text.
                 match (s.anchor, s.head) {
-                    (Pos::Prose { offset: x, .. }, Pos::Prose { offset: y, .. }) | (Pos::Source(x), Pos::Source(y)) if y < x => {
+                    (Pos::Prose { offset: x, .. }, Pos::Prose { offset: y, .. })
+                    | (Pos::Source(x), Pos::Source(y))
+                    | (Pos::Token(x), Pos::Token(y))
+                        if y < x =>
+                    {
                         (s.head, s.anchor)
                     }
                     _ => (s.anchor, s.head),
@@ -543,6 +652,8 @@ impl Editor {
             },
             Pos::Cell(c) => e.engine.cell_index(c).is_some() && e.order(p).is_some(),
             Pos::Gap(after) => after.is_none_or(|c| e.engine.cell_index(c).is_some()) && e.order(p).is_some(),
+            Pos::Slot(s) => e.structure.is_some() && e.engine.graph().try_get(slot_node(s)).is_some() && e.order(p).is_some(),
+            Pos::Token(o) => e.structure.as_ref().and_then(|s| s.token.as_ref()).is_some_and(|t| o <= t.text.len()),
         };
         let mut sels: Vec<(usize, usize, Selection)> = self
             .selections
@@ -610,21 +721,38 @@ impl Editor {
                 self.finish_source();
                 self.refresh();
             }
+            if self.structure.is_some() {
+                self.finish_structure();
+                self.refresh();
+            }
             return;
         };
         match sel.head {
             Pos::Source(_) if self.source.is_some() => {}
+            Pos::Token(_) if self.structure.is_some() => {}
+            Pos::Slot(_) if self.structure.is_some() => {
+                // Moving out of the token commits it.
+                if self.structure.as_ref().is_some_and(|s| s.token.is_some()) {
+                    self.commit_token();
+                    self.refresh();
+                    self.normalize();
+                }
+            }
             Pos::Cell(c) if sel.is_empty() => {
                 if self.source.as_ref().is_some_and(|s| s.cell != c) {
                     self.finish_source();
                 }
+                if self.structure.as_ref().is_some_and(|s| s.cell != c) {
+                    self.finish_structure();
+                }
                 if self.engine.cell_index(c).is_some() {
-                    self.open_cell(c, forward);
+                    self.open_structure(c, forward);
                 }
             }
             _ => {
-                if self.source.is_some() {
+                if self.source.is_some() || self.structure.is_some() {
                     self.finish_source();
+                    self.finish_structure();
                     self.collapse();
                     self.refresh();
                     self.normalize();
@@ -691,7 +819,7 @@ impl Editor {
                 let n = t.len();
                 self.map(|q| if q == p { Pos::Prose { node, offset: n } } else { q });
             }
-            Pos::Cell(_) => {}
+            Pos::Cell(_) | Pos::Slot(_) | Pos::Token(_) => {}
         }
     }
 
@@ -764,6 +892,13 @@ impl Editor {
     }
 
     fn insert(&mut self, t: &str) {
+        self.suggestion = 0;
+        if let Some(head) = self.cursor().filter(|p| is_structural(*p) && self.structure.is_some()) {
+            self.struct_insert(head, t);
+            self.refresh();
+            self.normalize();
+            return;
+        }
         for i in 0..self.selections.len() {
             let s = self.selections[i];
             if !s.is_empty() {
@@ -778,6 +913,13 @@ impl Editor {
     }
 
     fn delete(&mut self, backward: bool) {
+        self.suggestion = 0;
+        if let Some(head) = self.cursor().filter(|p| is_structural(*p) && self.structure.is_some()) {
+            self.struct_delete(head, backward);
+            self.refresh();
+            self.normalize();
+            return;
+        }
         if self.selections.iter().all(|s| s.is_empty() && matches!(s.head, Pos::Cell(_))) {
             self.status = "this is code: open its source to edit it".into();
             return;
@@ -800,7 +942,7 @@ impl Editor {
                     if backward { prev_boundary(&text, offset) } else { next_boundary(&text, offset) }
                         .map(|o| Pos::Prose { node, offset: o })
                 }),
-                Pos::Cell(_) | Pos::Gap(_) => None,
+                Pos::Cell(_) | Pos::Gap(_) | Pos::Slot(_) | Pos::Token(_) => None,
             };
             if let Some(o) = other {
                 self.delete_between(s.head, o);
@@ -928,28 +1070,437 @@ impl Editor {
     }
 
     fn new_code_cell(&mut self) {
-        let anchor_cell = match self.source.as_ref() {
-            Some(s) => Some(s.cell),
-            None => self.cursor().and_then(|p| self.cell_of(p)),
+        let anchor_cell = match (self.source.as_ref(), self.structure.as_ref()) {
+            (Some(s), _) => Some(s.cell),
+            (_, Some(s)) => Some(s.cell),
+            _ => self.cursor().and_then(|p| self.cell_of(p)),
         };
         let gap = match self.cursor() {
             Some(Pos::Gap(after)) => Some(after),
             _ => None,
         };
-        self.finish_source();
+        // Where the new cell goes, before closing what is open (which may
+        // remove an empty cell).
         let index = match gap {
-            Some(None) => 0,
-            Some(Some(c)) => self.engine.cell_index(c).map_or(usize::MAX, |i| i + 1),
-            None => anchor_cell.and_then(|c| self.engine.cell_index(c)).map_or(usize::MAX, |i| i + 1),
+            Some(None) => Some(0),
+            Some(Some(c)) => self.engine.cell_index(c).map(|i| i + 1),
+            None => anchor_cell.and_then(|c| self.engine.cell_index(c)).map(|i| i + 1),
         };
-        let index = index.min(self.engine.items().len());
-        if self.engine.insert_items(index, "();").is_err() {
+        let before = self.engine.items().len();
+        self.finish_source();
+        self.finish_structure();
+        let removed = before - self.engine.items().len();
+        let index = index.map_or(usize::MAX, |i| i - removed.min(i)).min(self.engine.items().len());
+        if self.engine.insert_items(index, "?;").is_err() {
             return;
         }
         let cell = self.engine.items()[index];
-        self.source = Some(SourceView { cell, buffer: String::new(), error: None });
-        self.set_caret(Pos::Source(0));
+        let Node::ExprItem(hole) = *self.engine.graph().get(cell) else { return };
+        self.structure = Some(StructView { cell, token: None });
+        self.set_caret(Pos::Slot(Slot::Node(hole)));
         self.refresh();
+    }
+
+    // --------------------------------------------------------- structure
+
+    /// Opens a cell for structural editing, selecting its first slot (or its
+    /// last one, coming back).
+    fn open_structure(&mut self, cell: CellId, at_start: bool) {
+        self.structure = Some(StructView { cell, token: None });
+        self.selections.clear();
+        self.refresh();
+        let mut slots = self.view.stops.iter().filter(|s| s.cell == cell && matches!(s.pos, Pos::Slot(_)));
+        let stop = if at_start { slots.next() } else { slots.last() };
+        let p = stop.map_or(Pos::Slot(Slot::Node(cell)), |s| s.pos);
+        self.set_caret(p);
+        self.refresh();
+    }
+
+    /// Closes the structural view: what is being typed is committed, and a
+    /// cell left empty (a hole) is removed. Returns the cell.
+    fn finish_structure(&mut self) -> Option<CellId> {
+        self.commit_token();
+        let sv = self.structure.take()?;
+        if let Some(i) = self.engine.cell_index(sv.cell)
+            && let Node::ExprItem(e) = self.engine.graph().get(sv.cell)
+            && matches!(self.engine.graph().get(*e), Node::Hole)
+        {
+            let _ = self.engine.remove_item(i);
+        }
+        self.map(|q| if is_structural(q) { Pos::Cell(sv.cell) } else { q });
+        Some(sv.cell)
+    }
+
+    /// After undo/redo: the structure follows its cell, and the cursor stays
+    /// in it.
+    fn resync_structure(&mut self) {
+        let Some(cell) = self.structure.as_ref().map(|s| s.cell) else { return };
+        if self.engine.cell_index(cell).is_none() {
+            self.structure = None;
+            self.refresh();
+            return;
+        }
+        if !self.cursor().is_some_and(is_structural) {
+            self.open_structure(cell, true);
+        }
+    }
+
+    /// Commits what is being typed into its slot. Returns whether there was
+    /// something to commit.
+    fn commit_token(&mut self) -> bool {
+        let Some(t) = self.structure.as_mut().and_then(|s| s.token.take()) else { return false };
+        self.map(|q| if matches!(q, Pos::Token(_)) { Pos::Slot(t.slot) } else { q });
+        if !t.text.trim().is_empty()
+            && let Err(e) = self.fill(t.slot, &t.text, false)
+        {
+            self.status = format!("`{}`: {e}", t.text.trim());
+        }
+        true
+    }
+
+    /// Replaces a slot with `src` read as what the slot holds (an expression,
+    /// a pattern, a type, a name; an item at the top of a cell). With `wrap`,
+    /// what the slot held goes into the first hole of `src`. Returns the node
+    /// that changed (the slot's node, or the cell when an item replaced it).
+    fn fill(&mut self, slot: Slot, src: &str, wrap: bool) -> Result<NodeId, String> {
+        let Some(cell) = self.structure.as_ref().map(|s| s.cell) else { return Err("no cell is open".into()) };
+        let n = match slot {
+            Slot::Name(owner, i) => {
+                let name = match src.trim() {
+                    "?" => "",
+                    name => name,
+                };
+                let node = structure::with_name(self.engine.graph(), owner, i, name)?;
+                self.engine.apply(Edit::Replace { id: owner, node });
+                return Ok(owner);
+            }
+            Slot::Node(n) => n,
+        };
+        let family = structure::family(self.engine.graph(), slot);
+        // The new content, detached: (root, whether it is an item).
+        let parsed = self.engine.detached(|g| -> Result<(NodeId, bool), String> {
+            match family {
+                Family::Item | Family::CellExpr | Family::Expr => {
+                    let item = sw_syntax::parse_item(g, src).map_err(|e| e.message)?;
+                    match g.get(item).clone() {
+                        Node::ExprItem(e) if family != Family::Item => Ok((e, false)),
+                        _ if family != Family::Expr => Ok((item, true)),
+                        // A definition inside an expression is local.
+                        Node::LetItem(b) => {
+                            let body = g.add(Node::Hole);
+                            Ok((g.add(Node::LetIn(b, body)), false))
+                        }
+                        _ => Err("this can only be at the top of a cell".into()),
+                    }
+                }
+                Family::Pattern => Ok((sw_syntax::parse_pattern(g, src).map_err(|e| e.message)?, false)),
+                Family::Type => Ok((sw_syntax::parse_type(g, src).map_err(|e| e.message)?, false)),
+                Family::Name => unreachable!("names are handled above"),
+            }
+        });
+        let (root, is_item) = parsed?;
+        let target = if is_item { cell } else { n };
+        if wrap {
+            // What the slot held (an expression cell: its expression).
+            let g = self.engine.graph();
+            let old = match g.get(n) {
+                Node::ExprItem(e) => Some(*e),
+                node if node.is_item() || matches!(node, Node::Hole) => None,
+                _ => Some(n),
+            };
+            if let Some(old) = old
+                && let Some(Slot::Node(h)) = structure::first_hole(g, root)
+            {
+                let edit = Edit::Replace { id: h, node: g.get(old).clone() };
+                self.engine.apply(edit);
+            }
+        }
+        let edit = self.engine.graph().replace_with(target, root);
+        self.engine.apply(edit);
+        Ok(target)
+    }
+
+    /// Selects the first hole of a node, or the node itself.
+    fn select_in(&mut self, node: NodeId) {
+        let slot = structure::first_hole(self.engine.graph(), node).unwrap_or(Slot::Node(node));
+        self.set_caret(Pos::Slot(slot));
+    }
+
+    fn struct_insert(&mut self, head: Pos, t: &str) {
+        let Some(sv) = self.structure.as_mut() else { return };
+        if t == "\n" {
+            // Enter commits what is being typed.
+            if let Some(slot) = sv.token.as_ref().map(|t| t.slot) {
+                self.commit_token();
+                self.refresh();
+                self.select_in(slot_node(slot));
+                if let Slot::Name(..) = slot {
+                    self.set_caret(Pos::Slot(slot));
+                }
+            }
+            return;
+        }
+        match head {
+            Pos::Slot(slot) => {
+                sv.token = Some(Token { slot, text: t.to_string() });
+                self.set_caret(Pos::Token(t.len()));
+            }
+            Pos::Token(o) => {
+                let Some(tok) = sv.token.as_mut() else { return };
+                let o = o.min(tok.text.len());
+                tok.text.insert_str(o, t);
+                self.set_caret(Pos::Token(o + t.len()));
+            }
+            _ => {}
+        }
+    }
+
+    fn struct_delete(&mut self, head: Pos, backward: bool) {
+        let Some(sv) = self.structure.as_mut() else { return };
+        let cell = sv.cell;
+        if let Pos::Token(o) = head {
+            let Some(tok) = sv.token.as_mut() else { return };
+            let o = o.min(tok.text.len());
+            let other = if backward { prev_boundary(&tok.text, o) } else { next_boundary(&tok.text, o) };
+            match other {
+                Some(x) => {
+                    let (a, b) = (x.min(o), x.max(o));
+                    tok.text.replace_range(a..b, "");
+                    self.set_caret(Pos::Token(a));
+                }
+                // Deleting past an empty token gives the slot back.
+                None if tok.text.is_empty() => {
+                    let slot = tok.slot;
+                    sv.token = None;
+                    self.set_caret(Pos::Slot(slot));
+                }
+                None => {}
+            }
+            return;
+        }
+        let Pos::Slot(slot) = head else { return };
+        let g = self.engine.graph();
+        let cell_hole = matches!(g.get(cell), Node::ExprItem(e) if slot == Slot::Node(*e) && structure::is_hole(g, slot));
+        if slot == Slot::Node(cell) || cell_hole {
+            // The whole cell, or the hole that is all of it: remove the cell.
+            let Some(i) = self.engine.cell_index(cell) else { return };
+            self.structure = None;
+            let prev = i.checked_sub(1).map(|j| self.engine.items()[j]);
+            let _ = self.engine.remove_item(i);
+            self.refresh();
+            match self.after_cell(prev) {
+                Some(p) => self.set_caret(p),
+                None => self.selections.clear(),
+            }
+            return;
+        }
+        if !structure::is_hole(g, slot) {
+            // Emptied: a hole (or a name to give) in its place.
+            let edit = match slot {
+                Slot::Name(owner, i) => structure::with_name(g, owner, i, "").ok().map(|node| Edit::Replace { id: owner, node }),
+                Slot::Node(n) => Some(Edit::Replace { id: n, node: Node::Hole }),
+            };
+            if let Some(e) = edit {
+                self.engine.apply(e);
+            }
+            return;
+        }
+        // A hole: removed from its list, or else the enclosing node is selected.
+        let parent = match slot {
+            Slot::Name(owner, _) => Some(owner),
+            Slot::Node(n) => g.parent(n),
+        };
+        let Some(parent) = parent else { return };
+        if let Some(node) = structure::without_child(g, parent, slot) {
+            self.engine.apply(Edit::Replace { id: parent, node });
+        }
+        self.set_caret(Pos::Slot(Slot::Node(parent)));
+    }
+
+    /// Accepts the selected suggestion.
+    fn expand(&mut self) -> bool {
+        let suggestions = self.suggestions();
+        let Some(e) = suggestions.get(self.suggestion.min(suggestions.len().saturating_sub(1))).cloned() else {
+            return false;
+        };
+        self.suggestion = 0;
+        if e.prose { self.expand_prose(&e) } else { self.expand_code(&e) }
+    }
+
+    fn expand_code(&mut self, e: &Expansion) -> bool {
+        let Some(t) = self.structure.as_mut().and_then(|s| s.token.take()) else { return false };
+        match self.fill(t.slot, &e.template, true) {
+            Ok(target) => {
+                self.refresh();
+                self.select_in(target);
+            }
+            Err(msg) => {
+                self.status = format!("expansion `{}`: {msg}", e.name);
+                if let Some(sv) = self.structure.as_mut() {
+                    sv.token = Some(t);
+                }
+            }
+        }
+        self.refresh();
+        self.normalize();
+        true
+    }
+
+    /// Replaces `\word` before the caret with the expansion: in a prose cell
+    /// the cell is split around it, in prose inside code the text becomes a
+    /// `cat` of the text before, the expansion and the text after.
+    fn expand_prose(&mut self, e: &Expansion) -> bool {
+        let Some(Pos::Prose { node, offset }) = self.cursor() else { return false };
+        let Some((word, true)) = self.typed_word() else { return false };
+        let Some(text) = self.prose_text(node) else { return false };
+        let Some(cell) = self.engine.graph().cell_of(self.engine.doc(), node) else { return false };
+        let start = offset - word.len() - 1;
+        let (before, after) = (text[..start].to_string(), text[offset..].to_string());
+        let item = match self.engine.detached(|g| sw_syntax::parse_item(g, &e.template)) {
+            Ok(item) => item,
+            Err(err) => {
+                self.status = format!("expansion `{}`: {}", e.name, err.message);
+                return true;
+            }
+        };
+        let pure = self.engine.prose_cell(cell).is_some_and(|(n, _)| n == node);
+        let target = if pure {
+            let Some(index) = self.engine.cell_index(cell) else { return false };
+            self.engine.apply(Edit::Replace { id: node, node: Node::Prose(before) });
+            let mut cells = vec![item];
+            if !after.is_empty() {
+                cells.push(self.engine.detached(|g| {
+                    let p = g.add(Node::Prose(after));
+                    g.add(Node::ExprItem(p))
+                }));
+            }
+            self.engine.insert_cells(index + 1, &cells);
+            item
+        } else {
+            let Node::ExprItem(expr) = *self.engine.graph().get(item) else {
+                self.status = format!("expansion `{}` is not an expression: it cannot go inside code", e.name);
+                return true;
+            };
+            let root = self.engine.detached(|g| {
+                let mut parts = vec![];
+                if !before.is_empty() {
+                    parts.push(g.add(Node::Prose(before)));
+                }
+                parts.push(expr);
+                if !after.is_empty() {
+                    parts.push(g.add(Node::Prose(after)));
+                }
+                if parts.len() == 1 {
+                    return expr;
+                }
+                let f = g.add(Node::Var("cat".into()));
+                let list = g.add(Node::List(parts));
+                g.add(Node::Call(f, vec![list]))
+            });
+            let edit = self.engine.graph().replace_with(node, root);
+            self.engine.apply(edit);
+            node
+        };
+        self.refresh();
+        let g = self.engine.graph();
+        if let Some(p) = structure::first_empty_prose(g, target) {
+            self.set_caret(Pos::Prose { node: p, offset: 0 });
+        } else if let Some(hole) = structure::first_hole(g, target) {
+            let cell = g.cell_of(self.engine.doc(), slot_node(hole)).unwrap_or(target);
+            self.structure = Some(StructView { cell, token: None });
+            self.set_caret(Pos::Slot(hole));
+        } else if let Some(p) = self.after_cell(Some(cell_or(g, self.engine.doc(), target))) {
+            self.set_caret(p);
+        }
+        self.refresh();
+        self.normalize();
+        true
+    }
+
+    /// Selects the node enclosing the selected slot.
+    fn select_parent(&mut self) -> bool {
+        let Some(cell) = self.structure.as_ref().map(|s| s.cell) else { return false };
+        if matches!(self.cursor(), Some(Pos::Token(_))) {
+            self.commit_token();
+            self.refresh();
+        }
+        let Some(Pos::Slot(slot)) = self.cursor() else { return false };
+        let parent = match slot {
+            Slot::Name(owner, _) => owner,
+            Slot::Node(n) if n == cell => return false,
+            Slot::Node(n) => match self.engine.graph().parent(n) {
+                Some(p) => p,
+                None => return false,
+            },
+        };
+        self.set_caret(Pos::Slot(Slot::Node(parent)));
+        self.refresh();
+        true
+    }
+
+    /// Replaces the call enclosing the cursor with its argument that holds
+    /// the cursor (`italic(/*x*/)` becomes `/*x*/`).
+    fn unwrap(&mut self) -> bool {
+        if matches!(self.cursor(), Some(Pos::Token(_))) {
+            self.commit_token();
+            self.refresh();
+        }
+        let start = match self.cursor() {
+            Some(Pos::Prose { node, .. }) => node,
+            Some(Pos::Slot(slot)) => slot_node(slot),
+            _ => return false,
+        };
+        let Some((call, arg)) = structure::enclosing_call(self.engine.graph(), start) else { return false };
+        let edit = self.engine.graph().replace_with(call, arg);
+        self.engine.apply(edit);
+        // The argument's content now lives in the call's node.
+        self.map(|q| match q {
+            Pos::Prose { node, offset } if node == arg => Pos::Prose { node: call, offset },
+            Pos::Slot(Slot::Node(n)) if n == arg => Pos::Slot(Slot::Node(call)),
+            Pos::Slot(Slot::Name(n, i)) if n == arg => Pos::Slot(Slot::Name(call, i)),
+            q => q,
+        });
+        self.refresh();
+        self.normalize();
+        true
+    }
+
+    /// Inserts a hole after the selected element (argument, list element,
+    /// parameter, arm), or a new cell after the selected cell.
+    fn add_sibling(&mut self) -> bool {
+        let Some(cell) = self.structure.as_ref().map(|s| s.cell) else { return false };
+        if matches!(self.cursor(), Some(Pos::Token(_))) {
+            self.commit_token();
+            self.refresh();
+        }
+        let Some(Pos::Slot(slot)) = self.cursor() else { return false };
+        let g = self.engine.graph();
+        let parent = match slot {
+            Slot::Name(owner, _) => Some(owner),
+            Slot::Node(n) => g.parent(n),
+        };
+        let top = slot == Slot::Node(cell) || parent == Some(cell);
+        if !top {
+            let Some(parent) = parent else { return false };
+            let (h1, h2) = self.engine.detached(|g| (g.add(Node::Hole), g.add(Node::Hole)));
+            let Some((node, new)) = structure::with_sibling(self.engine.graph(), parent, slot, h1, h2) else { return false };
+            self.engine.apply(Edit::Replace { id: parent, node });
+            self.set_caret(Pos::Slot(new));
+            self.refresh();
+            return true;
+        }
+        // At the top of the cell: a new cell after it.
+        self.finish_structure();
+        let Some(index) = self.engine.cell_index(cell) else { return false };
+        let (new, hole) = self.engine.detached(|g| {
+            let h = g.add(Node::Hole);
+            (g.add(Node::ExprItem(h)), h)
+        });
+        self.engine.insert_cells(index + 1, &[new]);
+        self.structure = Some(StructView { cell: new, token: None });
+        self.set_caret(Pos::Slot(Slot::Node(hole)));
+        self.refresh();
+        true
     }
 
     // -------------------------------------------------------------- host
@@ -991,6 +1542,11 @@ impl Editor {
             let _ = tx.send(msg);
         });
     }
+}
+
+/// The cell holding a node (or the node itself, when it is a cell).
+fn cell_or(g: &sw_graph::Graph, doc: NodeId, node: NodeId) -> NodeId {
+    g.cell_of(doc, node).unwrap_or(node)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

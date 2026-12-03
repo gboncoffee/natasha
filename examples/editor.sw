@@ -1,9 +1,9 @@
 title(1, /*The Software*/);
-/*This document is its own editor. No key does anything unless the document binds it: the bindings come from the standard library's editor module, imported by the code cell below (shown as a small gray chip). Moving the cursor onto code, or clicking it, opens its source right there; edits take effect while you type, and moving out closes it. Ctrl+E closes the source and puts the cursor right after the code or opens the source of the text under the cursor. The cursor also stops between cells of code, where typing starts new text. Closing an empty source removes the cell.*/
+/*This document is its own editor. No key does anything unless the document binds it: the bindings come from the standard library's editor module, imported by the code cell below (shown as a small gray chip). Moving the cursor onto code, or clicking it, opens its structure right there: the cursor selects its parts, and what you type replaces the selected part when you leave it. Typing a word such as let, if or + offers expansions; Tab accepts one, and its holes (shown as ?) are filled the same way. In text, \\it then Tab starts italic text, and Ctrl+U makes it plain again. Ctrl+E opens the code as text instead (edits take effect while you type) and closes it again, putting the cursor right after the code. The cursor also stops between cells of code, where typing starts new text.*/
 import std.editor;
 
 title(2, /*Typing, editing and moving*/);
-/*Every printable character inserts itself. Enter starts a new line, and long lines wrap. Ctrl+Enter adds a new code cell after the cursor. Ctrl+Z and Ctrl+Y undo and redo, Ctrl+S saves and Ctrl+Q quits.
+/*Every printable character inserts itself. Enter starts a new line, and long lines wrap. Ctrl+Enter adds a new code cell (a hole) after the cursor; Ctrl+Up selects the enclosing part of code, Alt+Enter adds an element after the selected one, and Backspace empties the selected part. Ctrl+Z and Ctrl+Y undo and redo, Ctrl+S saves and Ctrl+Q quits.
 
 Shift with the arrows, Home and End selects text; typing replaces the selection. Alt+Up and Alt+Down add a cursor on the line above or below, and every cursor types; Escape goes back to a single cursor.
 

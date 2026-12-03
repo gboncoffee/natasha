@@ -75,6 +75,8 @@ impl GlobalTable {
         let ex = &mut t.exports;
         for &cell in items {
             match g.get(cell) {
+                // A definition still without a name defines nothing.
+                Node::LetItem(b) if b.name.is_empty() => {}
                 Node::LetItem(b) => {
                     if ex.values.contains_key(&b.name) {
                         t.duplicates.insert(cell, b.name.clone());
@@ -239,6 +241,7 @@ pub fn resolve_cell(g: &Graph, table: &GlobalTable, cell: CellId) -> Resolved {
                 r.error(Some(b.value), "`let rec` must define a function".to_string());
             }
             r.self_def = Some((b.name.clone(), b.rec && is_fn));
+            r.check_name(cell, &b.name);
             let ann = b.ann.map(|t| r.ty(t, None));
             let value = r.expr(b.value);
             CellIr::Def { name: b.name.as_str().into(), rec: b.rec, ann, value }
@@ -271,6 +274,17 @@ pub fn resolve_cell(g: &Graph, table: &GlobalTable, cell: CellId) -> Resolved {
 impl Resolver<'_> {
     fn error(&mut self, node: Option<NodeId>, message: String) {
         self.errors.push(Diagnostic { node, message });
+    }
+
+    /// A binder still without a name (a hole) is an error of its node.
+    fn check_name(&mut self, owner: NodeId, name: &str) {
+        if name.is_empty() {
+            self.error(Some(owner), "a name is still to be given here (`?`)".into());
+        }
+    }
+
+    fn hole(&mut self, id: NodeId) {
+        self.error(Some(id), "this hole (`?`) is still to be filled".into());
     }
 
     fn bind(&mut self, name: &str) -> Var {
@@ -363,7 +377,8 @@ impl Resolver<'_> {
         }
     }
 
-    fn binding_value(&mut self, b: &Binding) -> (Var, Option<TyAnn>, Expr) {
+    fn binding_value(&mut self, owner: NodeId, b: &Binding) -> (Var, Option<TyAnn>, Expr) {
+        self.check_name(owner, &b.name);
         let ann = b.ann.map(|t| self.ty(t, None));
         if b.rec {
             if !matches!(self.g.get(b.value), Node::Fn(..)) {
@@ -387,6 +402,10 @@ impl Resolver<'_> {
             Node::Unit => Expr::Lit(Lit::Unit, span),
             Node::Prose(p) => Expr::Lit(Lit::Prose(p.as_str().into()), span),
             Node::Var(name) => self.var(id, name),
+            Node::Hole => {
+                self.hole(id);
+                Expr::Lit(Lit::Unit, span)
+            }
             Node::Call(f, args) => {
                 let f = self.expr(*f);
                 let args = args.iter().map(|&a| self.expr(a)).collect();
@@ -395,7 +414,8 @@ impl Resolver<'_> {
             Node::Fn(params, body) => {
                 let mut vars = vec![];
                 for (i, p) in params.iter().enumerate() {
-                    if params[..i].iter().any(|q| q.name == p.name) {
+                    self.check_name(id, &p.name);
+                    if !p.name.is_empty() && params[..i].iter().any(|q| q.name == p.name) {
                         self.error(span, format!("duplicate parameter `{}`", p.name));
                     }
                     let ann = p.ann.map(|t| self.ty(t, None));
@@ -405,7 +425,7 @@ impl Resolver<'_> {
                 Expr::Fn(vars, Box::new(body), span)
             }
             Node::LetIn(b, body) => {
-                let (var, ann, value) = self.binding_value(b);
+                let (var, ann, value) = self.binding_value(id, b);
                 let body = self.expr(*body);
                 Expr::Let(Box::new(LetExpr { var, rec: b.rec, ann, value, body }), span)
             }
@@ -465,6 +485,10 @@ impl Resolver<'_> {
     fn pat(&mut self, id: NodeId) -> Pat {
         match self.g.get(id) {
             Node::PWild => Pat::Wild,
+            Node::Hole => {
+                self.hole(id);
+                Pat::Wild
+            }
             Node::PVar(name) => Pat::Var(self.bind(name)),
             Node::PInt(i) => Pat::Lit(Lit::Int(*i)),
             Node::PStr(s) => Pat::Lit(Lit::Str(s.as_str().into())),
@@ -499,6 +523,10 @@ impl Resolver<'_> {
     fn ty(&mut self, id: NodeId, decl: Option<(&str, usize, &[Rc<str>])>) -> TyAnn {
         match self.g.get(id) {
             Node::TUnit => TyAnn::Unit,
+            Node::Hole => {
+                self.hole(id);
+                TyAnn::Unit
+            }
             Node::TVar(v) => {
                 if let Some((_, _, params)) = decl
                     && !params.iter().any(|p| &**p == v)
