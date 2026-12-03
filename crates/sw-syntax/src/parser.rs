@@ -1,6 +1,6 @@
 //! Recursive descent parser building nodes directly into a [`Graph`].
 
-use sw_graph::{Arm, BinOp, Binding, CtorDecl, Graph, Node, NodeId, Param, TypeDecl, UnOp};
+use sw_graph::{Arm, BinOp, Binding, CtorDecl, Graph, Import, Node, NodeId, Param, TypeDecl, UnOp};
 
 use crate::ParseError;
 use crate::lexer::{Kw, Tok, Token, tokenize};
@@ -50,6 +50,7 @@ impl<'s, 'g> Parser<'s, 'g> {
             Tok::Prose(_) => "prose literal".into(),
             Tok::Lower(s) | Tok::Upper(s) => format!("`{s}`"),
             Tok::Kw(k) => format!("keyword `{}`", format!("{k:?}").to_lowercase()),
+            Tok::Directive(d) => format!("directive `#{d}`"),
             Tok::Sym(s) => format!("`{s}`"),
             Tok::Eof => "end of input".into(),
         }
@@ -103,6 +104,25 @@ impl<'s, 'g> Parser<'s, 'g> {
         }
     }
 
+    /// A name that is not qualified (binders: definitions, parameters, …).
+    fn expect_simple_lower(&mut self) -> PResult<String> {
+        let at = self.pos();
+        let name = self.expect_lower()?;
+        if name.contains('.') {
+            return Err(ParseError::at(self.src, at, format!("`{name}`: a qualified name cannot be defined here")));
+        }
+        Ok(name)
+    }
+
+    fn expect_simple_upper(&mut self) -> PResult<String> {
+        let at = self.pos();
+        let name = self.expect_upper()?;
+        if name.contains('.') {
+            return Err(ParseError::at(self.src, at, format!("`{name}`: a qualified name cannot be defined here")));
+        }
+        Ok(name)
+    }
+
     fn expect_upper(&mut self) -> PResult<String> {
         match self.peek().clone() {
             Tok::Upper(s) => {
@@ -150,6 +170,13 @@ impl<'s, 'g> Parser<'s, 'g> {
     }
 
     pub fn item(&mut self) -> PResult<NodeId> {
+        if let Tok::Directive(d) = self.peek().clone() {
+            self.bump();
+            return Ok(self.add(Node::DirectiveItem(d)));
+        }
+        if self.eat_kw(Kw::Import) {
+            return self.import_item();
+        }
         if self.is_kw(Kw::Type) {
             return self.type_item();
         }
@@ -167,10 +194,26 @@ impl<'s, 'g> Parser<'s, 'g> {
         Ok(self.add(Node::ExprItem(e)))
     }
 
+    /// After `import`: `a.b [as c] [(x, Y, …)]`.
+    fn import_item(&mut self) -> PResult<NodeId> {
+        let path = self.expect_lower()?;
+        let alias = if self.eat_kw(Kw::As) { Some(self.expect_simple_lower()?) } else { None };
+        let names = if self.eat_sym("(") {
+            Some(self.list(")", |p| match p.peek().clone() {
+                Tok::Upper(_) => p.expect_simple_upper(),
+                _ => p.expect_simple_lower(),
+            })?)
+        } else {
+            None
+        };
+        let path = path.split('.').map(str::to_string).collect();
+        Ok(self.add(Node::ImportItem(Import { path, alias, names })))
+    }
+
     /// After `let`: `[rec] name [: type] = expr`.
     fn binding(&mut self) -> PResult<Binding> {
         let rec = self.eat_kw(Kw::Rec);
-        let name = self.expect_lower()?;
+        let name = self.expect_simple_lower()?;
         let ann = if self.eat_sym(":") { Some(self.ty()?) } else { None };
         self.expect_sym("=")?;
         let value = self.expr()?;
@@ -179,13 +222,13 @@ impl<'s, 'g> Parser<'s, 'g> {
 
     fn type_item(&mut self) -> PResult<NodeId> {
         self.expect_kw(Kw::Type)?;
-        let name = self.expect_upper()?;
-        let params = if self.eat_sym("<") { self.list(">", |p| p.expect_lower())? } else { vec![] };
+        let name = self.expect_simple_upper()?;
+        let params = if self.eat_sym("<") { self.list(">", |p| p.expect_simple_lower())? } else { vec![] };
         self.expect_sym("=")?;
         self.eat_sym("|");
         let mut ctors = vec![];
         loop {
-            let cname = self.expect_upper()?;
+            let cname = self.expect_simple_upper()?;
             let fields = if self.eat_sym("(") { self.list(")", |p| p.ty())? } else { vec![] };
             ctors.push(CtorDecl { name: cname, fields });
             if !self.eat_sym("|") {
@@ -319,7 +362,7 @@ impl<'s, 'g> Parser<'s, 'g> {
                 self.bump();
                 self.expect_sym("(")?;
                 let params = self.list(")", |p| {
-                    let name = p.expect_lower()?;
+                    let name = p.expect_simple_lower()?;
                     let ann = if p.eat_sym(":") { Some(p.ty()?) } else { None };
                     Ok(Param { name, ann })
                 })?;
@@ -354,8 +397,8 @@ impl<'s, 'g> Parser<'s, 'g> {
     fn pattern(&mut self) -> PResult<NodeId> {
         let tok = self.peek().clone();
         let node = match tok {
-            Tok::Lower(s) => {
-                self.bump();
+            Tok::Lower(_) => {
+                let s = self.expect_simple_lower()?;
                 if s == "_" { Node::PWild } else { Node::PVar(s) }
             }
             Tok::Int(n) => {
@@ -411,8 +454,8 @@ impl<'s, 'g> Parser<'s, 'g> {
                 let args = if self.eat_sym("<") { self.list(">", |p| p.ty())? } else { vec![] };
                 (Some(Node::TCon(name, args)), None)
             }
-            Tok::Lower(name) => {
-                self.bump();
+            Tok::Lower(_) => {
+                let name = self.expect_simple_lower()?;
                 (Some(Node::TVar(name)), None)
             }
             Tok::Sym("(") => {

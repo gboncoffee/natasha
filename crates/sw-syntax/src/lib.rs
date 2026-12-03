@@ -125,6 +125,29 @@ button("Say hello world", command("echo hello world"));
     }
 
     #[test]
+    fn modules_roundtrip() {
+        let printed = roundtrip(
+            "#no_prelude\nimport std.list;import std.text as t (join, Option);\nimport a.b ();\n\
+             let x: list.Option<Int> = list.Some(1);\nmatch x with | list.Some(v) => t.join(\", \", [v]) | _ => \"\" end;",
+        );
+        assert!(printed.starts_with(
+            "#no_prelude\nimport std.list;\nimport std.text as t (join, Option);\nimport a.b ();\nlet x: list.Option<Int> = list.Some(1);\n"
+        ), "{printed}");
+        let mut g = Graph::new();
+        let doc = parse_document(&mut g, "import std.list as l (map);").unwrap();
+        let Node::ImportItem(i) = g.get(g.items(doc)[0]) else { panic!() };
+        assert_eq!((i.path.join("."), i.qualifier(), i.names.clone()), ("std.list".into(), "l", Some(vec!["map".to_string()])));
+    }
+
+    #[test]
+    fn qualified_names_cannot_be_defined() {
+        let mut g = Graph::new();
+        for src in ["let a.b = 1;", "fn(a.b) 1 end;", "match 1 with | a.b => 1 end;", "type a.B = C;", "import a as b.c;"] {
+            assert!(parse_document(&mut g, src).is_err(), "{src}");
+        }
+    }
+
+    #[test]
     fn prose_escapes() {
         let mut g = Graph::new();
         let doc = parse_document(&mut g, r"/* a \*/ b \\ c **/").unwrap();

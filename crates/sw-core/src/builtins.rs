@@ -35,6 +35,12 @@ builtins! {
     Show => "show",
     ShowInline => "show_inline",
     Chars => "chars",
+    TextLength => "text_length",
+    TextSlice => "text_slice",
+    TextToInt => "text_to_int",
+    // ---- files (run by the machine, which knows the module's directory)
+    ReadFile => "read_file",
+    WriteFile => "write_file",
     // ---- actions
     Command => "command",
     Insert => "insert",
@@ -98,6 +104,11 @@ impl Builtin {
             Builtin::Show => return Scheme { vars: 1, ty: f(vec![Ty::Gen(0)], c(Text)) },
             Builtin::ShowInline => return Scheme { vars: 1, ty: f(vec![Ty::Gen(0)], c(Inline)) },
             Builtin::Chars => f(vec![c(Text)], list(c(Text))),
+            Builtin::TextLength => f(vec![c(Text)], c(Int)),
+            Builtin::TextSlice => f(vec![c(Text), c(Int), c(Int)], c(Text)),
+            Builtin::TextToInt => f(vec![c(Text)], Ty::Con(Option, vec![c(Int)])),
+            Builtin::ReadFile => f(vec![c(Text)], Ty::Con(Result, vec![c(Text), c(Text)])),
+            Builtin::WriteFile => f(vec![c(Text), c(Text)], c(Action)),
             Builtin::Command | Builtin::Insert => f(vec![c(Text)], c(Action)),
             Builtin::Seq => f(vec![list(c(Action))], c(Action)),
             Builtin::Move | Builtin::Extend | Builtin::AddCursor => f(vec![c(Motion)], c(Action)),
@@ -118,7 +129,7 @@ impl Builtin {
             other => Err(format!("expected rich text, found {other}")),
         };
         let text = |v: &Value| match v {
-            Value::Text(t) => Ok(t.clone()),
+            Value::Text(t) => Ok(t.to_rc_str()),
             other => Err(format!("expected text, found {other}")),
         };
         let action = |v: &Value| match v {
@@ -150,10 +161,20 @@ impl Builtin {
             (Builtin::Show, [v]) => Value::Text(v.to_string().into()),
             (Builtin::ShowInline, [v]) => Value::Inline(Rc::new(match v {
                 Value::Inline(i) => (**i).clone(),
-                Value::Text(t) => Inline::Text(t.clone(), None),
+                Value::Text(t) => Inline::Text(t.to_rc_str(), None),
                 other => Inline::Text(other.to_string().into(), None),
             })),
-            (Builtin::Chars, [t]) => Value::list(text(t)?.chars().map(|c| Value::Text(c.to_string().into())).collect()),
+            (Builtin::Chars, [Value::Text(t)]) => Value::list(t.chars().iter().map(|c| Value::Text(vec![*c].into())).collect()),
+            (Builtin::TextLength, [Value::Text(t)]) => Value::Int(t.len() as i64),
+            (Builtin::TextSlice, [Value::Text(t), Value::Int(start), Value::Int(end)]) => {
+                let clamp = |i: i64| i.clamp(0, t.len() as i64) as usize;
+                let (start, end) = (clamp(*start), clamp(*end));
+                Value::Text(if start >= end { Default::default() } else { t.chars()[start..end].to_vec().into() })
+            }
+            (Builtin::TextToInt, [t]) => match text(t)?.trim().parse::<i64>() {
+                Ok(i) => Value::some(Value::Int(i)),
+                Err(_) => Value::none(),
+            },
             (Builtin::Command, [c]) => Value::Action(Rc::new(Action::Command(text(c)?))),
             (Builtin::Insert, [t]) => Value::Action(Rc::new(Action::Insert(text(t)?))),
             (Builtin::Move | Builtin::Extend | Builtin::AddCursor, [m]) => {

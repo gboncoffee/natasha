@@ -15,6 +15,7 @@
 
 use std::collections::BTreeSet;
 use std::hash::{Hash, Hasher};
+use std::path::{Path, PathBuf};
 
 use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 use sw_graph::{Edit, Graph, Node, NodeId};
@@ -23,8 +24,10 @@ use sw_syntax::ParseError;
 use crate::Diagnostic;
 use crate::document::{DocBlock, Document, DocumentBuilder};
 use crate::eval::{Limits, Machine};
+use crate::files::{FileRead, Stamp};
 use crate::ir::{CellId, CellIr, Expr};
-use crate::resolve::{GlobalTable, Resolved, resolve_cell};
+use crate::module::{self, ModKey};
+use crate::resolve::{Exports, GlobalTable, ImportSpec, Resolved, resolve_cell};
 use crate::types::{CellType, GlobalTypes, check_cell};
 use crate::value::{Item, Value};
 
@@ -50,6 +53,8 @@ struct CellState {
     value_inputs: Option<Inputs>,
     value_fp: Option<u64>,
     elaborated: Option<Expr>,
+    /// Files read by the last evaluation: inputs of the value.
+    file_reads: Vec<FileRead>,
     errors: Vec<Diagnostic>,
     /// Interface bindings of the last successful evaluation. They stay active
     /// while the cell has errors, so a mistake in the cell defining the
@@ -76,9 +81,40 @@ pub struct EmptyProse {
     pub after: Option<CellId>,
 }
 
+/// A loaded module (other than the root document).
+struct Module {
+    /// Its document root in the graph (the last one that parsed).
+    doc: Option<NodeId>,
+    /// File it was read from, watched for changes.
+    path: Option<PathBuf>,
+    stamp: Option<Stamp>,
+    /// Why it could not be read or parsed.
+    error: Option<String>,
+}
+
+/// An import of a module, as found in the module importing it.
+#[derive(Clone)]
+struct ModImport {
+    /// The import item (`None`: the implicit prelude).
+    cell: Option<CellId>,
+    key: ModKey,
+    qualifier: Option<String>,
+    names: Option<Vec<String>>,
+}
+
 pub struct Engine {
     graph: Graph,
     doc: NodeId,
+    /// Directory of the root document (relative imports and files).
+    base_dir: Option<PathBuf>,
+    modules: FxHashMap<ModKey, Module>,
+    /// Imports of every live module, in document order.
+    imports: FxHashMap<ModKey, Vec<ModImport>>,
+    /// Live modules, each after the ones it imports; the root is last.
+    module_order: Vec<ModKey>,
+    cell_module: FxHashMap<CellId, ModKey>,
+    /// Errors of import and directive items found while loading modules.
+    meta_errors: FxHashMap<CellId, Vec<String>>,
     cells: FxHashMap<CellId, CellState>,
     types: FxHashMap<CellId, CellType>,
     values: FxHashMap<CellId, Value>,
@@ -120,9 +156,21 @@ impl Engine {
     }
 
     pub fn with_graph(graph: Graph, doc: NodeId) -> Engine {
+        Engine::with_graph_in(graph, doc, None)
+    }
+
+    /// An engine for a document living in `base_dir` (where its relative
+    /// imports and files are found; `None`: the current directory).
+    pub fn with_graph_in(graph: Graph, doc: NodeId, base_dir: Option<PathBuf>) -> Engine {
         let mut e = Engine {
             graph,
             doc,
+            base_dir,
+            modules: FxHashMap::default(),
+            imports: FxHashMap::default(),
+            module_order: vec![],
+            cell_module: FxHashMap::default(),
+            meta_errors: FxHashMap::default(),
             cells: FxHashMap::default(),
             types: FxHashMap::default(),
             values: FxHashMap::default(),
@@ -148,6 +196,24 @@ impl Engine {
         let mut graph = Graph::new();
         let doc = sw_syntax::parse_document(&mut graph, src)?;
         Ok(Engine::with_graph(graph, doc))
+    }
+
+    /// Parses `src` as a document in `base_dir` and evaluates it.
+    pub fn load_in(src: &str, base_dir: Option<PathBuf>) -> Result<Engine, ParseError> {
+        let mut graph = Graph::new();
+        let doc = sw_syntax::parse_document(&mut graph, src)?;
+        Ok(Engine::with_graph_in(graph, doc, base_dir))
+    }
+
+    /// Reads, parses and evaluates the document in the file `path`.
+    pub fn open(path: &Path) -> Result<Engine, String> {
+        let src = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let dir = std::fs::canonicalize(path).ok().and_then(|p| p.parent().map(Path::to_path_buf));
+        Engine::load_in(&src, dir).map_err(|e| format!("{}:{e}", path.display()))
+    }
+
+    pub fn base_dir(&self) -> Option<&Path> {
+        self.base_dir.as_deref()
     }
 
     pub fn graph(&self) -> &Graph {
@@ -248,6 +314,7 @@ impl Engine {
     /// handler) with the current values of all cells.
     pub fn call(&self, f: &Value, args: Vec<Value>) -> Result<Value, String> {
         let mut machine = Machine::new(&self.values, self.limits);
+        machine.base_dir = self.base_dir.clone();
         machine.apply(f.clone(), args, None).map_err(|e| e.message)
     }
 
@@ -342,8 +409,46 @@ impl Engine {
 
     // ------------------------------------------------------------- queries
 
+    /// Index of a cell of the root document.
     pub fn cell_index(&self, cell: CellId) -> Option<usize> {
         self.items().iter().position(|c| *c == cell)
+    }
+
+    /// The module a cell belongs to.
+    pub fn cell_module(&self, cell: CellId) -> Option<&ModKey> {
+        self.cell_module.get(&cell)
+    }
+
+    fn module_doc(&self, key: &ModKey) -> Option<NodeId> {
+        match key {
+            ModKey::Root => Some(self.doc),
+            _ => self.modules.get(key)?.doc,
+        }
+    }
+
+    fn module_base_dir(&self, key: &ModKey) -> Option<PathBuf> {
+        match key {
+            ModKey::Root => self.base_dir.clone(),
+            ModKey::File(p) => p.parent().map(Path::to_path_buf),
+            ModKey::Builtin | ModKey::Std(_) => None,
+        }
+    }
+
+    /// Cells of a loaded module, in order.
+    pub fn module_items(&self, key: &ModKey) -> &[CellId] {
+        self.module_doc(key).map_or(&[], |d| self.graph.items(d))
+    }
+
+    /// Whether a module file or a file read by a cell changed on disk since
+    /// the last [`Engine::update`] (which would then recompute what depends on it).
+    pub fn files_changed(&self) -> bool {
+        let module_changed = self.modules.values().any(|m| m.path.as_ref().is_some_and(|p| Stamp::of(p) != m.stamp));
+        module_changed || self.cells.values().any(|st| st.file_reads.iter().any(FileRead::changed))
+    }
+
+    /// Loaded modules, each after the ones it imports (the root last).
+    pub fn modules(&self) -> &[ModKey] {
+        &self.module_order
     }
 
     pub fn cell_type(&self, cell: CellId) -> Option<&CellType> {
@@ -374,8 +479,12 @@ impl Engine {
 
     /// Human readable diagnostic, with the offending code.
     pub fn format_diagnostic(&self, cell: CellId, d: &Diagnostic) -> String {
-        let index = self.cell_index(cell).map_or("?".into(), |i| i.to_string());
-        let mut s = format!("cell {index}: {}", d.message);
+        let module = self.cell_module.get(&cell).cloned().unwrap_or(ModKey::Root);
+        let index = self.module_items(&module).iter().position(|c| *c == cell).map_or("?".into(), |i| i.to_string());
+        let mut s = match module {
+            ModKey::Root => format!("cell {index}: {}", d.message),
+            m => format!("{m}: cell {index}: {}", d.message),
+        };
         if let Some(node) = d.node
             && self.graph.try_get(node).is_some()
             && node != cell
@@ -389,12 +498,20 @@ impl Engine {
         s
     }
 
-    /// All diagnostics, in document order.
+    /// All diagnostics: the root document's, in order, then the imported
+    /// modules' (with errors reading or parsing them).
     pub fn diagnostics(&self) -> Vec<String> {
-        self.items()
-            .iter()
-            .flat_map(|&c| self.cell_errors(c).iter().map(move |d| self.format_diagnostic(c, d)))
-            .collect()
+        let cells = |items: &[CellId]| -> Vec<String> {
+            items.iter().flat_map(|&c| self.cell_errors(c).iter().map(move |d| self.format_diagnostic(c, d))).collect()
+        };
+        let mut out = cells(self.items());
+        for key in self.module_order.iter().filter(|k| **k != ModKey::Root) {
+            if let Some(e) = self.modules.get(key).and_then(|m| m.error.as_ref()) {
+                out.push(format!("{key}: {e}"));
+            }
+            out.extend(cells(self.module_items(key)));
+        }
+        out
     }
 
     // -------------------------------------------------------------- update
@@ -402,12 +519,21 @@ impl Engine {
     /// Brings every cell up to date and rebuilds the document.
     pub fn update(&mut self) -> &Stats {
         let mut stats = Stats::default();
-        let items = self.items().to_vec();
+        self.sync_modules();
+        let tables = self.build_tables();
+        let mut cell_module = FxHashMap::default();
+        let mut items = vec![];
+        for key in &self.module_order {
+            for &cell in self.module_items(key) {
+                cell_module.insert(cell, key.clone());
+                items.push(cell);
+            }
+        }
+        self.cell_module = cell_module;
         let live: FxHashSet<CellId> = items.iter().copied().collect();
         self.cells.retain(|c, _| live.contains(c));
         self.types.retain(|c, _| live.contains(c));
         self.values.retain(|c, _| live.contains(c));
-        let table = GlobalTable::build(&self.graph, &items);
 
         // ---- resolve
         for &cell in &items {
@@ -416,6 +542,7 @@ impl Engine {
             if is_new || self.dirty.contains(&cell) {
                 st.code_fp = hash(&sw_syntax::print_item(&self.graph, cell));
             }
+            let table = &tables[&self.cell_module[&cell]];
             let duplicate = table.duplicates.contains_key(&cell);
             let stale = match &st.resolved {
                 None => true,
@@ -440,6 +567,9 @@ impl Engine {
             let st = self.cells.get_mut(&cell).unwrap();
             let r = st.resolved.as_ref().unwrap();
             st.errors = r.errors.clone();
+            for m in self.meta_errors.get(&cell).into_iter().flatten() {
+                st.errors.push(Diagnostic { node: Some(cell), message: m.clone() });
+            }
             if cyclic.contains(&cell) {
                 st.errors.push(Diagnostic { node: None, message: "definitions depend on each other in a cycle".into() });
             }
@@ -527,11 +657,13 @@ impl Engine {
             }
             let inputs = (st.resolved_fp, inputs);
             // Failed evaluations are retried: their errors are not cached.
-            if st.value_inputs.as_ref() == Some(&inputs) && st.value_fp.is_some() {
+            if st.value_inputs.as_ref() == Some(&inputs) && st.value_fp.is_some() && !st.file_reads.iter().any(FileRead::changed)
+            {
                 continue;
             }
             stats.evaluated.push(cell);
             let mut machine = Machine::new(&self.values, self.limits);
+            machine.base_dir = self.module_base_dir(&self.cell_module[&cell]);
             let (result, elaborated) = match &r.ir {
                 CellIr::TypeDef { .. } => (Ok(Value::Unit), None),
                 CellIr::Def { name, value, .. } => match machine.elaborate(value) {
@@ -544,8 +676,10 @@ impl Engine {
                 },
             };
             stats.expansions += machine.expansions;
-            let opaque_fp = hash(&inputs);
+            let opaque_fp = hash(&(&inputs, &machine.reads));
+            let reads = std::mem::take(&mut machine.reads);
             let st = self.cells.get_mut(&cell).unwrap();
+            st.file_reads = reads;
             st.value_inputs = Some(inputs);
             st.elaborated = elaborated;
             match result {
@@ -561,7 +695,7 @@ impl Engine {
                 }
             }
         }
-        self.document = self.build_document(&items);
+        self.document = self.build_document();
         self.stats = stats;
         &self.stats
     }
@@ -601,9 +735,13 @@ impl Engine {
         (order, cyclic)
     }
 
-    fn build_document(&self, items: &[CellId]) -> Document {
+    fn build_document(&self) -> Document {
         let mut b = DocumentBuilder::default();
-        for &cell in items {
+        let mut expanded: FxHashSet<ModKey> = FxHashSet::default();
+        if let Some(prelude) = self.imports.get(&ModKey::Root).into_iter().flatten().find(|i| i.cell.is_none()) {
+            self.module_items_into(&mut b, &prelude.key, &mut expanded);
+        }
+        for &cell in self.items() {
             let errors = self.cell_errors(cell);
             if !errors.is_empty() {
                 let text = errors.iter().map(|d| self.format_diagnostic(cell, d)).collect::<Vec<_>>().join("; ");
@@ -611,6 +749,15 @@ impl Engine {
                 for item in &self.cells[&cell].last_items {
                     b.item(item);
                 }
+            }
+            if let Node::ImportItem(_) = self.graph.get(cell) {
+                let import = self.imports.get(&ModKey::Root).into_iter().flatten().find(|i| i.cell == Some(cell));
+                if let Some(i) = import {
+                    self.module_items_into(&mut b, &i.key, &mut expanded);
+                }
+                continue;
+            }
+            if !errors.is_empty() {
                 continue;
             }
             let Some(CellIr::Expr(_)) = self.cells[&cell].resolved.as_ref().map(|r| &r.ir) else { continue };
@@ -620,6 +767,201 @@ impl Engine {
             }
         }
         b.finish()
+    }
+
+    /// Adds the interface items (keys, buttons, handlers) of an imported
+    /// module, and of the modules it imports, each module once; and an error
+    /// block for its cells with errors.
+    fn module_items_into(&self, b: &mut DocumentBuilder, key: &ModKey, expanded: &mut FxHashSet<ModKey>) {
+        if *key == ModKey::Root || !expanded.insert(key.clone()) {
+            return;
+        }
+        let imports = self.imports.get(key).map_or(&[][..], |v| v.as_slice());
+        if let Some(prelude) = imports.iter().find(|i| i.cell.is_none()) {
+            self.module_items_into(b, &prelude.key, expanded);
+        }
+        let mut errors = vec![];
+        for &cell in self.module_items(key) {
+            if let Some(i) = imports.iter().find(|i| i.cell == Some(cell)) {
+                self.module_items_into(b, &i.key, expanded);
+            }
+            let cell_errors = self.cell_errors(cell);
+            if !cell_errors.is_empty() {
+                errors.extend(cell_errors.iter().map(|d| self.format_diagnostic(cell, d)));
+                self.cells[&cell].last_items.iter().for_each(|i| b.item(i));
+                continue;
+            }
+            let Some(CellIr::Expr(_)) = self.cells.get(&cell).and_then(|s| s.resolved.as_ref()).map(|r| &r.ir) else { continue };
+            if let Some(v) = self.values.get(&cell) {
+                items_of(v).iter().for_each(|i| b.item(i));
+            }
+        }
+        if !errors.is_empty() {
+            b.other(DocBlock::Error(errors.join("; ")));
+        }
+    }
+
+    // ------------------------------------------------------------- modules
+
+    /// Loads the modules the document imports (transitively), reloads those
+    /// whose files changed, forgets those no longer imported, and orders them.
+    fn sync_modules(&mut self) {
+        self.meta_errors.clear();
+        self.imports.clear();
+        let mut queue = vec![ModKey::Root];
+        let mut seen: FxHashSet<ModKey> = FxHashSet::from_iter([ModKey::Root]);
+        while let Some(key) = queue.pop() {
+            if key != ModKey::Root && key != ModKey::Builtin {
+                self.load_module(&key);
+            }
+            let Some(doc) = self.module_doc(&key) else { continue };
+            let base = self.module_base_dir(&key);
+            let mut imports = vec![];
+            let mut no_prelude = false;
+            let mut code_seen = false;
+            for &cell in self.graph.items(doc) {
+                match self.graph.get(cell) {
+                    Node::DirectiveItem(d) => {
+                        let err = if d != "no_prelude" {
+                            Some(format!("unknown directive `#{d}`"))
+                        } else if code_seen {
+                            Some("`#no_prelude` must come before any code".to_string())
+                        } else {
+                            no_prelude = true;
+                            None
+                        };
+                        if let Some(e) = err {
+                            self.meta_errors.entry(cell).or_default().push(e);
+                        }
+                    }
+                    Node::ImportItem(i) => {
+                        code_seen = true;
+                        imports.push(ModImport {
+                            cell: Some(cell),
+                            key: module::key_of(&i.path, base.as_deref()),
+                            qualifier: Some(i.qualifier().to_string()),
+                            names: i.names.clone(),
+                        });
+                    }
+                    Node::ExprItem(e) if matches!(self.graph.get(*e), Node::Prose(_)) => {}
+                    _ => code_seen = true,
+                }
+            }
+            if !no_prelude {
+                let prelude = ModImport { cell: None, key: ModKey::Std("prelude".into()), qualifier: None, names: None };
+                imports.insert(0, prelude);
+            }
+            for i in &imports {
+                if seen.insert(i.key.clone()) {
+                    queue.push(i.key.clone());
+                }
+            }
+            self.imports.insert(key, imports);
+        }
+        self.modules.retain(|k, _| seen.contains(k));
+
+        // Errors of imported modules go on the import items; cycles are cut.
+        let mut cut: FxHashSet<CellId> = FxHashSet::default();
+        let mut order = vec![];
+        let mut state: FxHashMap<ModKey, bool> = FxHashMap::default(); // false: in progress
+        self.visit_module(ModKey::Root, &mut state, &mut order, &mut cut);
+        for (key, imports) in &self.imports {
+            for i in imports {
+                let Some(cell) = i.cell else { continue };
+                if cut.contains(&cell) {
+                    let msg = format!("importing {} from {key} makes a cycle of imports", i.key);
+                    self.meta_errors.entry(cell).or_default().push(msg);
+                } else if let Some(e) = self.modules.get(&i.key).and_then(|m| m.error.as_ref()) {
+                    self.meta_errors.entry(cell).or_default().push(e.clone());
+                }
+            }
+        }
+        for imports in self.imports.values_mut() {
+            imports.retain(|i| i.cell.is_none_or(|c| !cut.contains(&c)));
+        }
+        self.module_order = order;
+    }
+
+    /// Depth-first post-order over imports; import items closing a cycle go to `cut`.
+    fn visit_module(
+        &self,
+        key: ModKey,
+        state: &mut FxHashMap<ModKey, bool>,
+        order: &mut Vec<ModKey>,
+        cut: &mut FxHashSet<CellId>,
+    ) {
+        state.insert(key.clone(), false);
+        for i in self.imports.get(&key).into_iter().flatten() {
+            match state.get(&i.key) {
+                Some(true) => {}
+                Some(false) => {
+                    cut.extend(i.cell);
+                }
+                None => self.visit_module(i.key.clone(), state, order, cut),
+            }
+        }
+        state.insert(key.clone(), true);
+        order.push(key);
+    }
+
+    /// Loads a module, or reloads it when its file changed.
+    fn load_module(&mut self, key: &ModKey) {
+        if let Some(m) = self.modules.get(key) {
+            let changed = m.path.as_ref().is_some_and(|p| Stamp::of(p) != m.stamp);
+            if !changed {
+                return;
+            }
+        }
+        let (doc, path, stamp, error) = match module::source(key) {
+            Ok(src) => {
+                let stamp = src.path.as_deref().and_then(Stamp::of);
+                match sw_syntax::parse_document(&mut self.graph, &src.text) {
+                    Ok(doc) => (Some(doc), src.path, stamp, None),
+                    Err(e) => (None, src.path, stamp, Some(format!("{key}:{e}"))),
+                }
+            }
+            Err(e) => (None, None, None, Some(e)),
+        };
+        let old = self.modules.get(key).and_then(|m| m.doc);
+        // A module that stops parsing keeps its last version.
+        let doc = doc.or(old);
+        let path = path.or_else(|| match key {
+            ModKey::File(p) => Some(p.clone()),
+            _ => None,
+        });
+        self.modules.insert(key.clone(), Module { doc, path, stamp, error });
+    }
+
+    /// The name tables of all live modules.
+    fn build_tables(&mut self) -> FxHashMap<ModKey, GlobalTable> {
+        let builtin = Exports::builtin();
+        let empty = Exports::default();
+        let mut tables: FxHashMap<ModKey, GlobalTable> = FxHashMap::default();
+        for key in self.module_order.clone() {
+            if key == ModKey::Builtin {
+                continue;
+            }
+            let imports = self.imports.get(&key).map_or(&[][..], |v| v.as_slice());
+            let specs: Vec<ImportSpec> = imports
+                .iter()
+                .map(|i| ImportSpec {
+                    cell: i.cell,
+                    module: i.key.to_string(),
+                    qualifier: i.qualifier.clone(),
+                    names: i.names.clone(),
+                    exports: match &i.key {
+                        ModKey::Builtin => &builtin,
+                        k => tables.get(k).map_or(&empty, |t| &t.exports),
+                    },
+                })
+                .collect();
+            let table = GlobalTable::build(&self.graph, self.module_items(&key), &specs);
+            for (cell, e) in &table.import_errors {
+                self.meta_errors.entry(*cell).or_default().push(e.clone());
+            }
+            tables.insert(key, table);
+        }
+        tables
     }
 }
 

@@ -154,7 +154,7 @@ fn shape(engine: &Engine, cell: CellId, source: Option<&SourceView>) -> Shape {
         return Shape::Block;
     }
     match engine.graph().get(cell) {
-        Node::LetItem(_) | Node::TypeItem(_) => Shape::Chip,
+        Node::LetItem(_) | Node::TypeItem(_) | Node::ImportItem(_) | Node::DirectiveItem(_) => Shape::Chip,
         _ => match engine.cell_value(cell) {
             Some(Value::Unit | Value::Item(_)) => Shape::Chip,
             Some(Value::Inline(_)) => Shape::Inline,
@@ -214,6 +214,8 @@ pub fn build(engine: &Engine, source: Option<&SourceView>) -> View {
         match engine.graph().get(cell) {
             Node::LetItem(binding) => b.chip(format!("let {}", binding.name), cell),
             Node::TypeItem(d) => b.chip(format!("type {}", d.name), cell),
+            Node::ImportItem(i) => b.chip(format!("import {}", i.path.join(".")), cell),
+            Node::DirectiveItem(d) => b.chip(format!("#{d}"), cell),
             Node::ExprItem(_) => {
                 let Some(v) = engine.cell_value(cell) else { continue };
                 if !b.content(cell, v) {

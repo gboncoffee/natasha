@@ -49,6 +49,24 @@ pub struct TypeDecl {
     pub ctors: Vec<CtorDecl>,
 }
 
+/// An `import` item: `import a.b [as c] [(x, Y)];`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Import {
+    /// Dotted module path (`["std", "list"]`).
+    pub path: Vec<String>,
+    /// Name the module is qualified with (default: the path's last segment).
+    pub alias: Option<String>,
+    /// Names brought into scope unqualified.
+    pub names: Option<Vec<String>>,
+}
+
+impl Import {
+    /// The qualifier of the module's names in the importing module.
+    pub fn qualifier(&self) -> &str {
+        self.alias.as_deref().unwrap_or_else(|| self.path.last().map_or("", |s| s.as_str()))
+    }
+}
+
 /// A `match` arm.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Arm {
@@ -149,6 +167,9 @@ pub enum Node {
     LetItem(Binding),
     TypeItem(TypeDecl),
     ExprItem(NodeId),
+    ImportItem(Import),
+    /// A directive (`#no_prelude`), by name.
+    DirectiveItem(String),
 
     // ---- expressions ----
     Int(i64),
@@ -251,13 +272,18 @@ impl Node {
             | Node::PBool(_)
             | Node::PUnit
             | Node::TVar(_)
-            | Node::TUnit => {}
+            | Node::TUnit
+            | Node::ImportItem(_)
+            | Node::DirectiveItem(_) => {}
         }
         out
     }
 
     pub fn is_item(&self) -> bool {
-        matches!(self, Node::LetItem(_) | Node::TypeItem(_) | Node::ExprItem(_))
+        matches!(
+            self,
+            Node::LetItem(_) | Node::TypeItem(_) | Node::ExprItem(_) | Node::ImportItem(_) | Node::DirectiveItem(_)
+        )
     }
 }
 

@@ -466,3 +466,17 @@ fn empty_prose_is_removed() {
     keys(&mut e, &["Ctrl+Z", "Ctrl+Z"]);
     assert!(e.engine.source().starts_with("let a = 1;\n/*x*/\nlet b = 2;\n"), "{}", e.engine.source());
 }
+
+#[test]
+fn write_file_writes_utf8_next_to_the_document() {
+    let dir = std::env::temp_dir().join(format!("sw-editor-write-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let doc = dir.join("doc.sw");
+    std::fs::write(&doc, "import std.editor;\nimport std.fs;\nbutton(\"Write\", fs.write(\"out.txt\", \"olá 😀\"));\n").unwrap();
+    let mut e = Editor::open(&doc).unwrap();
+    assert!(e.engine.diagnostics().is_empty(), "{:?}", e.engine.diagnostics());
+    assert!(e.key("a", &NoLayout), "keys come from std.editor");
+    assert!(e.click("Write", &NoLayout));
+    assert_eq!(std::fs::read(dir.join("out.txt")).unwrap(), "olá 😀".as_bytes());
+    std::fs::remove_dir_all(&dir).unwrap();
+}

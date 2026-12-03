@@ -71,6 +71,10 @@ pub enum TyCon {
     Motion,
     /// Opaque positions in the document.
     Position,
+    /// `None | Some(a)`.
+    Option,
+    /// `Ok(a) | Err(e)`.
+    Result,
     /// User declared algebraic data type: the declaring cell and its name.
     User(CellId, Rc<str>),
 }
@@ -91,6 +95,8 @@ impl TyCon {
             "Event" => (TyCon::Event, 0),
             "Motion" => (TyCon::Motion, 0),
             "Position" => (TyCon::Position, 0),
+            "Option" => (TyCon::Option, 1),
+            "Result" => (TyCon::Result, 2),
             _ => return None,
         })
     }
@@ -110,6 +116,8 @@ impl TyCon {
             TyCon::Event => "Event",
             TyCon::Motion => "Motion",
             TyCon::Position => "Position",
+            TyCon::Option => "Option",
+            TyCon::Result => "Result",
             TyCon::User(_, n) => n,
         }
     }
@@ -142,6 +150,10 @@ impl CtorRef {
             "Key" => make(TyCon::Event, 0, 1),
             "Click" => make(TyCon::Event, 1, 3),
             "ClickOutside" => make(TyCon::Event, 2, 2),
+            "None" => make(TyCon::Option, 0, 0),
+            "Some" => make(TyCon::Option, 1, 1),
+            "Ok" => make(TyCon::Result, 0, 1),
+            "Err" => make(TyCon::Result, 1, 1),
             _ => {
                 let tag = crate::value::Motion::NAMES.iter().position(|n| *n == name)?;
                 make(TyCon::Motion, tag, usize::from(name == "To"))

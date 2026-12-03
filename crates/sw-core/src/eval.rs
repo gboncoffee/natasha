@@ -12,6 +12,7 @@ use std::rc::Rc;
 use rustc_hash::{FxHashMap, FxHashSet};
 use sw_graph::{BinOp, UnOp};
 
+use crate::builtins::Builtin;
 use crate::ir::{CellId, Expr, LetExpr, Lit, Pat, Span, Var, VarId};
 use crate::value::{Data, Value, prose_to_inline};
 
@@ -172,7 +173,7 @@ impl Compiler {
     fn lit(l: &Lit, span: Span) -> Value {
         match l {
             Lit::Int(i) => Value::Int(*i),
-            Lit::Str(s) => Value::Text(s.clone()),
+            Lit::Str(s) => Value::Text(s.into()),
             Lit::Bool(b) => Value::Bool(*b),
             Lit::Unit => Value::Unit,
             Lit::Prose(p) => Value::Inline(Rc::new(prose_to_inline(p, span))),
@@ -477,6 +478,10 @@ impl Default for Limits {
 
 pub struct Machine<'a> {
     globals: &'a dyn Globals,
+    /// Directory relative file paths are resolved against (the module's).
+    pub base_dir: Option<std::path::PathBuf>,
+    /// Files read so far (inputs of the evaluation).
+    pub reads: Vec<crate::files::FileRead>,
     limits: Limits,
     depth: usize,
     steps: u64,
@@ -486,7 +491,7 @@ pub struct Machine<'a> {
 
 impl<'a> Machine<'a> {
     pub fn new(globals: &'a dyn Globals, limits: Limits) -> Self {
-        Machine { globals, limits, depth: 0, steps: 0, expansions: 0 }
+        Machine { globals, base_dir: None, reads: vec![], limits, depth: 0, steps: 0, expansions: 0 }
     }
 
     /// Expands top-level splices (macros), recursively.
@@ -718,9 +723,35 @@ impl<'a> Machine<'a> {
                 self.depth -= 1;
                 r
             }
+            Value::Builtin(Builtin::ReadFile) => Ok(self.read_file(&args)),
+            Value::Builtin(Builtin::WriteFile) => match args.as_slice() {
+                [Value::Text(p), Value::Text(t)] => {
+                    let path = crate::files::resolve(self.base_dir.as_deref(), &p.to_string());
+                    let action = crate::value::Action::WriteFile(path.to_string_lossy().into(), t.to_rc_str());
+                    Ok(Value::Action(Rc::new(action)))
+                }
+                _ => fail(span, "bad arguments to `write_file`"),
+            },
             Value::Builtin(b) => b.apply(&args).map_err(|m| EvalError { message: m, span }),
             Value::Ctor(r) => Ok(Value::Data(Rc::new(Data { ctor: r, fields: args }))),
             other => fail(span, format!("{other} is not a function")),
+        }
+    }
+}
+
+impl Machine<'_> {
+    fn read_file(&mut self, args: &[Value]) -> Value {
+        let [Value::Text(p)] = args else { return Value::err(Value::text("bad arguments to `read_file`")) };
+        let path = crate::files::resolve(self.base_dir.as_deref(), &p.to_string());
+        let stamp = crate::files::Stamp::of(&path);
+        let r = crate::files::read_text(&path);
+        let read = crate::files::FileRead { path, stamp, result: crate::files::hash_result(&r) };
+        if !self.reads.contains(&read) {
+            self.reads.push(read);
+        }
+        match r {
+            Ok(t) => Value::ok(Value::text(&t)),
+            Err(e) => Value::err(Value::text(&e)),
         }
     }
 }
@@ -733,7 +764,7 @@ fn binary(op: BinOp, l: Value, r: Value, span: Span) -> EResult<Value> {
         (BinOp::Mul, Int(a), Int(b)) => Int(a.wrapping_mul(b)),
         (BinOp::Div, Int(_), Int(0)) => return fail(span, "division by zero"),
         (BinOp::Div, Int(a), Int(b)) => Int(a.wrapping_div(b)),
-        (BinOp::Concat, Text(a), Text(b)) => Text(format!("{a}{b}").into()),
+        (BinOp::Concat, Text(a), Text(b)) => Text([a.chars(), b.chars()].concat().into()),
         (BinOp::Lt, Int(a), Int(b)) => Bool(a < b),
         (BinOp::Le, Int(a), Int(b)) => Bool(a <= b),
         (BinOp::Gt, Int(a), Int(b)) => Bool(a > b),

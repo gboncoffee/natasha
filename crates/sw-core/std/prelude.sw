@@ -1,0 +1,45 @@
+#no_prelude
+/*The names every document sees without importing anything (unless it starts with #no_prelude): the builtins for writing documents and editing them, and the most used functions of the standard library.*/
+import builtin;
+import std.list;
+
+let title = builtin.title;
+let paragraph = builtin.paragraph;
+let italic = builtin.italic;
+let bold = builtin.bold;
+let text = builtin.text;
+let code = builtin.code;
+let cat = builtin.cat;
+let key = builtin.key;
+let button = builtin.button;
+let int_to_text = builtin.int_to_text;
+let show = builtin.show;
+let show_inline = builtin.show_inline;
+let chars = builtin.chars;
+let command = builtin.command;
+let insert = builtin.insert;
+let seq = builtin.seq;
+let delete_backward = builtin.delete_backward;
+let delete_forward = builtin.delete_forward;
+let move = builtin.move;
+let extend = builtin.extend;
+let add_cursor = builtin.add_cursor;
+let single_cursor = builtin.single_cursor;
+let no_cursor = builtin.no_cursor;
+let pass = builtin.pass;
+let on_event = builtin.on_event;
+let undo = builtin.undo;
+let redo = builtin.redo;
+let save = builtin.save;
+let quit = builtin.quit;
+let toggle_source = builtin.toggle_source;
+let new_code_cell = builtin.new_code_cell;
+let map = list.map;
+let filter = list.filter;
+let fold_left = list.fold_left;
+let fold_right = list.fold_right;
+let length = list.length;
+let reverse = list.reverse;
+let append = list.append;
+let concat = list.concat;
+let range = list.range;

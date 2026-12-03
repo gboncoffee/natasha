@@ -151,8 +151,7 @@ impl Editor {
 
     pub fn open(path: impl Into<PathBuf>) -> Result<Editor, String> {
         let path = path.into();
-        let src = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let engine = Engine::load(&src).map_err(|e| format!("{}:{e}", path.display()))?;
+        let engine = Engine::open(&path)?;
         Ok(Editor::new(engine, Some(path)))
     }
 
@@ -319,9 +318,15 @@ impl Editor {
         false
     }
 
-    /// Collects output of finished commands into the status line.
+    /// Collects output of finished commands into the status line, and
+    /// recomputes the document when files it uses (modules, files read by
+    /// cells) changed on disk.
     pub fn poll(&mut self) -> bool {
         let mut changed = false;
+        if self.engine.files_changed() {
+            self.refresh();
+            changed = true;
+        }
         while let Ok(m) = self.messages.1.try_recv() {
             self.status = m;
             changed = true;
@@ -374,6 +379,7 @@ impl Editor {
             Action::Seq(xs) => xs.iter().for_each(|a| self.exec(a, layout)),
             Action::Pass => {}
             Action::Command(cmd) => self.command(cmd),
+            Action::WriteFile(path, text) => self.write_file(path, text),
             Action::Insert(t) => self.insert(t),
             Action::DeleteBackward => self.delete(true),
             Action::DeleteForward => self.delete(false),
@@ -956,6 +962,16 @@ impl Editor {
         self.status = match std::fs::write(path, self.engine.source()) {
             Ok(()) => format!("saved {}", path.display()),
             Err(e) => format!("cannot save {}: {e}", path.display()),
+        };
+    }
+
+    /// Writes a whole file (`write_file`). The path is relative to the
+    /// document's directory unless the module computing it made it absolute.
+    fn write_file(&mut self, path: &str, text: &str) {
+        let path = sw_core::files::resolve(self.engine.base_dir(), path);
+        self.status = match std::fs::write(&path, text.as_bytes()) {
+            Ok(()) => format!("wrote {}", path.display()),
+            Err(e) => format!("cannot write {}: {e}", path.display()),
         };
     }
 

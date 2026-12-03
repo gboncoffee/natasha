@@ -47,8 +47,10 @@ map(fn(c) key(c, insert(c)) end, chars("abcdefghijklmnopqrstuvwxyz"));
 key("Ctrl+Z", undo());
 ```
 
-[`examples/editor.sw`](examples/editor.sw) binds a complete set of keys and
-explains itself; start new documents from a copy of it. In the window:
+The standard library's `std.editor` module binds a complete set of keys and
+the mouse: a document gets them all with `import std.editor;`.
+[`examples/editor.sw`](examples/editor.sw) does that and explains itself;
+start new documents from a copy of it. In the window:
 
 * prose is edited in place and shown like in a plain text editor with a
   proportional font (as org-mode with `variable-pitch-mode`): newlines and
@@ -118,7 +120,7 @@ are prefixes in the order `Ctrl+`, `Alt+`, `Shift+` (`"Ctrl+Shift+Z"`).
 |---|---|
 | `sw-graph` | The program graph: an arena of nodes with stable `NodeId`s. Every change is an invertible `Edit` (undo/redo). |
 | `sw-syntax` | The textual format, only a view/serialization of the graph: parser and canonical printer (round trip). |
-| `sw-core` | Name resolution, Hindley-Milner type checking, the VM, macros and the incremental engine. |
+| `sw-core` | Name resolution, Hindley-Milner type checking, the VM, macros, modules (`module.rs`, the standard library in `std/`) and the incremental engine. |
 | `sw-editor` | Editing kernel independent of any GUI: the view (styled blocks plus cursor stops mapped to graph positions), multiple selections kept valid across edits, dispatch of events to the document's handlers and bindings, and the execution of editing actions. |
 | `sw-text` | The typographic stack, independent of any GUI: fontconfig (loaded at run time) matches fonts, finds a fallback font for every character the requested one lacks and dictates rendering options; HarfRust shapes; UAX #14 line breaking and grapheme clusters give lines and cursor positions; FreeType hints and rasterizes. |
 | `sw-gui` | The egui window: turns key presses and clicks into events, draws the view and the selections (document text through `sw-text` and a glyph atlas), provides layout for vertical motion. |
@@ -184,6 +186,10 @@ Errors are local: a broken cell only blocks the cells that depend on it.
   into one. A prose cell left without any text is removed (the cursor stays in
   the gap between cells it leaves).
 * `"..."` is a `Text` literal; integers are `Int`; `true`/`false` are `Bool`.
+  Text is a sequence of characters (Unicode scalar values, stored as UTF-32):
+  lengths and indices count characters.
+* `a.b` (no spaces) is a qualified name: `b` defined by the module imported as `a`.
+* `#name` is a directive; the only one is `#no_prelude`.
 * Items are separated by optional `;`.
 
 ### Items
@@ -192,7 +198,8 @@ Errors are local: a broken cell only blocks the cells that depend on it.
 let name = expr;                   // definition (order independent)
 let rec name = fn(...) ... end;    // recursive function
 let name: Type = expr;             // annotated definition
-type Option<a> = None | Some(a);   // algebraic data type
+type Tree<a> = Leaf | Node(Tree<a>, a, Tree<a>);   // algebraic data type
+import std.list;                   // module, names used as list.map
 expr;                              // document content or an output
 ```
 
@@ -212,6 +219,7 @@ quote { e }    splice { e }
 ### Types
 
 `Int`, `Bool`, `Text`, `()`, `Inline`, `Block`, `Item`, `Action`, `List<a>`,
+`Option<a>` (`None`, `Some(a)`), `Result<a, e>` (`Ok(a)`, `Err(e)`),
 `Code<a>`, tuples `(A, B)`, functions `(A, B) -> C` / `A -> B`, and user ADTs.
 `List` has constructors `Nil` and `Cons(a, List<a>)`. The editor's types are
 `Event` (`Key(Text)`, `Click(Text, Int, Position)`, `ClickOutside(Text, Int)`), `Motion` (`Left`,
@@ -252,6 +260,68 @@ actions when the user presses the key or button.
 | `chars` | `Text -> List<Text>` |
 | `show` | `a -> Text` (any value, as source-like text) |
 | `show_inline` | `a -> Inline` (like `show`, but `Text` and `Inline` are kept as is) |
+| `text_length` | `Text -> Int` (in characters) |
+| `text_slice` | `(Text, Int, Int) -> Text` (from start to end excluded; clamped) |
+| `text_to_int` | `Text -> Option<Int>` |
+| `read_file` | `Text -> Result<Text, Text>` (whole file, UTF-8) |
+| `write_file` | `(Text, Text) -> Action` (whole file, UTF-8) |
+
+These are the functions of the virtual module `builtin`. The prelude gives
+every document all of them unqualified except the last five, which the
+standard library wraps (`std.text`, `std.fs`).
+
+`read_file` runs while the document is evaluated, and the file becomes an
+input of the cell that read it, like a dependency: when the file changes on
+disk, that cell (and what depends on its value) is evaluated again. Writing a
+file is an action, run when a key or button fires; evaluation never writes.
+Relative paths are relative to the module's file (the document's directory).
+
+### Modules
+
+Any document is a module: its `let` and `type` definitions are what it
+exports.
+
+```
+import std.list;                   // list.map, list.filter, …
+import std.list as l;              // l.map
+import std.text (join, split);     // join and split unqualified (text.… too)
+import shapes (Shape);             // a type brings its constructors
+import ui.keys;                    // ./ui/keys.sw, relative to this file
+import builtin;                    // builtin.title, …: the builtin functions
+```
+
+* `std.x` is a module of the standard library (embedded in the program;
+  set `SW_STD` to a directory to load it from there instead); any other path
+  is a `.sw` file next to the importing one.
+* Own definitions take precedence over imported names, and explicit imports
+  over the prelude. A name imported unqualified from two modules is an
+  error where it is used. A non-recursive definition that uses its own name
+  sees the imported one (`let map = fn(f, xs) map(f, reverse(xs)) end`).
+* Importing a module also applies its interface items (keys, buttons and
+  event handlers from its expression cells), at the place of the import,
+  each module once. Its text and outputs are not shown; its errors are, at
+  the import.
+* Imports cannot form cycles. A module file changed on disk is loaded
+  again, and only what depends on it is recomputed.
+* Every module implicitly imports `std.prelude` unqualified, unless it
+  starts with the `#no_prelude` directive (only prose may come before it).
+  Without the prelude, builtin functions are reached with `import builtin;`;
+  types and constructors of the language are always in scope.
+
+### Standard library
+
+One module per feature; each imports only what it builds on.
+
+| Module | Contents |
+|---|---|
+| `std.prelude` | the builtin functions for documents and editing, and `map`, `filter`, `fold_left`, `fold_right`, `length`, `reverse`, `append`, `concat`, `range` |
+| `std.list` | `map`, `filter`, `fold_left`, `fold_right`, `length`, `reverse`, `append`, `concat`, `concat_map`, `any`, `all`, `find`, `nth`, `range`, `is_empty` |
+| `std.option` | `map`, `and_then`, `with_default`, `is_some`, `is_none` |
+| `std.result` | `map`, `map_err`, `and_then`, `with_default`, `to_option`, `is_ok` |
+| `std.text` | `length`, `slice`, `char_at`, `chars`, `from_chars`, `concat`, `join`, `split`, `lines`, `trim`, `starts_with`, `ends_with`, `contains`, `index_of`, `repeat`, `is_empty`, `from_int`, `to_int` |
+| `std.inline` | text to rich text: `from_text`, `from_lines`, `join`, `show`, `italic`, `bold`, `code`, `cat` |
+| `std.fs` | `read`, `write`, `read_or(path, default)` |
+| `std.editor` | the editor: `typing`, `keys` and `mouse`, applied on import |
 
 ### Code as a first-class value (macros)
 
@@ -280,7 +350,9 @@ Done: graph with undo/redo, text format with round trip, name resolution, HM
 types with ADTs, VM with closures and staged macros, incremental engine with
 early cutoff, CLI/REPL, WYSIWYG window with document-defined keys and buttons,
 desktop-quality text with automatic font fallback, multiple cursors and
-selections, clicks as events handled by the document.
+selections, clicks as events handled by the document, modules with a
+prelude and a standard library (the editor itself is one), whole-file reading
+(tracked as an input) and writing.
 
 Next: clipboard actions, word motions, drag and hover events, a structural
 code editor (with selection of nodes), color emoji,

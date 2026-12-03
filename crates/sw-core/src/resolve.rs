@@ -15,46 +15,153 @@ use crate::ir::{CellId, CellIr, CtorRef, Expr, LetExpr, Lit, Pat, TyAnn, TyCon, 
 pub enum GlobalEntry {
     Def(CellId),
     Ctor(CtorRef, CellId),
+    /// A function of the `builtin` module.
+    Builtin(Builtin),
+    /// Several imports give this name (the message names them).
+    Ambiguous(String),
 }
 
-/// Names defined at the top level of a document.
+/// The names a module defines, seen by the modules importing it.
+#[derive(Default, Debug)]
+pub struct Exports {
+    pub values: FxHashMap<String, GlobalEntry>,
+    pub types: FxHashMap<String, (CellId, usize)>,
+    /// Constructors of each exported type (imported with the type's name).
+    pub ctors: FxHashMap<String, Vec<String>>,
+}
+
+impl Exports {
+    /// The virtual `builtin` module: every builtin function.
+    pub fn builtin() -> Exports {
+        Exports {
+            values: Builtin::ALL.iter().map(|b| (b.name().to_string(), GlobalEntry::Builtin(*b))).collect(),
+            ..Exports::default()
+        }
+    }
+}
+
+/// An import as seen by name resolution.
+pub struct ImportSpec<'a> {
+    /// The import item (`None`: the implicit prelude).
+    pub cell: Option<CellId>,
+    /// Module name, for messages.
+    pub module: String,
+    /// Prefix of qualified names (`None`: no qualified names).
+    pub qualifier: Option<String>,
+    /// Names brought in unqualified; `None` with `cell: None` means all.
+    pub names: Option<Vec<String>>,
+    pub exports: &'a Exports,
+}
+
+/// Names visible at the top level of a module: its own definitions over
+/// the names it imports.
 #[derive(Default, Debug)]
 pub struct GlobalTable {
     values: FxHashMap<String, GlobalEntry>,
     types: FxHashMap<String, (CellId, usize)>,
+    /// What names meant without the module's own definitions (seen by a
+    /// non-recursive definition referring to its own name).
+    outer: FxHashMap<String, GlobalEntry>,
     /// Cells defining a name already defined by an earlier cell.
     pub duplicates: FxHashMap<CellId, String>,
+    /// Problems of import items (names a module does not define).
+    pub import_errors: Vec<(CellId, String)>,
+    pub exports: Exports,
 }
 
 impl GlobalTable {
-    pub fn build(g: &Graph, items: &[CellId]) -> GlobalTable {
+    pub fn build(g: &Graph, items: &[CellId], imports: &[ImportSpec]) -> GlobalTable {
         let mut t = GlobalTable::default();
+        let ex = &mut t.exports;
         for &cell in items {
             match g.get(cell) {
                 Node::LetItem(b) => {
-                    if t.values.contains_key(&b.name) {
+                    if ex.values.contains_key(&b.name) {
                         t.duplicates.insert(cell, b.name.clone());
                     } else {
-                        t.values.insert(b.name.clone(), GlobalEntry::Def(cell));
+                        ex.values.insert(b.name.clone(), GlobalEntry::Def(cell));
                     }
                 }
                 Node::TypeItem(d) => {
-                    let clash = t.types.contains_key(&d.name)
-                        || d.ctors.iter().find(|c| t.values.contains_key(&c.name)).is_some();
+                    let clash = ex.types.contains_key(&d.name) || d.ctors.iter().any(|c| ex.values.contains_key(&c.name));
                     if clash {
                         t.duplicates.insert(cell, d.name.clone());
                         continue;
                     }
-                    t.types.insert(d.name.clone(), (cell, d.params.len()));
+                    ex.types.insert(d.name.clone(), (cell, d.params.len()));
+                    ex.ctors.insert(d.name.clone(), d.ctors.iter().map(|c| c.name.clone()).collect());
                     let ty = TyCon::User(cell, d.name.as_str().into());
                     for (tag, c) in d.ctors.iter().enumerate() {
                         let r = CtorRef { ty: ty.clone(), tag: tag as u32, name: c.name.as_str().into(), arity: c.fields.len() };
-                        t.values.insert(c.name.clone(), GlobalEntry::Ctor(r, cell));
+                        ex.values.insert(c.name.clone(), GlobalEntry::Ctor(r, cell));
                     }
                 }
                 _ => {}
             }
         }
+
+        // The prelude first, then explicit imports over it.
+        let mut outer_values: FxHashMap<String, (GlobalEntry, Option<String>)> = FxHashMap::default();
+        let mut outer_types: FxHashMap<String, (CellId, usize)> = FxHashMap::default();
+        let mut qualified_values = vec![];
+        let mut qualified_types = vec![];
+        for imp in imports.iter().filter(|i| i.cell.is_none()).chain(imports.iter().filter(|i| i.cell.is_some())) {
+            if let Some(q) = &imp.qualifier {
+                qualified_values.extend(imp.exports.values.iter().map(|(n, e)| (format!("{q}.{n}"), e.clone())));
+                qualified_types.extend(imp.exports.types.iter().map(|(n, e)| (format!("{q}.{n}"), *e)));
+            }
+            let explicit = imp.cell.is_some();
+            let names: Vec<String> = match (&imp.names, explicit) {
+                (Some(ns), _) => ns.clone(),
+                (None, false) => imp.exports.values.keys().chain(imp.exports.types.keys()).cloned().collect(),
+                (None, true) => vec![],
+            };
+            for name in names {
+                let mut found = false;
+                let mut values = vec![];
+                if let Some(e) = imp.exports.values.get(&name) {
+                    values.push((name.clone(), e.clone()));
+                }
+                if let Some(ty) = imp.exports.types.get(&name) {
+                    found = true;
+                    if outer_types.get(&name).is_none() || explicit {
+                        outer_types.insert(name.clone(), *ty);
+                    }
+                    if explicit {
+                        for c in imp.exports.ctors.get(&name).into_iter().flatten() {
+                            values.extend(imp.exports.values.get(c).map(|e| (c.clone(), e.clone())));
+                        }
+                    }
+                }
+                found |= !values.is_empty();
+                if !found {
+                    if let Some(cell) = imp.cell {
+                        t.import_errors.push((cell, format!("module `{}` does not define `{name}`", imp.module)));
+                    }
+                    continue;
+                }
+                for (n, e) in values {
+                    let source = explicit.then(|| imp.module.clone());
+                    match outer_values.get(&n) {
+                        Some((prev, Some(m))) if explicit && *prev != e && *m != imp.module => {
+                            let msg = format!("`{n}` is imported from both `{m}` and `{}`", imp.module);
+                            outer_values.insert(n, (GlobalEntry::Ambiguous(msg), source));
+                        }
+                        Some((_, Some(_))) if !explicit => {}
+                        _ => {
+                            outer_values.insert(n, (e, source));
+                        }
+                    }
+                }
+            }
+        }
+        t.outer = outer_values.into_iter().map(|(n, (e, _))| (n, e)).collect();
+        t.values = t.outer.clone();
+        t.values.extend(qualified_values);
+        t.values.extend(t.exports.values.iter().map(|(n, e)| (n.clone(), e.clone())));
+        t.types = outer_types;
+        t.types.extend(qualified_types);
+        t.types.extend(t.exports.types.iter().map(|(n, e)| (n.clone(), *e)));
         t
     }
 
@@ -70,6 +177,7 @@ impl GlobalTable {
     pub fn agrees(&self, l: &Lookup) -> bool {
         match l {
             Lookup::Value(name, found) => self.values.get(name) == found.as_ref(),
+            Lookup::Outer(name, found) => self.outer.get(name) == found.as_ref(),
             Lookup::Type(name, found) => self.types.get(name) == found.as_ref(),
         }
     }
@@ -80,6 +188,8 @@ impl GlobalTable {
 #[derive(Clone, PartialEq, Debug)]
 pub enum Lookup {
     Value(String, Option<GlobalEntry>),
+    /// A lookup ignoring the module's own definitions.
+    Outer(String, Option<GlobalEntry>),
     Type(String, Option<(CellId, usize)>),
 }
 
@@ -151,6 +261,8 @@ pub fn resolve_cell(g: &Graph, table: &GlobalTable, cell: CellId) -> Resolved {
             CellIr::TypeDef { name: d.name.as_str().into(), params, ctors }
         }
         Node::ExprItem(e) => CellIr::Expr(r.expr(*e)),
+        // Handled by the engine when it loads modules.
+        Node::ImportItem(_) | Node::DirectiveItem(_) => CellIr::Expr(Expr::Lit(Lit::Unit, Some(cell))),
         other => panic!("not an item: {other:?}"),
     };
     Resolved { ir, deps: r.deps, lookups: r.lookups, errors: r.errors }
@@ -195,12 +307,15 @@ impl Resolver<'_> {
         {
             let (_, may_recurse) = self.self_def.clone().expect("self reference outside a definition");
             if !may_recurse {
-                // A non-recursive definition sees what was there before it (a builtin).
-                entry = None;
-                if Builtin::lookup(name).is_none() {
+                // A non-recursive definition sees what the name meant before
+                // it (an imported definition or builtin).
+                let outer = self.table.outer.get(name).cloned();
+                self.lookups.push(Lookup::Outer(name.to_string(), outer.clone()));
+                if outer.is_none() {
                     self.error(span, format!("`{name}` refers to itself; use `let rec` to define a recursive function"));
                     return Expr::Lit(Lit::Unit, span);
                 }
+                entry = outer;
             } else if self.stage < 0 {
                 self.error(span, format!("`{name}` cannot be used inside its own compile-time splice"));
             } else {
@@ -216,10 +331,13 @@ impl Resolver<'_> {
                 self.deps.insert(c);
                 Expr::Ctor(r, span)
             }
+            Some(GlobalEntry::Builtin(b)) => Expr::Builtin(b, span),
+            Some(GlobalEntry::Ambiguous(msg)) => {
+                self.error(span, msg);
+                Expr::Lit(Lit::Unit, span)
+            }
             None => {
-                if let Some(b) = Builtin::lookup(name) {
-                    Expr::Builtin(b, span)
-                } else if let Some(c) = CtorRef::builtin(name) {
+                if let Some(c) = CtorRef::builtin(name) {
                     Expr::Ctor(c, span)
                 } else {
                     self.error(span, format!("unbound name `{name}`"));

@@ -103,6 +103,9 @@ impl fmt::Display for Motion {
 pub enum Action {
     /// Run a shell command.
     Command(Rc<str>),
+    /// Write a whole text to a file (path already absolute when it could be
+    /// made so), encoded as UTF-8.
+    WriteFile(Rc<str>, Rc<str>),
     /// Insert text at every cursor (replacing selected text).
     Insert(Rc<str>),
     Seq(Vec<Action>),
@@ -161,6 +164,68 @@ impl Hash for Handler {
     }
 }
 
+/// The content of a `Text` value: Unicode scalar values (UTF-32), so that
+/// lengths and slices count characters in constant time. Converted from and
+/// to UTF-8 only at the boundaries (literals, files, the host).
+#[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
+pub struct Text(pub Rc<[char]>);
+
+impl Text {
+    pub fn chars(&self) -> &[char] {
+        &self.0
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The text as UTF-8.
+    pub fn to_rc_str(&self) -> Rc<str> {
+        self.to_string().into()
+    }
+}
+
+impl From<&str> for Text {
+    fn from(s: &str) -> Text {
+        Text(s.chars().collect())
+    }
+}
+
+impl From<String> for Text {
+    fn from(s: String) -> Text {
+        Text::from(s.as_str())
+    }
+}
+
+impl From<&Rc<str>> for Text {
+    fn from(s: &Rc<str>) -> Text {
+        Text::from(&**s)
+    }
+}
+
+impl From<Vec<char>> for Text {
+    fn from(cs: Vec<char>) -> Text {
+        Text(cs.into())
+    }
+}
+
+impl fmt::Display for Text {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        use fmt::Write;
+        self.0.iter().try_for_each(|c| f.write_char(*c))
+    }
+}
+
+impl fmt::Debug for Text {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:?}", self.to_string())
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Data {
     pub ctor: CtorRef,
@@ -172,7 +237,7 @@ pub enum Value {
     Int(i64),
     Bool(bool),
     Unit,
-    Text(Rc<str>),
+    Text(Text),
     Inline(Rc<Inline>),
     Block(Rc<Block>),
     Item(Rc<Item>),
@@ -194,6 +259,22 @@ pub enum Value {
 impl Value {
     pub fn text(s: &str) -> Value {
         Value::Text(s.into())
+    }
+
+    pub fn some(v: Value) -> Value {
+        Value::Data(Rc::new(Data { ctor: CtorRef::builtin("Some").unwrap(), fields: vec![v] }))
+    }
+
+    pub fn none() -> Value {
+        Value::Data(Rc::new(Data { ctor: CtorRef::builtin("None").unwrap(), fields: vec![] }))
+    }
+
+    pub fn ok(v: Value) -> Value {
+        Value::Data(Rc::new(Data { ctor: CtorRef::builtin("Ok").unwrap(), fields: vec![v] }))
+    }
+
+    pub fn err(v: Value) -> Value {
+        Value::Data(Rc::new(Data { ctor: CtorRef::builtin("Err").unwrap(), fields: vec![v] }))
     }
 
     pub fn list(items: Vec<Value>) -> Value {
@@ -324,6 +405,9 @@ impl fmt::Display for Action {
         let name = match self {
             Action::Command(c) => return write!(f, "command({})", sw_syntax::escape_str(c)),
             Action::Insert(t) => return write!(f, "insert({})", sw_syntax::escape_str(t)),
+            Action::WriteFile(p, t) => {
+                return write!(f, "write_file({}, {})", sw_syntax::escape_str(p), sw_syntax::escape_str(t));
+            }
             Action::Seq(xs) => {
                 write!(f, "seq([")?;
                 for (i, x) in xs.iter().enumerate() {
@@ -369,7 +453,7 @@ impl fmt::Display for Value {
             Value::Int(i) => write!(f, "{i}"),
             Value::Bool(b) => write!(f, "{b}"),
             Value::Unit => write!(f, "()"),
-            Value::Text(t) => write!(f, "{}", sw_syntax::escape_str(t)),
+            Value::Text(t) => write!(f, "{}", sw_syntax::escape_str(&t.to_string())),
             Value::Inline(i) => write!(f, "/*{}*/", sw_syntax::escape_prose(&i.to_string())),
             Value::Block(b) => match &**b {
                 Block::Heading(l, i) => write!(f, "title({l}, /*{}*/)", sw_syntax::escape_prose(&i.to_string())),

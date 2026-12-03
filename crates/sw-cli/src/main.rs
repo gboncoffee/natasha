@@ -55,8 +55,7 @@ fn main() -> ExitCode {
 }
 
 fn load(path: &str) -> Result<Engine, String> {
-    let src = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
-    Engine::load(&src).map_err(|e| format!("{path}:{e}"))
+    Engine::open(std::path::Path::new(path))
 }
 
 fn print_diagnostics(e: &Engine) -> bool {

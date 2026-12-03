@@ -200,6 +200,16 @@ fn builtin_info(ty: &TyCon) -> Option<TypeInfo> {
                 .map(|n| (n.to_string().into(), if *n == "To" { vec![c(TyCon::Position)] } else { vec![] }))
                 .collect(),
         },
+        TyCon::Option => TypeInfo {
+            name: "Option".into(),
+            params: 1,
+            ctors: vec![("None".into(), vec![]), ("Some".into(), vec![Ty::Gen(0)])],
+        },
+        TyCon::Result => TypeInfo {
+            name: "Result".into(),
+            params: 2,
+            ctors: vec![("Ok".into(), vec![Ty::Gen(0)]), ("Err".into(), vec![Ty::Gen(1)])],
+        },
         _ => return None,
     })
 }
@@ -438,7 +448,7 @@ impl Infer<'_> {
 
     fn ctor_type(&mut self, r: &CtorRef, span: Span) -> TResult<Ty> {
         let scheme = match &r.ty {
-            TyCon::List | TyCon::Event | TyCon::Motion => builtin_info(&r.ty).and_then(|info| ctor_scheme(&info, r)),
+            TyCon::List | TyCon::Event | TyCon::Motion | TyCon::Option | TyCon::Result => builtin_info(&r.ty).and_then(|info| ctor_scheme(&info, r)),
             TyCon::User(cell, _) => match self.globals.cell_type(*cell) {
                 Some(CellType::TypeDef(info)) => ctor_scheme(info, r),
                 _ => None,

@@ -14,7 +14,8 @@ unrelated * 2;
 "#;
 
 fn idx(e: &Engine, cells: &[NodeId]) -> Vec<usize> {
-    let mut v: Vec<usize> = cells.iter().map(|c| e.cell_index(*c).unwrap()).collect();
+    // Cells of the document only (loading also evaluates the prelude's).
+    let mut v: Vec<usize> = cells.iter().filter_map(|c| e.cell_index(*c)).collect();
     v.sort();
     v
 }

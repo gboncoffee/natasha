@@ -21,6 +21,8 @@ pub enum Kw {
     Splice,
     True,
     False,
+    Import,
+    As,
 }
 
 impl Kw {
@@ -41,6 +43,8 @@ impl Kw {
             "splice" => Kw::Splice,
             "true" => Kw::True,
             "false" => Kw::False,
+            "import" => Kw::Import,
+            "as" => Kw::As,
             _ => return None,
         })
     }
@@ -60,6 +64,8 @@ pub enum Tok {
     /// Identifier starting with an uppercase letter.
     Upper(String),
     Kw(Kw),
+    /// `#name`.
+    Directive(String),
     Sym(&'static str),
     Eof,
 }
@@ -150,14 +156,38 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, ParseError> {
             out.push(Token { tok: Tok::Int(n), pos: start });
             continue;
         }
-        if c.is_ascii_alphabetic() || c == b'_' {
+        if c == b'#' && bytes.get(i + 1).is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_') {
+            i += 1;
             while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
                 i += 1;
+            }
+            out.push(Token { tok: Tok::Directive(src[start + 1..i].to_string()), pos: start });
+            continue;
+        }
+        if c.is_ascii_alphabetic() || c == b'_' {
+            let ident = |i: &mut usize| {
+                while *i < bytes.len() && (bytes[*i].is_ascii_alphanumeric() || bytes[*i] == b'_') {
+                    *i += 1;
+                }
+            };
+            ident(&mut i);
+            // A qualified name (`list.map`, `std.list`) is one token: segments
+            // joined by dots without spaces. Keywords are never qualified.
+            let mut last = start;
+            if Kw::from_str(&src[start..i]).is_none() {
+                while bytes.get(i) == Some(&b'.')
+                    && bytes.get(i + 1).is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_')
+                    && Kw::from_str(&src[i + 1..].split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_')).next().unwrap_or("")).is_none()
+                {
+                    i += 1;
+                    last = i;
+                    ident(&mut i);
+                }
             }
             let word = &src[start..i];
             let tok = if let Some(kw) = Kw::from_str(word) {
                 Tok::Kw(kw)
-            } else if c.is_ascii_uppercase() {
+            } else if bytes[last].is_ascii_uppercase() {
                 Tok::Upper(word.to_string())
             } else {
                 Tok::Lower(word.to_string())

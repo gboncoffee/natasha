@@ -276,6 +276,18 @@ impl Printer<'_> {
                 let doc = self.expr(e, PREC_OPEN);
                 if matches!(self.g.get(e), Node::Prose(_)) { doc } else { cat(vec![doc, text(";")]) }
             }
+            Node::ImportItem(i) => {
+                let mut s = format!("import {}", i.path.join("."));
+                if let Some(a) = &i.alias {
+                    write!(s, " as {a}").unwrap();
+                }
+                if let Some(names) = &i.names {
+                    write!(s, " ({})", names.join(", ")).unwrap();
+                }
+                s.push(';');
+                text(s)
+            }
+            Node::DirectiveItem(d) => text(format!("#{d}")),
             other => panic!("not an item: {other:?}"),
         }
     }
