@@ -1,5 +1,8 @@
+```
 #no_prelude
-/*Optional values: None or Some(x).*/
+```
+Optional values: None or Some(x).
+```
 let map = fn(f, o)
   match o with
   | Some(x) => Some(f(x))
@@ -24,4 +27,7 @@ let is_some = fn(o)
   | None => false
   end
 end;
-let is_none = fn(o) !is_some(o) end;
+let is_none = fn(o)
+  !is_some(o)
+end;
+```

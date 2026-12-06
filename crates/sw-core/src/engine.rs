@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
+use sw_graph::text::RichText;
 use sw_graph::{Edit, Graph, Node, NodeId};
 use sw_syntax::ParseError;
 
@@ -67,22 +68,21 @@ struct CellState {
     last_items: Vec<Item>,
 }
 
-/// A prose cell merged into the prose cell before it: its text now starts at
-/// byte `offset` of the prose node `into`.
+/// A text cell joined to the text cell before it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ProseMerge {
+pub struct TextMerge {
     pub removed: CellId,
-    pub removed_node: NodeId,
-    pub into: NodeId,
+    /// The text it was joined to (after a line break).
+    pub into: CellId,
+    /// Where the removed text starts in it.
     pub offset: usize,
 }
 
-/// An empty prose cell that was removed; it followed the cell `after`
+/// An empty text cell that was removed; it followed the cell `after`
 /// (`None`: it was the first one).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct EmptyProse {
+pub struct EmptyText {
     pub cell: CellId,
-    pub node: NodeId,
     pub after: Option<CellId>,
 }
 
@@ -229,8 +229,8 @@ impl Engine {
         };
         // A loaded document already has no adjacent or empty prose (not an
         // undoable edit).
-        e.merge_adjacent_prose(None);
-        e.remove_empty_prose(None);
+        e.merge_adjacent_text(None);
+        e.remove_empty_text(None);
         e.undo.clear();
         e.update();
         e
@@ -241,6 +241,19 @@ impl Engine {
         let mut graph = Graph::new();
         let doc = sw_syntax::parse_document(&mut graph, src)?;
         Ok(Engine::with_graph(graph, doc))
+    }
+
+    /// Evaluates items written as code (a document made of one block of code).
+    pub fn load_code(src: &str) -> Result<Engine, ParseError> {
+        Engine::load_code_in(src, None)
+    }
+
+    /// Like [`Engine::load_code`], in `base_dir`.
+    pub fn load_code_in(src: &str, base_dir: Option<PathBuf>) -> Result<Engine, ParseError> {
+        let mut graph = Graph::new();
+        let items = sw_syntax::parse_items(&mut graph, src)?;
+        let doc = graph.add(Node::Doc(items));
+        Ok(Engine::with_graph_in(graph, doc, base_dir))
     }
 
     /// Parses `src` as a document in `base_dir` and evaluates it.
@@ -268,8 +281,9 @@ impl Engine {
             self.base_dir = dir;
             // Everything is resolved and evaluated again (modules and files
             // are found anew).
-            self.dirty.extend(self.items().to_vec());
-            for c in self.items().to_vec() {
+            let units = self.units(self.items());
+            self.dirty.extend(units.iter().copied());
+            for c in units {
                 if let Some(st) = self.cells.get_mut(&c) {
                     st.value_inputs = None;
                 }
@@ -300,9 +314,44 @@ impl Engine {
 
     // ------------------------------------------------------------ editing
 
+    /// The units of evaluation of items: each item, except text, whose
+    /// units are the code embedded in it.
+    pub fn units(&self, items: &[CellId]) -> Vec<CellId> {
+        let mut out = vec![];
+        for &c in items {
+            match self.graph.get(c) {
+                Node::TextItem(t) => out.extend(&t.embeds),
+                _ => out.push(c),
+            }
+        }
+        out
+    }
+
+    /// The unit of evaluation a node is part of: its item, or the code
+    /// embedded in text it is in.
+    pub fn unit_of(&self, node: NodeId) -> Option<CellId> {
+        let mut cur = node;
+        loop {
+            let p = self.graph.parent(cur)?;
+            match self.graph.get(p) {
+                Node::TextItem(_) | Node::Doc(_) => return Some(cur),
+                _ => cur = p,
+            }
+        }
+    }
+
+    /// The item holding a unit (itself, or the text it is embedded in).
+    pub fn item_of_unit(&self, unit: CellId) -> CellId {
+        match self.graph.parent(unit) {
+            Some(p) if matches!(self.graph.get(p), Node::TextItem(_)) => p,
+            _ => unit,
+        }
+    }
+
     fn mark(&mut self, target: NodeId) {
         if target != self.doc
-            && let Some(cell) = self.graph.cell_of(self.doc, target)
+            && self.graph.cell_of(self.doc, target).is_some()
+            && let Some(cell) = self.unit_of(target)
         {
             self.dirty.insert(cell);
         }
@@ -480,7 +529,7 @@ impl Engine {
             .rsplit_once('.')
             .map(|(m, n)| (&path[..dir_len + m.len()], n))
             .ok_or_else(|| format!("`{path}` is not a module path and a name"))?;
-        let src = format!("let backend_module = import {};\nbackend_module.{name};", sw_syntax::escape_str(module));
+        let src = format!("```\nlet backend_module = import {};\nbackend_module.{name};\n```\n", sw_syntax::escape_str(module));
         let backend = Engine::load_in(&src, self.base_dir.clone()).map_err(|e| format!("`{path}`: {e}"))?;
         let errors = backend.diagnostics();
         if !errors.is_empty() {
@@ -542,30 +591,27 @@ impl Engine {
         Ok(())
     }
 
-    /// Text of a pure prose cell (`/*...*/` alone) and its prose node.
-    pub fn prose_cell(&self, cell: CellId) -> Option<(NodeId, &str)> {
+    /// The text of a text cell.
+    pub fn text_cell(&self, cell: CellId) -> Option<&RichText> {
         match self.graph.try_get(cell)? {
-            Node::ExprItem(e) => match self.graph.try_get(*e)? {
-                Node::Prose(t) => Some((*e, t.as_str())),
-                _ => None,
-            },
+            Node::TextItem(t) => Some(t),
             _ => None,
         }
     }
 
-    /// Removes pure prose cells without any text (except `keep`). Returns
-    /// them, with the cell each one followed, for positions to follow.
-    pub fn remove_empty_prose(&mut self, keep: Option<CellId>) -> Vec<EmptyProse> {
+    /// Removes text cells without any text (except `keep`). Returns them,
+    /// with the cell each one followed, for positions to follow.
+    pub fn remove_empty_text(&mut self, keep: Option<CellId>) -> Vec<EmptyText> {
         let mut removed = vec![];
         let mut i = 0;
         while i < self.items().len() {
             let cell = self.items()[i];
-            match self.prose_cell(cell) {
-                Some((node, "")) if Some(cell) != keep => {
+            match self.text_cell(cell) {
+                Some(t) if t.text.is_empty() && t.marks.is_empty() && Some(cell) != keep => {
                     let after = i.checked_sub(1).map(|j| self.items()[j]);
                     let edit = self.graph.remove_item(self.doc, i);
                     self.apply(edit);
-                    removed.push(EmptyProse { cell, node, after });
+                    removed.push(EmptyText { cell, after });
                 }
                 _ => i += 1,
             }
@@ -573,27 +619,25 @@ impl Engine {
         removed
     }
 
-    /// Keeps the invariant that no two pure prose cells follow each other:
-    /// each one following another is merged into it (texts concatenated).
-    /// `keep` is left alone (for instance a cell whose source is being
-    /// edited). Returns the merges, for positions to follow them.
-    pub fn merge_adjacent_prose(&mut self, keep: Option<CellId>) -> Vec<ProseMerge> {
+    /// Keeps the invariant that no two text cells follow each other: each
+    /// one following another is joined to it (on the next line). `keep` is
+    /// left alone. Returns the joins, for positions to follow them.
+    pub fn merge_adjacent_text(&mut self, keep: Option<CellId>) -> Vec<TextMerge> {
         let mut merges = vec![];
         let mut i = 1;
         while i < self.items().len() {
             let (prev, cur) = (self.items()[i - 1], self.items()[i]);
             let pair = (Some(prev) != keep && Some(cur) != keep)
-                .then(|| Some((self.prose_cell(prev)?, self.prose_cell(cur)?)))
-                .flatten()
-                .map(|((a, ta), (b, tb))| (a, ta.to_string(), b, tb.to_string()));
-            let Some((into, a, from, b)) = pair else {
+                .then(|| Some((self.text_cell(prev)?.clone(), self.text_cell(cur)?.clone())))
+                .flatten();
+            let Some((a, b)) = pair else {
                 i += 1;
                 continue;
             };
-            self.apply(Edit::Replace { id: into, node: Node::Prose(format!("{a}{b}")) });
+            self.apply(Edit::Replace { id: prev, node: Node::TextItem(a.join(&b)) });
             let edit = self.graph.remove_item(self.doc, i);
             self.apply(edit);
-            merges.push(ProseMerge { removed: cur, removed_node: from, into, offset: a.len() });
+            merges.push(TextMerge { removed: cur, into: prev, offset: a.text.len() + 1 });
         }
         merges
     }
@@ -706,7 +750,8 @@ impl Engine {
     /// Human readable diagnostic, with the offending code.
     pub fn format_diagnostic(&self, cell: CellId, d: &Diagnostic) -> String {
         let module = self.cell_module.get(&cell).cloned().unwrap_or(ModKey::Root);
-        let index = self.module_items(&module).iter().position(|c| *c == cell).map_or("?".into(), |i| i.to_string());
+        let item = self.item_of_unit(cell);
+        let index = self.module_items(&module).iter().position(|c| *c == item).map_or("?".into(), |i| i.to_string());
         let mut s = match module {
             ModKey::Root => format!("cell {index}: {}", d.message),
             m => format!("{m}: cell {index}: {}", d.message),
@@ -730,12 +775,12 @@ impl Engine {
         let cells = |items: &[CellId]| -> Vec<String> {
             items.iter().flat_map(|&c| self.cell_errors(c).iter().map(move |d| self.format_diagnostic(c, d))).collect()
         };
-        let mut out = cells(self.items());
+        let mut out = cells(&self.units(self.items()));
         for key in self.module_order.iter().filter(|k| **k != ModKey::Root) {
             if let Some(e) = self.modules.get(key).and_then(|m| m.error.as_ref()) {
                 out.push(format!("{key}: {e}"));
             }
-            out.extend(cells(self.module_items(key)));
+            out.extend(cells(&self.units(self.module_items(key))));
         }
         out
     }
@@ -783,7 +828,7 @@ impl Engine {
         let mut cell_module = FxHashMap::default();
         let mut items = vec![];
         for key in &self.module_order {
-            for &cell in self.module_items(key) {
+            for cell in self.units(self.module_items(key)) {
                 cell_module.insert(cell, key.clone());
                 items.push(cell);
             }
@@ -799,7 +844,7 @@ impl Engine {
             let is_new = !self.cells.contains_key(&cell);
             let st = self.cells.entry(cell).or_default();
             if is_new || self.dirty.contains(&cell) {
-                st.code_fp = hash(&sw_syntax::print_item(&self.graph, cell));
+                st.code_fp = hash(&sw_syntax::print_node(&self.graph, cell));
             }
             let table = &tables[&self.cell_module[&cell]];
             let duplicate = table.duplicates.contains_key(&cell);
@@ -1034,6 +1079,10 @@ impl Engine {
         }
         let editor_handlers = b.end_implicit();
         for &cell in self.items() {
+            if let Node::TextItem(t) = self.graph.get(cell) {
+                crate::document::add_text(&mut b, t, cell, &|e| self.embed_content(e));
+                continue;
+            }
             let errors = self.cell_errors(cell);
             if !errors.is_empty() {
                 let text = errors.iter().map(|d| self.format_diagnostic(cell, d)).collect::<Vec<_>>().join("; ");
@@ -1062,6 +1111,20 @@ impl Engine {
         b.finish()
     }
 
+    /// What code embedded in text shows: its value, or its errors.
+    fn embed_content(&self, unit: CellId) -> crate::document::Embedded {
+        use crate::document::Embedded;
+        let errors = self.cell_errors(unit);
+        if !errors.is_empty() {
+            let text = errors.iter().map(|d| self.format_diagnostic(unit, d)).collect::<Vec<_>>().join("; ");
+            return Embedded::Error(text, self.cells.get(&unit).map(|s| s.last_items.clone()).unwrap_or_default());
+        }
+        match (self.values.get(&unit), self.types.get(&unit)) {
+            (Some(v), Some(t)) => Embedded::Value(v.clone(), t.to_string()),
+            _ => Embedded::Error("not evaluated".into(), vec![]),
+        }
+    }
+
     /// Adds the interface items (keys, buttons, handlers) of an imported
     /// module, and of the modules it imports, each module once; and an error
     /// block for its cells with errors.
@@ -1074,7 +1137,7 @@ impl Engine {
             self.module_items_into(b, &prelude.key, expanded);
         }
         let mut errors = vec![];
-        for &cell in self.module_items(key) {
+        for cell in self.units(self.module_items(key)) {
             if let Some(i) = imports.iter().find(|i| i.cell == Some(cell)) {
                 self.module_items_into(b, &i.key, expanded);
             }
@@ -1122,6 +1185,9 @@ impl Engine {
             let mut no_editor = false;
             let mut code_seen = false;
             for &cell in self.graph.items(doc) {
+                if let Node::TextItem(_) = self.graph.get(cell) {
+                    continue;
+                }
                 match self.graph.get(cell) {
                     Node::DirectiveItem(d) => {
                         let err = if d != "no_prelude" && d != "no_editor" {

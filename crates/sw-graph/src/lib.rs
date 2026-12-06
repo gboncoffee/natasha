@@ -8,6 +8,8 @@
 //! The graph is edited exclusively through [`Edit`]s. Applying an edit returns
 //! its inverse, which makes undo/redo trivial.
 
+pub mod text;
+
 use slotmap::{SlotMap, new_key_type};
 
 new_key_type! {
@@ -148,6 +150,45 @@ impl UnOp {
     }
 }
 
+/// Formatting written as markup in the text of a document (see
+/// [`Node::Markup`]). `Bold` and `Italic` are spans inside a line; the
+/// others make a whole line (its content, without the line break).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Markup {
+    /// `*...*`.
+    Bold,
+    /// `/.../`.
+    Italic,
+    /// `#`, `##`, ... (level 1 to 6) at the start of a line.
+    Heading(u8),
+    /// `- ` at the start of a line, after `indent` levels of two spaces.
+    Bullet { indent: u8 },
+    /// `n. ` at the start of a line.
+    Numbered { indent: u8, n: u32 },
+    /// `- [ ] ` or `- [X] ` at the start of a line.
+    Check { indent: u8, done: bool },
+}
+
+impl Markup {
+    /// Whether it makes a whole line (rather than a span of text).
+    pub fn is_line(self) -> bool {
+        !matches!(self, Markup::Bold | Markup::Italic)
+    }
+
+    /// The marker of a span (both ends), or what starts a line.
+    pub fn marker(self) -> String {
+        let pad = |indent: u8| "  ".repeat(indent as usize);
+        match self {
+            Markup::Bold => "*".into(),
+            Markup::Italic => "/".into(),
+            Markup::Heading(l) => format!("{} ", "#".repeat(l.clamp(1, 6) as usize)),
+            Markup::Bullet { indent } => format!("{}- ", pad(indent)),
+            Markup::Numbered { indent, n } => format!("{}{n}. ", pad(indent)),
+            Markup::Check { indent, done } => format!("{}- [{}] ", pad(indent), if done { 'X' } else { ' ' }),
+        }
+    }
+}
+
 /// A node of the program graph.
 ///
 /// Nodes fall in five families: the document root, top-level items, expressions,
@@ -161,6 +202,9 @@ pub enum Node {
     LetItem(Binding),
     TypeItem(TypeDecl),
     ExprItem(NodeId),
+    /// Text of the document between blocks of code, with its formatting
+    /// and the code embedded in it (see [`text`]).
+    TextItem(text::RichText),
     ImportItem(Import),
     /// A directive (`#no_prelude`), by name.
     DirectiveItem(String),
@@ -172,6 +216,7 @@ pub enum Node {
     Unit,
     /// Rich text literal (`/* ... */`), kept verbatim.
     Prose(String),
+
     Var(String),
     Call(NodeId, Vec<NodeId>),
     Fn(Vec<Param>, NodeId),
@@ -218,6 +263,7 @@ impl Node {
         };
         match self {
             Node::Doc(items) => out.extend(items),
+            Node::TextItem(t) => out.extend(&t.embeds),
             Node::LetItem(b) => binding(b, &mut out),
             Node::TypeItem(d) => {
                 for c in &d.ctors {
@@ -281,7 +327,12 @@ impl Node {
     pub fn is_item(&self) -> bool {
         matches!(
             self,
-            Node::LetItem(_) | Node::TypeItem(_) | Node::ExprItem(_) | Node::ImportItem(_) | Node::DirectiveItem(_)
+            Node::LetItem(_)
+                | Node::TypeItem(_)
+                | Node::ExprItem(_)
+                | Node::TextItem(_)
+                | Node::ImportItem(_)
+                | Node::DirectiveItem(_)
         )
     }
 }

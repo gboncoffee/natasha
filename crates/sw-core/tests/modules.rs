@@ -20,11 +20,12 @@ fn dir(files: &[(&str, &str)]) -> PathBuf {
 
 fn write(path: &Path, src: &str) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let src = if path.extension().is_some_and(|e| e == "sw") { fenced(src) } else { src.to_string() };
     std::fs::write(path, src).unwrap();
 }
 
 fn engine_in(d: &Path, src: &str) -> Engine {
-    Engine::load_in(src, Some(d.to_path_buf())).unwrap()
+    Engine::load_code_in(src, Some(d.to_path_buf())).unwrap()
 }
 
 fn ok_in(d: &Path, src: &str) -> Engine {
@@ -381,7 +382,7 @@ fn anonymous_files_live_in_memory() {
     // An anonymous document is loaded, imported or visited like a file.
     let e = engine("let d = load(\"mem:test/doc\");\nlet n: Int = d.n;\nn;");
     assert!(e.diagnostics().iter().any(|m| m.contains("cannot read module mem:test/doc.sw")), "{:?}", e.diagnostics());
-    files::write(std::path::Path::new("mem:test/doc.sw"), b"let n = 5;").unwrap();
+    files::write(std::path::Path::new("mem:test/doc.sw"), fenced("let n = 5;").as_bytes()).unwrap();
     let e = ok("let d = load(\"mem:test/doc\");\nlet n: Int = d.n;\nn;");
     assert_eq!(val(&e, 2), "5");
     assert_eq!(last("let m = import \"mem:test/doc\"; m.n + 1;"), "6");
@@ -401,8 +402,8 @@ fn names_pick_their_backend() {
     assert_eq!(files::resolve(Some(Path::new("mem:a/b")), "../c/./d"), Path::new("mem:a/c/d"));
     assert_eq!(files::resolve(Some(Path::new("/x")), "mem:y"), Path::new("mem:y"));
     // Relative names of an anonymous document stay anonymous.
-    files::write(Path::new("mem:names/lib.sw"), b"let k = 3;").unwrap();
-    files::write(Path::new("mem:names/doc.sw"), b"let lib = import \"./lib\";\nlib.k + 1;").unwrap();
+    files::write(Path::new("mem:names/lib.sw"), fenced("let k = 3;").as_bytes()).unwrap();
+    files::write(Path::new("mem:names/doc.sw"), fenced("let lib = import \"./lib\";\nlib.k + 1;").as_bytes()).unwrap();
     let e = sw_core::Engine::open(Path::new("mem:names/doc.sw")).unwrap();
     assert!(e.diagnostics().is_empty(), "{:?}", e.diagnostics());
     assert_eq!(val(&e, 1), "4");

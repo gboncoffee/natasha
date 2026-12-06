@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use crate::ir::TyCon;
 use crate::types::{Scheme, Ty};
-use crate::value::{Action, Attr, Block, Expansion, Handler, Inline, Item, Motion, Value};
+use crate::value::{Action, Attr, Block, Expansion, Handler, Inline, Item, MARKUP_KINDS, Motion, Value};
 
 macro_rules! builtins {
     ($($variant:ident => $name:literal),* $(,)?) => {
@@ -23,6 +23,7 @@ macro_rules! builtins {
 
 builtins! {
     Paragraph => "paragraph",
+    Heading => "heading",
     Text => "text",
     Cat => "cat",
     // ---- typographic attributes of rich text (meaning lives in std.hypertext)
@@ -89,6 +90,7 @@ builtins! {
     // ---- expansions
     ExpansionItem => "expansion",
     ProseExpansionItem => "prose_expansion",
+    MarkupItem => "markup",
 }
 
 /// Largest text size, in points.
@@ -154,13 +156,14 @@ impl Builtin {
         }
         let ty = match self {
             Builtin::Paragraph => f(vec![c(Inline)], c(Block)),
+            Builtin::Heading => f(vec![c(Int), c(Inline)], c(Block)),
             Builtin::Italic | Builtin::Bold | Builtin::Underline | Builtin::Strike => f(vec![c(Inline)], c(Inline)),
             Builtin::Font | Builtin::Color | Builtin::Background => f(vec![c(Text), c(Inline)], c(Inline)),
             Builtin::Size => f(vec![c(Int), c(Inline)], c(Inline)),
             Builtin::Text => f(vec![c(Text)], c(Inline)),
             Builtin::Cat => f(vec![list(c(Inline))], c(Inline)),
             Builtin::Key | Builtin::Button => f(vec![c(Text), c(Action)], c(Item)),
-            Builtin::ExpansionItem | Builtin::ProseExpansionItem => f(vec![c(Text), c(Text)], c(Item)),
+            Builtin::ExpansionItem | Builtin::ProseExpansionItem | Builtin::MarkupItem => f(vec![c(Text), c(Text)], c(Item)),
             Builtin::Either => f(vec![c(Action), c(Action)], c(Action)),
             Builtin::IntToText => f(vec![c(Int)], c(Text)),
             Builtin::Show => return Scheme { vars: 1, ty: f(vec![Ty::Gen(0)], c(Text)) },
@@ -211,6 +214,9 @@ impl Builtin {
         }
         Ok(match (self, args) {
             (Builtin::Paragraph, [body]) => Value::Block(Rc::new(Block::Paragraph(inline(body)?))),
+            (Builtin::Heading, [Value::Int(level), body]) => {
+                Value::Block(Rc::new(Block::Line(sw_graph::Markup::Heading((*level).clamp(1, 6) as u8), None, inline(body)?)))
+            }
             (Builtin::Italic | Builtin::Bold | Builtin::Underline | Builtin::Strike, [body]) => {
                 let attr = match self {
                     Builtin::Italic => Attr::Italic,
@@ -252,16 +258,22 @@ impl Builtin {
                     return Err("an expansion needs a name".into());
                 }
                 let prose = self == Builtin::ProseExpansionItem;
-                Value::Item(Rc::new(Item::Expansion(Rc::new(Expansion { name, template, prose }))))
+                Value::Item(Rc::new(Item::Expansion(Rc::new(Expansion { name, template, prose, markup: false }))))
+            }
+            (Builtin::MarkupItem, [n, k]) => {
+                let (name, template) = (text(n)?, text(k)?);
+                if name.is_empty() {
+                    return Err("markup needs a marker".into());
+                }
+                if !MARKUP_KINDS.contains(&&*template) {
+                    return Err(format!("unknown kind of markup `{template}` (one of {})", MARKUP_KINDS.join(", ")));
+                }
+                Value::Item(Rc::new(Item::Expansion(Rc::new(Expansion { name, template, prose: true, markup: true }))))
             }
             (Builtin::Either, [a, b]) => Value::Action(Rc::new(Action::Either(Box::new(action(a)?), Box::new(action(b)?)))),
             (Builtin::IntToText, [Value::Int(i)]) => Value::Text(i.to_string().into()),
             (Builtin::Show, [v]) => Value::Text(v.to_string().into()),
-            (Builtin::ShowInline, [v]) => Value::Inline(Rc::new(match v {
-                Value::Inline(i) => (**i).clone(),
-                Value::Text(t) => Inline::Text(t.to_rc_str(), None),
-                other => Inline::Text(other.to_string().into(), None),
-            })),
+            (Builtin::ShowInline, [v]) => Value::Inline(Rc::new(crate::value::show_inline(v))),
             (Builtin::Chars, [Value::Text(t)]) => Value::list(t.chars().iter().map(|c| Value::Text(vec![*c].into())).collect()),
             (Builtin::TextLength, [Value::Text(t)]) => Value::Int(t.len() as i64),
             (Builtin::TextSlice, [Value::Text(t), Value::Int(start), Value::Int(end)]) => {

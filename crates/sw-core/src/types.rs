@@ -236,6 +236,8 @@ fn builtin_info(ty: &TyCon) -> Option<TypeInfo> {
                 ("Paragraph".into(), vec![Ty::Con(TyCon::List, vec![c(TyCon::Rich)])]),
                 ("Output".into(), vec![c(TyCon::Text), c(TyCon::Text)]),
                 ("Error".into(), vec![c(TyCon::Text)]),
+                ("Heading".into(), vec![c(TyCon::Int), Ty::Con(TyCon::List, vec![c(TyCon::Rich)])]),
+                ("Item".into(), vec![c(TyCon::Int), c(TyCon::Text), Ty::Con(TyCon::List, vec![c(TyCon::Rich)])]),
             ],
         },
         TyCon::Result => TypeInfo {

@@ -18,6 +18,8 @@ use sw_graph::{Edit, Node, NodeId, Slot};
 use crate::structure::{self, Edge, Family, StructView, Token, is_structural, slot_node};
 use crate::view::{Pos, View, build};
 
+mod markup;
+
 /// The source of a cell opened for editing as text.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SourceView {
@@ -25,6 +27,9 @@ pub struct SourceView {
     pub buffer: String,
     /// Why the buffer does not parse (the cell keeps its last valid version).
     pub error: Option<String>,
+    /// The buffer is formatted text written with its markup (`*bold*`,
+    /// `# Title`), not code.
+    pub markup: bool,
 }
 
 /// Geometry the host provides for vertical movement and visual lines.
@@ -132,9 +137,15 @@ pub struct Editor {
     pub copied: bool,
     /// Documents to open in new windows (`open_window`), taken by the host.
     pub new_windows: Vec<PathBuf>,
-    /// Cells whose code is shown while they are not edited (`toggle_code`).
-    pub shown_code: Vec<CellId>,
+    /// Cells of code whose code is hidden while they are not edited (only
+    /// their result shows, see `toggle_code`): by default, code shows.
+    pub hidden_code: Vec<CellId>,
+    /// Marks of text whose markers are shown (the cursors are on them).
+    reveal: Vec<(NodeId, usize)>,
 }
+
+/// What word motions cross between two places at the same spot.
+const ZERO_WIDTH: char = '\u{200B}';
 
 fn prev_boundary(s: &str, i: usize) -> Option<usize> {
     s[..i].char_indices().next_back().map(|(j, _)| j)
@@ -168,7 +179,8 @@ impl Editor {
             clipboard: String::new(),
             copied: false,
             new_windows: vec![],
-            shown_code: vec![],
+            hidden_code: vec![],
+            reveal: vec![],
         };
         // No cursor until the document places one (a click, a key); but an
         // empty document has nothing to click: it can be typed into at once.
@@ -203,12 +215,32 @@ impl Editor {
     fn refresh(&mut self) {
         self.engine.update();
         let items = self.engine.items();
-        self.shown_code.retain(|c| items.contains(c));
+        self.hidden_code.retain(|c| items.contains(c));
+        self.reveal = self.revealed();
+        self.rebuild_view();
+    }
+
+    fn rebuild_view(&mut self) {
         let selected = match self.cursor() {
             Some(Pos::Slot(s)) => Some(s),
             _ => None,
         };
-        self.view = build(&self.engine, self.source.as_ref(), self.structure.as_ref(), selected, &self.shown_code);
+        self.view = build(&self.engine, self.source.as_ref(), self.structure.as_ref(), selected, &self.hidden_code, &self.reveal);
+    }
+
+    /// Shows the markers of the markup the cursors are on, when that changed.
+    fn sync_reveal(&mut self) {
+        let r = self.revealed();
+        if r != self.reveal {
+            self.reveal = r;
+            self.rebuild_view();
+        }
+    }
+
+    /// Marks of text whose markers show: those the cursors are on.
+    fn revealed(&self) -> Vec<(NodeId, usize)> {
+        let positions: Vec<Pos> = self.selections.iter().flat_map(|s| [s.head, s.anchor]).collect();
+        crate::view::revealed_marks(&self.engine, &positions)
     }
 
     // ------------------------------------------------------------ queries
@@ -279,11 +311,15 @@ impl Editor {
     /// scope is an expansion too, after the document's own: a function
     /// expands to a call with a hole for each argument (`factorial(?)`).
     pub fn suggestions(&self) -> Vec<Rc<Expansion>> {
+        let markup = self.markup_suggestions();
+        if !markup.is_empty() {
+            return markup;
+        }
         let Some((word, prose)) = self.typed_word() else { return vec![] };
         let mut seen: Vec<Rc<str>> = vec![];
         let mut out: Vec<Rc<Expansion>> = vec![];
         for e in self.engine.document().expansions.iter().rev() {
-            if e.prose == prose && e.name.starts_with(&*word) && !seen.contains(&e.name) {
+            if !e.markup && e.prose == prose && e.name.starts_with(&*word) && !seen.contains(&e.name) {
                 seen.push(e.name.clone());
                 out.push(e.clone());
             }
@@ -304,7 +340,7 @@ impl Editor {
                 };
                 let name: Rc<str> = name.into();
                 seen.push(name.clone());
-                out.push(Rc::new(Expansion { name, template: template.into(), prose: false }));
+                out.push(Rc::new(Expansion { name, template: template.into(), prose: false, markup: false }));
             }
         }
         out.sort_by_key(|e| *e.name != *word);
@@ -375,6 +411,13 @@ impl Editor {
                 let word = &before[bs + 1..];
                 word.chars().all(|c| c.is_alphanumeric() || c == '_').then(|| (word.to_string(), true))
             }
+            Pos::Text { node, at } => {
+                let t = self.engine.text_cell(node)?;
+                let before = t.text.get(..at.offset)?;
+                let bs = before.rfind('\\')?;
+                let word = &before[bs + 1..];
+                word.chars().all(|c| c.is_alphanumeric() || c == '_').then(|| (word.to_string(), true))
+            }
             _ => None,
         }
     }
@@ -390,7 +433,8 @@ impl Editor {
             Pos::Source(_) => self.source.as_ref().map(|s| s.cell),
             Pos::Slot(_) | Pos::Token(_) => self.structure.as_ref().map(|s| s.cell),
             Pos::Cell(c) => Some(c),
-            Pos::Prose { node, .. } => self.engine.graph().cell_of(self.engine.doc(), node),
+            Pos::Prose { node, .. } => self.engine.unit_of(node),
+            Pos::Text { node, .. } => Some(node),
             Pos::Gap(_) => None,
         }
     }
@@ -454,6 +498,16 @@ impl Editor {
         let mut parts = vec![];
         for s in &self.selections {
             let (lo, hi) = self.ordered(*s);
+            // Within a text: its text, code as it is written.
+            if let (Pos::Text { node, at: x }, Pos::Text { node: n2, at: y }) = (lo, hi)
+                && node == n2
+            {
+                let text = self.text_range(node, x.offset.min(y.offset), x.offset.max(y.offset));
+                if !text.is_empty() {
+                    parts.push(text);
+                }
+                continue;
+            }
             let (Some(a), Some(b)) = (self.location(lo), self.location(hi)) else { continue };
             let mut text = String::new();
             for block in a.0..=b.0 {
@@ -557,36 +611,46 @@ impl Editor {
             self.reparse();
         }
         self.merge_prose();
+        self.sync_reveal();
         self.engine.end_group();
     }
 
-    /// Merges prose cells that became adjacent and removes empty ones (the
-    /// cell whose source or structure is open is left alone until it
-    /// closes), moving cursors along.
+    /// Joins text cells that became adjacent and removes empty ones (except
+    /// one whose source is open, until it closes), moving cursors along.
     fn merge_prose(&mut self) {
-        let keep = self.source.as_ref().map(|s| s.cell).or(self.structure.as_ref().map(|s| s.cell));
-        let merges = self.engine.merge_adjacent_prose(keep);
-        let empty = self.engine.remove_empty_prose(keep);
+        let keep = self.source.as_ref().map(|s| s.cell);
+        let merges = self.engine.merge_adjacent_text(keep);
+        let empty = self.engine.remove_empty_text(keep.or(self.text_cursor_cell()));
         if merges.is_empty() && empty.is_empty() {
             return;
         }
         // Cursors in a removed empty cell go to the gap it leaves.
         for r in &empty {
             self.map(|q| match q {
-                Pos::Prose { node, .. } if node == r.node => Pos::Gap(r.after),
+                Pos::Text { node, .. } if node == r.cell => Pos::Gap(r.after),
                 Pos::Cell(c) if c == r.cell => Pos::Gap(r.after),
                 q => q,
             });
         }
         for m in &merges {
             self.map(|q| match q {
-                Pos::Prose { node, offset } if node == m.removed_node => Pos::Prose { node: m.into, offset: m.offset + offset },
-                Pos::Cell(c) if c == m.removed => Pos::Prose { node: m.into, offset: m.offset },
+                Pos::Text { node, at } if node == m.removed => {
+                    Pos::Text { node: m.into, at: sw_graph::text::At::new(m.offset + at.offset, at.depth) }
+                }
+                Pos::Cell(c) if c == m.removed => Pos::Text { node: m.into, at: sw_graph::text::At::new(m.offset, 0) },
                 q => q,
             });
         }
         self.refresh();
         self.normalize();
+    }
+
+    /// The text cell of the main cursor (kept even when empty: it is being typed in).
+    fn text_cursor_cell(&self) -> Option<CellId> {
+        match self.cursor() {
+            Some(Pos::Text { node, .. }) => Some(node),
+            _ => None,
+        }
     }
 
     /// Runs an action; returns false when it did not apply (nothing to
@@ -595,6 +659,7 @@ impl Editor {
         match action {
             Action::Seq(xs) => xs.iter().for_each(|a| {
                 self.exec(a, layout);
+                self.sync_reveal();
             }),
             Action::Either(a, b) => return self.exec(a, layout) || self.exec(b, layout),
             Action::Pass => {}
@@ -691,7 +756,7 @@ impl Editor {
                 } else if let Some(cell) = self.structure.as_ref().map(|s| s.cell) {
                     // From the structure to the text of the same cell.
                     self.finish_structure();
-                    if self.engine.cell_index(cell).is_some() {
+                    if self.engine.cell_index(cell).is_some() || self.is_embed(cell) {
                         self.open_cell(cell, true);
                     } else {
                         self.selections.clear();
@@ -760,6 +825,10 @@ impl Editor {
                 let mut crossed = |i: usize| -> Option<char> {
                     let j = if forward { i.checked_add(1).filter(|j| *j < n)? } else { i.checked_sub(1)? };
                     let (a, b) = (&self.view.stops[i], &self.view.stops[j]);
+                    // Places at the same spot (around hidden markers) cross nothing.
+                    if a.block == b.block && a.display == b.display {
+                        return Some(ZERO_WIDTH);
+                    }
                     if a.block != b.block || a.display.abs_diff(b.display) != 1 {
                         return None;
                     }
@@ -772,7 +841,7 @@ impl Editor {
                 while crossed(i).is_some_and(|c| !word(c)) {
                     i = step(i);
                 }
-                while crossed(i).is_some_and(word) {
+                while crossed(i).is_some_and(|c| c == ZERO_WIDTH || word(c)) {
                     i = step(i);
                 }
                 if i == start {
@@ -982,7 +1051,11 @@ impl Editor {
                 Some(Node::Prose(t)) => offset <= t.len() && e.order(p).is_some(),
                 _ => false,
             },
-            Pos::Cell(c) => e.engine.cell_index(c).is_some() && e.order(p).is_some(),
+            Pos::Text { node, at } => {
+                e.engine.text_cell(node).is_some_and(|t| at.offset <= t.text.len() && t.text.is_char_boundary(at.offset))
+                    && e.order(p).is_some()
+            }
+            Pos::Cell(c) => (e.engine.cell_index(c).is_some() || e.is_embed(c)) && e.order(p).is_some(),
             Pos::Gap(after) => after.is_none_or(|c| e.engine.cell_index(c).is_some()) && e.order(p).is_some(),
             Pos::Slot(s) => e.structure.is_some() && e.engine.graph().try_get(slot_node(s)).is_some() && e.order(p).is_some(),
             Pos::Token(o) => e.structure.as_ref().and_then(|s| s.token.as_ref()).is_some_and(|t| o <= t.text.len()),
@@ -1080,7 +1153,7 @@ impl Editor {
                 if self.structure.as_ref().is_some_and(|s| s.cell != c) {
                     self.finish_structure();
                 }
-                if self.engine.cell_index(c).is_some() {
+                if self.engine.cell_index(c).is_some() || self.is_embed(c) {
                     self.open_structure(c, forward);
                 }
             }
@@ -1138,8 +1211,14 @@ impl Editor {
                     q => q,
                 });
             }
+            Pos::Text { node, at } => {
+                if let Some(after) = self.text_insert(node, at, t) {
+                    let here = Pos::Text { node, at };
+                    self.map(|q| if q == here { Pos::Text { node, at: after } } else { q });
+                }
+            }
             Pos::Gap(after) => {
-                // Text started between cells is a new prose cell there.
+                // Text started between cells is a new text cell there.
                 let index = match after {
                     None => 0,
                     Some(c) => match self.engine.cell_index(c) {
@@ -1147,12 +1226,11 @@ impl Editor {
                         None => return,
                     },
                 };
-                if self.engine.insert_items(index, &format!("/*{}*/", sw_syntax::escape_prose(t))).is_err() {
-                    return;
-                }
-                let Some((node, _)) = self.engine.prose_cell(self.engine.items()[index]) else { return };
-                let n = t.len();
-                self.map(|q| if q == p { Pos::Prose { node, offset: n } } else { q });
+                let cell = self.engine.detached(|g| g.add(Node::TextItem(sw_graph::text::RichText::default())));
+                self.engine.insert_cells(index, &[cell]);
+                let start = Pos::Text { node: cell, at: sw_graph::text::At::default() };
+                self.map(|q| if q == p { start } else { q });
+                self.insert_at(start, t);
             }
             Pos::Cell(_) | Pos::Slot(_) | Pos::Token(_) => {}
         }
@@ -1174,6 +1252,12 @@ impl Editor {
                     Pos::Source(o) if o > x => Pos::Source(x),
                     q => q,
                 });
+            }
+            (Pos::Text { node, at: x }, Pos::Text { node: n2, at: y }) if node == n2 => {
+                let (x, y) = if y < x { (y, x) } else { (x, y) };
+                if x.offset < y.offset {
+                    self.text_delete(node, x, y.offset);
+                }
             }
             (Pos::Prose { node, offset: x }, Pos::Prose { node: n2, offset: y }) if node == n2 => {
                 let Some(mut text) = self.prose_text(node) else { return };
@@ -1200,6 +1284,7 @@ impl Editor {
         match (lo, hi) {
             (Pos::Source(_), Pos::Source(_)) => return self.delete_between(lo, hi),
             (Pos::Prose { node: a, .. }, Pos::Prose { node: b, .. }) if a == b => return self.delete_between(lo, hi),
+            (Pos::Text { node: a, .. }, Pos::Text { node: b, .. }) if a == b => return self.delete_between(lo, hi),
             _ => {}
         }
         let (Some(i), Some(j)) = (self.order(lo), self.order(hi)) else { return };
@@ -1223,6 +1308,22 @@ impl Editor {
         }
         for (node, x, y) in ranges {
             self.delete_between(Pos::Prose { node, offset: x }, Pos::Prose { node, offset: y });
+        }
+        // The same for text cells.
+        let mut texts: Vec<(NodeId, sw_graph::text::At, sw_graph::text::At)> = vec![];
+        for st in &self.view.stops[i..=j] {
+            if let Pos::Text { node, at } = st.pos {
+                match texts.iter_mut().find(|r| r.0 == node) {
+                    Some(r) => {
+                        r.1 = r.1.min(at);
+                        r.2 = r.2.max(at);
+                    }
+                    None => texts.push((node, at, at)),
+                }
+            }
+        }
+        for (node, x, y) in texts {
+            self.delete_between(Pos::Text { node, at: x }, Pos::Text { node, at: y });
         }
     }
 
@@ -1277,6 +1378,10 @@ impl Editor {
                     if backward { prev_boundary(&text, offset) } else { next_boundary(&text, offset) }
                         .map(|o| Pos::Prose { node, offset: o })
                 }),
+                Pos::Text { node, at } => {
+                    self.text_delete_at(node, at, backward);
+                    None
+                }
                 Pos::Cell(_) | Pos::Gap(_) | Pos::Slot(_) | Pos::Token(_) => None,
             };
             if let Some(o) = other {
@@ -1290,9 +1395,9 @@ impl Editor {
     // ------------------------------------------------------------ source
 
     fn open_cell(&mut self, cell: CellId, at_start: bool) {
-        let buffer = sw_syntax::print_item(self.engine.graph(), cell);
+        let (buffer, markup) = self.cell_text(cell);
         let offset = if at_start { 0 } else { buffer.len() };
-        self.source = Some(SourceView { cell, buffer, error: None });
+        self.source = Some(SourceView { cell, buffer, error: None, markup });
         self.set_caret(Pos::Source(offset));
         self.refresh();
     }
@@ -1301,9 +1406,13 @@ impl Editor {
     fn open_source(&mut self) {
         let Some(p) = self.cursor() else { return };
         let Some(cell) = self.cell_of(p) else { return };
-        let buffer = sw_syntax::print_item(self.engine.graph(), cell);
+        let (buffer, markup) = self.cell_text(cell);
         // Keep the cursor at the same text when it was inside a prose literal.
         let offset = match p {
+            Pos::Text { node, at } => self.engine.text_cell(node).map(|t| {
+                let (before, _) = markup::split_rich(t, at.offset);
+                sw_syntax::markup::print_rich(self.engine.graph(), &before).len().min(buffer.len())
+            }),
             Pos::Prose { node, offset } => self.prose_text(node).and_then(|text| {
                 let literal = format!("/*{}*/", sw_syntax::escape_prose(&text));
                 let at = buffer.find(&literal)?;
@@ -1311,7 +1420,7 @@ impl Editor {
             }),
             _ => None,
         };
-        self.source = Some(SourceView { cell, buffer, error: None });
+        self.source = Some(SourceView { cell, buffer, error: None, markup });
         self.set_caret(Pos::Source(offset.unwrap_or(0)));
         self.refresh();
     }
@@ -1324,7 +1433,7 @@ impl Editor {
         self.finish_source();
         self.refresh();
         // The cursor goes right after the cell (or where it was, if removed).
-        let after = if self.engine.cell_index(cell).is_some() { Some(cell) } else { prev };
+        let after = if self.engine.cell_index(cell).is_some() || self.is_embed(cell) { Some(cell) } else { prev };
         let p = self.after_cell(after);
         match p.filter(|p| self.order(*p).is_some()) {
             Some(p) => self.set_caret(p),
@@ -1336,19 +1445,26 @@ impl Editor {
     /// start of the prose that follows, the end of the cell if it is prose,
     /// or else the gap between cells.
     fn after_cell(&self, cell: Option<CellId>) -> Option<Pos> {
+        use sw_graph::text::At;
+        // Code embedded in text: right after it.
+        if let Some(c) = cell
+            && self.engine.cell_index(c).is_none()
+        {
+            return self.after_embed(c);
+        }
         let next = match cell {
             None => 0,
             Some(c) => self.engine.cell_index(c)? + 1,
         };
         if let Some(&n) = self.engine.items().get(next)
-            && let Some((node, _)) = self.engine.prose_cell(n)
+            && self.engine.text_cell(n).is_some()
         {
-            return Some(Pos::Prose { node, offset: 0 });
+            return Some(Pos::Text { node: n, at: At::default() });
         }
         if let Some(c) = cell
-            && let Some((node, text)) = self.engine.prose_cell(c)
+            && let Some(t) = self.engine.text_cell(c)
         {
-            return Some(Pos::Prose { node, offset: text.len() });
+            return Some(Pos::Text { node: c, at: At::new(t.text.len(), 0) });
         }
         Some(Pos::Gap(cell))
     }
@@ -1363,6 +1479,8 @@ impl Editor {
         if src.buffer.trim().is_empty() {
             if let Some(i) = self.engine.cell_index(src.cell) {
                 let _ = self.engine.remove_item(i);
+            } else {
+                self.remove_embed(src.cell);
             }
         } else if src.error.is_some() {
             self.status = "the source did not parse; the last valid version was kept".into();
@@ -1370,15 +1488,62 @@ impl Editor {
         Some(src.cell)
     }
 
+    /// The text of a cell for its source: formatted text with its markup,
+    /// anything else as code; and whether it is markup.
+    fn cell_text(&self, cell: CellId) -> (String, bool) {
+        let g = self.engine.graph();
+        match g.get(cell) {
+            Node::TextItem(_) => (sw_syntax::markup::markup_text(g, cell), true),
+            n if !n.is_item() => (sw_syntax::print_node(g, cell), false),
+            _ => (sw_syntax::print_item(g, cell), false),
+        }
+    }
+
     /// Applies the source buffer to its cell when it parses.
     fn reparse(&mut self) {
         let Some(src) = self.source.as_mut() else { return };
         let Some(index) = self.engine.cell_index(src.cell) else {
-            self.source = None;
+            // Code embedded in text: an expression.
+            let cell = src.cell;
+            let buffer = src.buffer.clone();
+            if !self.is_embed(cell) {
+                self.source = None;
+                return self.refresh();
+            }
+            let error = if buffer.trim().is_empty() {
+                Some("empty (closing the source removes it)".to_string())
+            } else {
+                match self.engine.detached(|g| sw_syntax::parse_expr(g, &buffer)) {
+                    Ok(e) => {
+                        let edit = self.engine.graph().replace_with(cell, e);
+                        self.engine.apply(edit);
+                        None
+                    }
+                    Err(e) => Some(e.to_string()),
+                }
+            };
+            if let Some(src) = self.source.as_mut() {
+                src.error = error;
+            }
             return self.refresh();
         };
         if src.buffer.trim().is_empty() {
             src.error = Some("empty (closing the source removes the cell)".into());
+        } else if src.markup {
+            let buffer = src.buffer.clone();
+            let parsed = self.engine.detached(|g| sw_syntax::markup::parse_document_items(g, &buffer));
+            let error = match parsed.as_deref() {
+                Ok([item]) => {
+                    let edit = self.engine.graph().replace_with(self.engine.items()[index], *item);
+                    self.engine.apply(edit);
+                    None
+                }
+                Ok(_) => Some("this text is more than one piece of formatted text".to_string()),
+                Err(e) => Some(e.to_string()),
+            };
+            if let Some(src) = self.source.as_mut() {
+                src.error = error;
+            }
         } else {
             match self.engine.set_item(index, &src.buffer) {
                 Ok(()) => src.error = None,
@@ -1391,13 +1556,13 @@ impl Editor {
     /// After undo/redo the open buffer shows the cell as it now is.
     fn resync_source(&mut self) {
         let Some(src) = &self.source else { return };
-        if self.engine.cell_index(src.cell).is_none() {
+        if self.engine.cell_index(src.cell).is_none() && !self.is_embed(src.cell) {
             self.source = None;
             return;
         }
-        let buffer = sw_syntax::print_item(self.engine.graph(), src.cell);
+        let (buffer, markup) = self.cell_text(src.cell);
         let len = buffer.len();
-        self.source = Some(SourceView { cell: src.cell, buffer, error: None });
+        self.source = Some(SourceView { cell: src.cell, buffer, error: None, markup });
         self.map(|q| match q {
             Pos::Source(o) => Pos::Source(o.min(len)),
             q => q,
@@ -1447,23 +1612,30 @@ impl Editor {
         true
     }
 
-    /// Keeps the code of the cell under the cursor shown while it is not
-    /// edited, or stops showing it.
+    /// Sets the cells of code whose code is hidden (only their result shows).
+    pub fn set_hidden_code(&mut self, cells: Vec<CellId>) {
+        self.hidden_code = cells;
+        self.refresh();
+        self.normalize();
+    }
+
+    /// Hides the code of the cell under the cursor while it is not edited
+    /// (only its result shows), or shows it again.
     fn toggle_code(&mut self) -> bool {
         let cell = match (self.source.as_ref(), self.structure.as_ref()) {
             (Some(s), _) => Some(s.cell),
             (_, Some(s)) => Some(s.cell),
             _ => self.cursor().and_then(|p| self.cell_of(p)),
         };
-        let Some(cell) = cell.filter(|c| self.engine.prose_cell(*c).is_none()) else {
+        let Some(cell) = cell.filter(|c| self.engine.text_cell(*c).is_none() && self.engine.cell_index(*c).is_some()) else {
             self.status = "there is no code here".into();
             return false;
         };
-        match self.shown_code.iter().position(|c| *c == cell) {
+        match self.hidden_code.iter().position(|c| *c == cell) {
             Some(i) => {
-                self.shown_code.remove(i);
+                self.hidden_code.remove(i);
             }
-            None => self.shown_code.push(cell),
+            None => self.hidden_code.push(cell),
         }
         self.refresh();
         self.normalize();
@@ -1480,29 +1652,26 @@ impl Editor {
             Some(Pos::Gap(after)) => Some(after),
             _ => None,
         };
-        // Inside the text of a prose cell, the text is split there and the
-        // code goes between its two halves.
+        // Inside the text of a text cell, the text is split there and the
+        // code goes between its two halves (at its start, before it).
         if self.source.is_none()
             && self.structure.is_none()
-            && let Some(Pos::Prose { node, offset }) = self.cursor()
-            && let Some(cell) = anchor_cell
-            && self.engine.prose_cell(cell).is_some_and(|(n, _)| n == node)
-            && let Some(text) = self.prose_text(node)
-            && offset > 0
-            && offset < text.len()
-            && let Some(index) = self.engine.cell_index(cell)
+            && let Some(Pos::Text { node, at }) = self.cursor()
+            && let Some(t) = self.engine.text_cell(node)
+            && at.offset < t.text.len()
         {
-            let (before, after) = (text[..offset].to_string(), text[offset..].to_string());
-            self.engine.apply(Edit::Replace { id: node, node: Node::Prose(before) });
-            let (hole_cell, rest) = self.engine.detached(|g| {
-                let h = g.add(Node::Hole);
-                let hc = g.add(Node::ExprItem(h));
-                let p = g.add(Node::Prose(after));
-                (hc, g.add(Node::ExprItem(p)))
-            });
-            self.engine.insert_cells(index + 1, &[hole_cell, rest]);
-            let Node::ExprItem(hole) = *self.engine.graph().get(hole_cell) else { return };
-            self.structure = Some(StructView { cell: hole_cell, token: None, edge: None });
+            let cell = if at.offset == 0 {
+                let Some(index) = self.engine.cell_index(node) else { return };
+                if self.engine.insert_items(index, "?;").is_err() {
+                    return;
+                }
+                self.engine.items()[index]
+            } else {
+                let Some(cell) = self.split_text(node, at.offset, "?;") else { return };
+                cell
+            };
+            let Node::ExprItem(hole) = *self.engine.graph().get(cell) else { return };
+            self.structure = Some(StructView { cell, token: None, edge: None });
             self.set_caret(Pos::Slot(Slot::Node(hole)));
             self.refresh();
             return;
@@ -1556,6 +1725,9 @@ impl Editor {
             let _ = self.engine.remove_item(i);
         }
         self.map(|q| if is_structural(q) { Pos::Cell(sv.cell) } else { q });
+        if self.is_embed(sv.cell) && matches!(self.engine.graph().get(sv.cell), Node::Hole) {
+            self.remove_embed(sv.cell);
+        }
         Some(sv.cell)
     }
 
@@ -1563,7 +1735,7 @@ impl Editor {
     /// in it.
     fn resync_structure(&mut self) {
         let Some(cell) = self.structure.as_ref().map(|s| s.cell) else { return };
-        if self.engine.cell_index(cell).is_none() {
+        if self.engine.cell_index(cell).is_none() && !self.is_embed(cell) {
             self.structure = None;
             self.refresh();
             return;
@@ -1866,7 +2038,15 @@ impl Editor {
         let cell_hole = matches!(g.get(cell), Node::ExprItem(e) if slot == Slot::Node(*e) && structure::is_hole(g, slot));
         if slot == Slot::Node(cell) || cell_hole {
             // The whole cell, or the hole that is all of it: remove the cell.
-            let Some(i) = self.engine.cell_index(cell) else { return };
+            let Some(i) = self.engine.cell_index(cell) else {
+                // Code embedded in text goes away, the cursor where it was.
+                self.structure = None;
+                self.map(|q| if is_structural(q) { Pos::Cell(cell) } else { q });
+                self.remove_embed(cell);
+                self.refresh();
+                self.normalize();
+                return;
+            };
             self.structure = None;
             let prev = i.checked_sub(1).map(|j| self.engine.items()[j]);
             let _ = self.engine.remove_item(i);
@@ -1919,7 +2099,13 @@ impl Editor {
             return false;
         }
         self.suggestion = 0;
-        if e.prose { self.expand_prose(&e) } else { self.expand_code(&e) }
+        if e.markup {
+            self.expand_markup(&e)
+        } else if e.prose {
+            self.expand_prose(&e)
+        } else {
+            self.expand_code(&e)
+        }
     }
 
     /// Replaces the word typed before the caret with the expansion. With
@@ -1990,14 +2176,16 @@ impl Editor {
         true
     }
 
-    /// Replaces `\word` before the caret with the expansion: in a prose cell
-    /// the cell is split around it, in prose inside code the text becomes a
-    /// `cat` of the text before, the expansion and the text after.
+    /// Replaces `\word` before the caret with the expansion: in the text of
+    /// the document see [`Editor::expand_in_text`]; in prose inside code the
+    /// text becomes a `cat` of the text before, the expansion and the text after.
     fn expand_prose(&mut self, e: &Expansion) -> bool {
+        if let Some(Pos::Text { node, at }) = self.cursor() {
+            return self.expand_in_text(e, node, at);
+        }
         let Some(Pos::Prose { node, offset }) = self.cursor() else { return false };
         let Some((word, true)) = self.typed_word() else { return false };
         let Some(text) = self.prose_text(node) else { return false };
-        let Some(cell) = self.engine.graph().cell_of(self.engine.doc(), node) else { return false };
         let start = offset - word.len() - 1;
         let (before, after) = (text[..start].to_string(), text[offset..].to_string());
         let item = match self.engine.detached(|g| sw_syntax::parse_item(g, &e.template)) {
@@ -2007,20 +2195,9 @@ impl Editor {
                 return true;
             }
         };
-        let pure = self.engine.prose_cell(cell).is_some_and(|(n, _)| n == node);
-        let target = if pure {
-            let Some(index) = self.engine.cell_index(cell) else { return false };
-            self.engine.apply(Edit::Replace { id: node, node: Node::Prose(before) });
-            let mut cells = vec![item];
-            if !after.is_empty() {
-                cells.push(self.engine.detached(|g| {
-                    let p = g.add(Node::Prose(after));
-                    g.add(Node::ExprItem(p))
-                }));
-            }
-            self.engine.insert_cells(index + 1, &cells);
-            item
-        } else {
+        // Prose in code: the text becomes a `cat` of the text before, the
+        // expansion and the text after.
+        let target = {
             let Node::ExprItem(expr) = *self.engine.graph().get(item) else {
                 self.status = format!("expansion `{}` is not an expression: it cannot go inside code", e.name);
                 return true;
@@ -2061,6 +2238,51 @@ impl Editor {
         true
     }
 
+    /// `\word` expanded in text: an expression is embedded there, anything
+    /// else (a definition) goes in a cell of its own, the text split around it.
+    fn expand_in_text(&mut self, e: &Expansion, node: NodeId, at: sw_graph::text::At) -> bool {
+        use sw_graph::text::At;
+        let Some((word, true)) = self.typed_word() else { return false };
+        let start = at.offset - word.len() - 1;
+        let item = match self.engine.detached(|g| sw_syntax::parse_item(g, &e.template)) {
+            Ok(item) => item,
+            Err(err) => {
+                self.status = format!("expansion `{}`: {}", e.name, err.message);
+                return true;
+            }
+        };
+        self.text_delete(node, At::new(start, 0), at.offset);
+        let unit = match *self.engine.graph().get(item) {
+            Node::ExprItem(expr) => {
+                self.edit_text(node, |t| t.insert_embed(At::new(start, 0), expr).1);
+                expr
+            }
+            _ => match self.split_text(node, start, &e.template) {
+                Some(cell) => cell,
+                None => return false,
+            },
+        };
+        self.refresh();
+        let g = self.engine.graph();
+        if let Some(p) = structure::first_empty_prose(g, unit) {
+            self.set_caret(Pos::Prose { node: p, offset: 0 });
+        } else if let Some(hole) = structure::first_hole(g, unit) {
+            self.structure = Some(StructView { cell: unit, token: None, edge: None });
+            self.set_caret(Pos::Slot(hole));
+        } else if let Some(p) = self.after_cell(Some(unit)) {
+            self.set_caret(p);
+        }
+        self.refresh();
+        self.normalize();
+        true
+    }
+
+    /// Whether a node is code embedded in text.
+    fn is_embed(&self, n: NodeId) -> bool {
+        let g = self.engine.graph();
+        g.try_get(n).is_some() && g.parent(n).is_some_and(|p| matches!(g.get(p), Node::TextItem(_)))
+    }
+
     /// Selects the node enclosing the selected slot.
     fn select_parent(&mut self) -> bool {
         let Some(cell) = self.structure.as_ref().map(|s| s.cell) else { return false };
@@ -2081,6 +2303,11 @@ impl Editor {
     /// Replaces the call enclosing the cursor with its argument that holds
     /// the cursor (`italic(/*x*/)` becomes `/*x*/`).
     fn unwrap(&mut self) -> bool {
+        if self.unwrap_markup() {
+            self.refresh();
+            self.normalize();
+            return true;
+        }
         if matches!(self.cursor(), Some(Pos::Token(_))) {
             self.commit_token();
             self.refresh();

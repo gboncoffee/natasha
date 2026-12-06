@@ -1,8 +1,9 @@
 # The Software
 
 A spiritual successor of Emacs: not a text editor, not a Lisp interpreter, but an
-editor/interpreter of *live hypertext documents*. A document mixes prose and code
-(literate programming); the code formats the document, defines key bindings and
+editor/interpreter of *live hypertext documents*. A document is text with
+markup, like Org or Markdown, where code lives in blocks and inside the text
+(literate programming); the code computes content, defines key bindings and
 buttons, and can manipulate code itself. The document is evaluated continuously
 while it is edited, recomputing only what an edit affects.
 
@@ -10,20 +11,22 @@ This repository contains the language core and a first WYSIWYG window.
 
 ## Example
 
-```
-title(1, /*O Software*/); /*
-O */; italic(/*software*/); /* quer automatizar tudo.*/
+````
+# O Software
 
+O /software/ quer automatizar tudo, como `show_inline(2 + 2)` coisas.
+```
 key("F5", command("echo hello world", ""));
 button("Say hello world", command("echo hello world", ""));
 ```
+````
 
 renders as
 
 ```markdown
 # O Software
 
-O *software* quer automatizar tudo.
+O *software* quer automatizar tudo, como 4 coisas.
 ```
 
 with key `F5` and a button "Say hello world" bound to running `echo hello world`.
@@ -56,11 +59,23 @@ handler; the editor's names are not in scope. A document that starts with
 the `#no_editor` directive gets none of it, and binds everything itself.
 [`examples/editor.sw`](examples/editor.sw) explains itself. In the window:
 
-* prose is edited in place and shown like in a plain text editor with a
-  proportional font (as org-mode with `variable-pitch-mode`): newlines and
-  spaces are kept, long lines wrap;
-* code shows as its result: computed text (blue), outputs, or gray chips for
-  cells without visible content;
+* text is edited in place, as in a plain text editor with a proportional
+  font (as org-mode with `variable-pitch-mode`): newlines and spaces are kept,
+  long lines wrap. All the text between two blocks of code is one piece of
+  text, whatever its formatting: moving, selecting, deleting words or lines
+  and several cursors go through bold text, titles and lists as through plain
+  text;
+* formatted text shows formatted, its markup hidden: titles larger, bold and
+  italic text as such, list items with a bullet, their number or a box. The
+  markers (`*`, `/`, `# `, `- `…) show only while the cursor is on them (inside
+  a span or right next to it, anywhere on a formatted line), and deleting one
+  (Backspace right after it, Delete right before it) removes the formatting
+  (see [Formatting text](#formatting-text));
+* the code of blocks shows open by default: each cell's code, and below it
+  its result (computed text in blue, or an output); code hidden with
+  `toggle_code()` shows only as its result, or as a gray chip for a cell
+  without visible content. Code inside the text is part of it, as an
+  image is in a word processor: the cursor steps over it, and onto it;
 * putting the cursor on code (moving onto it or clicking it) opens the cell's
   *structure* in place: the graph itself is edited, slot by slot (see
   [Structural editing](#structural-editing)). While it is edited, an
@@ -72,16 +87,17 @@ the `#no_editor` directive gets none of it, and binds everything itself.
   and, when it parses, replaces the cell and re-evaluates the document live; one
   that does not parse keeps the last valid version, and an empty one removes its
   cell. Used again, it closes the text on the spot, putting the cursor right after
-  the cell (at the start of the prose that follows, or in the gap between cells,
-  where typing starts new prose) (`Ctrl+E` in the example);
-* the cursor can also stop between two cells that are not prose (and before
-  the first or after the last one): typing there creates a new prose cell in
-  that place. Between cells shown as blocks the gap is an empty line;
-* the document's `toggle_code()` action keeps the code of the cell under the
-  cursor shown while it is not being edited, above its result (the code of a
-  definition takes the place of its chip); used again, the cell shows only its
-  result again. This lasts while the document is open, it is not saved
-  (`Ctrl+Shift+E` in the example);
+  the cell (at the start of the text that follows, or in the gap between cells,
+  where typing starts new text) (`Ctrl+E` in the example). On text, it opens the
+  whole text with its markup;
+* the cursor can also stop between two cells of code (and before the first or
+  after the last one): typing there starts new text in that place. Between
+  cells shown as blocks the gap is an empty line. Text left empty stays while
+  the cursor is in it, and goes away when it leaves;
+* the document's `toggle_code()` action hides the code of the cell under the
+  cursor while it is not being edited (only its result shows, a chip for a
+  definition); used again, its code shows again. This lasts while the
+  document is open, it is not saved (`Ctrl+Shift+E` in the example);
 * there can be several cursors, each possibly selecting text; typing,
   deleting and moving apply to all of them, and one action undoes as one step;
 * if the cell holding the key bindings breaks, its last valid bindings stay
@@ -159,14 +175,15 @@ its own until they are filled, and errors stay local.
   new cell after the selected one), and `new_code_cell()` starts a cell as a hole
   (in the middle of a text, the text is split there and the cell goes between
   its halves).
-* In **prose**, expansions are typed after a backslash: `\it` offers the prose
-  expansion `it`, and expanding it splits the text at the cursor around the
-  template (`/*ab*/ italic(/*|*/) /*cd*/`, the cursor in its first empty prose
-  literal, or else its first hole). Inside prose that is part of code
+* In **prose**, code expansions are typed after a backslash: `\let` offers the
+  prose expansion `let`, and expanding it splits the text at the cursor around
+  the template (`/*ab*/ let ? = ? /*cd*/`, the cursor in its first hole, or
+  else its first empty prose literal). Inside prose that is part of code
   (`title(1, /*…*/)`) the text becomes `cat([/*before*/, template, /*after*/])`.
-* `unwrap()` replaces the call enclosing the cursor with its argument holding
-  it: italic text becomes plain again (and merges with the prose around it),
-  `f(g(x))` with `g(x)` selected becomes `g(x)`.
+* `unwrap()` removes the formatting around the cursor in formatted text
+  (italic text becomes plain again, and merges with the text around it);
+  in code it replaces the call enclosing the cursor with its argument holding
+  it: `f(g(x))` with `g(x)` selected becomes `g(x)`.
 * `either(a, b)` runs `b` when `a` does not apply, so one key can expand when
   there is something to expand and do something else otherwise
   (`key("Tab", either(expand(), insert("  ")))`).
@@ -175,15 +192,48 @@ Expansions are items, like keys:
 
 ```
 expansion("if", "if ? then ? else ?");
-prose_expansion("it", "italic(/**/)");
+prose_expansion("let", "let ? = ?");
+markup("*", "bold");
 ```
 
 `std/editor` defines a set of them (definitions, functions, conditionals,
-`match`, operators, lists…; `\it`, `\bf`, `\u`, `\st`, `\code`, `\title`, `\section`…,
-and `\cell`, `\let`, `\fn`, `\key`, `\button`, which start code right where
-the cursor is in the text) and
+`match`, operators, lists…; the markup of the text; and `\let`, `\fn`,
+`\key`, `\button`, which start code right where the cursor is in the text) and
 binds the arrows (the tree), `Tab` (expand), `Ctrl+N`/`Ctrl+P` (choose), `Ctrl+Up` (select the
 parent), `Alt+Enter` (add an element) and `Ctrl+U` (unwrap).
+
+### Formatting text
+
+The text is formatted by markup, the same in the window as in the file (see
+[Documents](#documents)), but typing a marker does not format anything by
+itself: the document's `markup(marker, kind)` items offer it as an expansion
+where it can apply, and `expand()` (`Tab`) accepts it. `std/editor` offers:
+
+| Typed | Where | Tab gives |
+|---|---|---|
+| `*`, `/` | anywhere in the text (not inside a span of the same kind) | an empty bold or italic span, the cursor inside |
+| `` ` `` | anywhere in the text | code there (a hole) |
+| ```` ``` ```` | alone at the start of a line | code there, as a block |
+| `#`… `######` | alone at the start of a line | the line becomes a title of that level |
+| `-`, `1.`, `[` (or `- [`) | alone at the start of a line (indented by two spaces per level) | the line becomes a list item, numbered item or checklist item |
+
+The kinds are `bold`, `italic`, `code`, `block`, `heading`, `bullet`,
+`numbered` and `check`. Not expanded, a marker is plain text (escaped in the
+file: `\*`, `\/`). Deleting a marker removes its
+formatting, keeping the text: Backspace right after an opening marker or a
+closing one, Delete right before them, Backspace at the start of a formatted
+line. `Enter` in a list item starts the next one (numbered one more, its box
+empty), and in an empty item ends the list; in a title it goes on in plain
+text, and in a span it closes the span and opens it again on the new line.
+`toggle_source()` on text opens it with its markup (`*bold*`, `# Title`),
+reparsed as it is typed.
+
+Formatting is not made of pieces of text but of ranges over one text, so
+where a span starts or ends there are several places for the cursor: `a |*b*`
+is outside the span and `a *|b*` inside it, the same character of the text.
+Moving right from inside a span, the cursor stops before its closing marker
+and then after it; moving left from after it, the other way around. Text
+typed before a closing marker goes in the span, after it outside.
 
 Code is colored by what each piece is: keywords, names being defined, names
 used, constructors and types, constants, strings, prose, operators and holes.
@@ -241,7 +291,7 @@ are prefixes in the order `Ctrl+`, `Alt+`, `Shift+` (`"Ctrl+Shift+Z"`).
 | Crate | Role |
 |---|---|
 | `sw-graph` | The program graph: an arena of nodes with stable `NodeId`s. Every change is an invertible `Edit` (undo/redo). |
-| `sw-syntax` | The textual format, only a view/serialization of the graph: parser and canonical printer (round trip). |
+| `sw-syntax` | The textual format, only a view/serialization of the graph: the document's markup (`markup.rs`) around the code's parser and canonical printer (round trip). |
 | `sw-core` | Name resolution, Hindley-Milner type checking, the VM, macros, modules (`module.rs`; the standard library is in `lib/sw/std/`) and the incremental engine. |
 | `sw-editor` | Editing kernel independent of any GUI: the view (styled blocks plus cursor stops mapped to graph positions), multiple selections kept valid across edits, dispatch of events to the document's handlers and bindings, and the execution of editing actions. |
 | `sw-text` | The typographic stack, independent of any GUI: fontconfig (loaded at run time) matches fonts, finds a fallback font for every character the requested one lacks and dictates rendering options; HarfRust shapes; UAX #14 line breaking and grapheme clusters give lines and cursor positions; FreeType hints and rasterizes. |
@@ -298,15 +348,58 @@ Errors are local: a broken cell only blocks the cells that depend on it.
 
 ## Language
 
-### Lexical structure
+### Documents
 
-* `/* ... */` is a **prose literal** of type `Inline` (rich text). Inside it, `\`
+A document (a `.sw` file) is text with markup, like Org or Markdown:
+
+````
+# A title
+
+Text with *bold*, /italic/ and /nested *bold*/ spans, and code inside the
+text: the factorial of 5 is `show_inline(fact(5))`.
+
+- an item
+  1. a numbered item, indented
+- [ ] a checklist item
+- [X] a done one
+```
+let rec fact = fn(n) if n == 0 then 1 else n * fact(n - 1) end;
+key("F5", command("date", ""));
+```
+````
+
+* Lines starting with `#` to `######` and a space are titles; lines starting
+  with `- `, `n. `, `- [ ] ` or `- [X] ` (after two spaces per level of
+  indentation) are list items. A formatted line ends at its line break.
+* `*` and `/` are always markup: each one opens a bold or italic span,
+  anywhere (in the middle of a word too: `pala*vra*`), closed by the next same
+  marker on its line. In text they are always escaped (`std\/editor.sw`,
+  `2 \* 3`); a marker that does not close its span on its line is read as
+  text.
+* Code is between backquotes inside the text (an expression, computed there,
+  even inside a title, a list item or a span, and shown as `show_inline`
+  shows its value: rich text as it is, text as its characters, anything else
+  as it is written: `` `1 + 1` `` shows `2`; the keys, buttons and other
+  items it makes are the document's, as from a block) and in blocks between lines of
+  three backquotes (any items: definitions, keys, expressions shown as blocks).
+* `\` makes the next character plain text (`\*`, `` \` ``, `\\`).
+* Everything else is prose, kept as written. The line breaks before and
+  after a block of code are the block's.
+
+The document is made of cells (the top-level items): the text between two
+blocks of code is one cell (`TextItem`: a string, its formatting as ranges
+over it, and the code inside it, see `sw_graph::text`), and each item of a
+block of code is a cell. Each piece of code inside the text is evaluated on
+its own: typing in the text does not evaluate it again, and an error in it
+shows there, leaving the text around it as it is. `sw fmt` prints the
+canonical text, escaping only what would be read as markup.
+
+### Lexical structure (code)
+
+* Inside code, `/* ... */` is a **prose literal** of type `Inline` (rich text). Inside it, `\`
   escapes the next character (`\*/`). Its text is kept exactly as written:
   spaces and newlines are shown as they are (there are no paragraphs, only
-  lines, wrapped when too long). Two pure prose cells never follow each other:
-  when an edit (or a loaded file) would leave them adjacent, they are merged
-  into one. A prose cell left without any text is removed (the cursor stays in
-  the gap between cells it leaves).
+  lines, wrapped when too long). It is edited in place too.
 * `"..."` is a `Text` literal; integers are `Int`; `true`/`false` are `Bool`.
   Text is a sequence of characters (Unicode scalar values, stored as UTF-32):
   lengths and indices count characters.
@@ -356,8 +449,10 @@ quote { e }    splice { e }
 Expression cells produce document content according to their value:
 
 * `Inline` is appended to the current run of text;
-* `Block` (from `paragraph`, and so `title`) ends the run of text and adds a block;
-* `Item` (from `key`, `button`, `on_event`, `expansion`, `prose_expansion`)
+* `Block` (from `paragraph`, `heading` and so `title`, and from a title or a
+  list item in the text) ends the run of text and adds a block;
+* formatted spans are rich text: `*x*` is `bold(x)`, `/x/` is `italic(x)`;
+* `Item` (from `key`, `button`, `on_event`, `expansion`, `prose_expansion`, `markup`)
   declares an interface binding;
 * a non-empty `List` of those adds each element;
 * `()` adds nothing; any other value is shown as an output block (`3 : Int`).
@@ -368,6 +463,7 @@ actions when the user presses the key or button.
 | Builtin | Type |
 |---|---|
 | `paragraph` | `Inline -> Block` |
+| `heading` | `(Int, Inline) -> Block` (a title of a level, 1 to 6; `title` in the prelude) |
 | `text` | `Text -> Inline` |
 | `cat` | `List<Inline> -> Inline` |
 | `font` | `(Text, Inline) -> Inline` (an installed font family, by name) |
@@ -396,6 +492,7 @@ actions when the user presses the key or button.
 | `select_parent`, `unwrap`, `add_sibling` | `() -> Action` |
 | `either` | `(Action, Action) -> Action` (the second when the first does not apply) |
 | `expansion`, `prose_expansion` | `(Text, Text) -> Item` (name, template with `?` holes) |
+| `markup` | `(Text, Text) -> Item` (a marker typed in the text, and the kind of markup it offers: see [Formatting text](#formatting-text)) |
 | `int_to_text` | `Int -> Text` |
 | `chars` | `Text -> List<Text>` |
 | `show` | `a -> Text` (any value, as source-like text) |
@@ -455,12 +552,14 @@ format. Backends are written in the language; the content they get is data:
 ```
 type Attr    = Font(Text) | Size(Int) | Italic | Bold | Underline | Strike | Color(Text) | Background(Text)
 type Rich    = Plain(Text) | Styled(Attr, List<Rich>)
-type Content = Paragraph(List<Rich>) | Output(Text, Text) | Error(Text)
+type Content = Paragraph(List<Rich>) | Heading(Int, List<Rich>)
+             | Item(Int, Text, List<Rich>)   // indentation, marker (-, 1., [ ], [X]), text
+             | Output(Text, Text) | Error(Text)
 ```
 
 `std/hypertext/render` has two: `markdown` and `html`. In both, a line break
 in text is an explicit line break, and a blank line (two or more line breaks)
-starts a new paragraph; titles are recognized by their size (`title_size`).
+starts a new paragraph; titles and list items are blocks of their own.
 Markdown keeps bold, italic, strikethrough, underline (as `<u>`) and text in
 the monospace family (as code); HTML keeps every attribute.
 

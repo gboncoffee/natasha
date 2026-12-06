@@ -73,7 +73,7 @@ fn content_is_data() {
     let content = e.document().content_value().to_string();
     assert_eq!(
         content,
-        "[Paragraph([Styled(Size(24), [Styled(Bold, [Plain(\"T\")])])]), \
+        "[Heading(1, [Plain(\"T\")]), \
          Paragraph([Plain(\"x\"), Styled(Underline, [Plain(\"y\")])]), Output(\"2\", \"Int\")]"
     );
     assert_eq!(last("let hypertext = import \"std/hypertext\"; hypertext.rich(color(\"#AbCdEf\", /*c*/))"), "[Styled(Color(\"#abcdef\"), [Plain(\"c\")])]");
@@ -83,8 +83,8 @@ fn content_is_data() {
 fn any_function_of_the_content_is_a_backend() {
     let dir = std::env::temp_dir().join(format!("sw-render-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("backends.sw"), "let count = fn(content) int_to_text(length(content)) end;").unwrap();
-    std::fs::write(dir.join("doc.sw"), "/*a*/ 1; /*b*/").unwrap();
+    std::fs::write(dir.join("backends.sw"), fenced("let count = fn(content) int_to_text(length(content)) end;")).unwrap();
+    std::fs::write(dir.join("doc.sw"), fenced("/*a*/ 1; /*b*/")).unwrap();
     let e = sw_core::Engine::open(&dir.join("doc.sw")).unwrap();
     assert_eq!(&*e.export_with("./backends.count").unwrap(), "3");
     assert!(e.export_with("./backends.missing").is_err());

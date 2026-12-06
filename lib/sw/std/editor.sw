@@ -1,10 +1,15 @@
-/*The editor: the keys and the mouse handler that make a document editable. Every document being edited gets them, as if it imported this module before anything else (its keys can be redefined after, and its own event handlers come before the editor's), unless it starts with the #no_editor directive.*/
-
-/*Every printable character inserts itself.*/
+The editor: the keys and the mouse handler that make a document editable. Every document being edited gets them, as if it imported this module before anything else (its keys can be redefined after, and its own event handlers come before the editor's), unless it starts with the #no_editor directive.Every printable character inserts itself.
+```
 let printable = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 .,;:!?'\"()[]{}<>-_+=*/\\|@#$%&^~`áàâãéêíóôõúüçÁÀÂÃÉÊÍÓÔÕÚÜÇ";
-let typing = map(fn(c) key(c, insert(c)) end, chars(printable));
-
-/*Editing, moving, selecting (Shift), several cursors (Alt+Up, Alt+Down, Escape), undo, saving and opening sources (Ctrl+E), keeping the code of a cell shown while it is not edited (Ctrl+Shift+E). Ctrl with the arrows moves by words, Ctrl+Backspace and Ctrl+Delete delete them; Ctrl+A selects everything and Ctrl+L the line, Ctrl+Shift+K deletes the line; Ctrl+C, Ctrl+X and Ctrl+V copy, cut and paste; Alt+Left goes back to the document this one was visited from.*/
+let typing = map(
+  fn(c)
+    key(c, insert(c))
+  end,
+  chars(printable)
+);
+```
+Editing, moving, selecting (Shift), several cursors (Alt+Up, Alt+Down, Escape), undo, saving and opening sources (Ctrl+E), hiding the code of a cell while it is not edited, only its result showing (Ctrl+Shift+E). Ctrl with the arrows moves by words, Ctrl+Backspace and Ctrl+Delete delete them; Ctrl+A selects everything and Ctrl+L the line, Ctrl+Shift+K deletes the line; Ctrl+C, Ctrl+X and Ctrl+V copy, cut and paste; Alt+Left goes back to the document this one was visited from.
+```
 let keys = [
   key("Enter", insert("\n")),
   key("Tab", either(expand(), either(next_hole(), insert("  ")))),
@@ -51,15 +56,21 @@ let keys = [
   key("Ctrl+Delete", seq([extend(WordRight), delete_forward()])),
   key("Ctrl+A", seq([move(DocStart), extend(DocEnd)])),
   key("Ctrl+L", seq([move(LineStart), extend(LineEnd)])),
-  key("Ctrl+Shift+K", seq([move(LineStart), extend(LineEnd), delete_backward(), delete_backward()])),
+  key(
+    "Ctrl+Shift+K",
+    seq(
+      [move(LineStart), extend(LineEnd), delete_backward(), delete_backward()]
+    )
+  ),
   key("Ctrl+C", copy()),
   key("Ctrl+X", cut()),
   key("Ctrl+V", paste()),
   key("Shift+Insert", paste()),
   key("Alt+Left", return())
 ];
-
-/*Structural editing. Code is edited as a tree: in an open cell the cursor selects a slot (a name, a value, a hole shown as ?). The arrows move through the tree: Left and Right to siblings (past the first or the last one, to the parent), Up to the parent and Down to the first child; from the cell itself they leave it. On an expression Right first stops right after it and Left right before it: what is typed there goes with the expression (f(x), then + and Tab right after it, gives f(x) + ?; * and Tab right before it gives ? * f(x)). What is typed fills the slot as it is typed (the cell is evaluated live), and is committed when the cursor leaves it or Enter is pressed. The last word typed in a slot (a name or an operator) is offered the expansions below whose name starts with it (an operator takes what was typed before it: x * then Tab gives x * ?), and then every name in scope (a function expands to a call: factorial gives factorial(?)); Tab accepts the selected one (Ctrl+N and Ctrl+P choose); otherwise Tab goes to the next hole of the cell and Shift+Tab to the previous one (around the cell), or, without other holes, to the next or previous leaf (into a selected node, and out of the cell past its ends), replacing the slot with the expansion, whose holes are filled the same way. Expanding over a node whose parts match the expansion's holes one for one keeps them (let f = ..., then rec, gives let rec f = ...; a * b, then +, gives a + b); otherwise the node goes into the expansion's first hole (5, then +, gives 5 + ?). Ctrl+Up selects the enclosing node, Backspace empties a slot (and removes an empty one from its list, selecting the element before it), Enter commits what was typed and goes to its first hole, or else adds an element after the selected one (an argument, an arm…) as Alt+Enter does (Alt+Enter also adds cells), and Ctrl+U replaces a call with its argument under the cursor.*/
+```
+Structural editing. Code is edited as a tree: in an open cell the cursor selects a slot (a name, a value, a hole shown as ?). The arrows move through the tree: Left and Right to siblings (past the first or the last one, to the parent), Up to the parent and Down to the first child; from the cell itself they leave it. On an expression Right first stops right after it and Left right before it: what is typed there goes with the expression (f(x), then + and Tab right after it, gives f(x) + ?; \* and Tab right before it gives ? \* f(x)). What is typed fills the slot as it is typed (the cell is evaluated live), and is committed when the cursor leaves it or Enter is pressed. The last word typed in a slot (a name or an operator) is offered the expansions below whose name starts with it (an operator takes what was typed before it: x \* then Tab gives x \* ?), and then every name in scope (a function expands to a call: factorial gives factorial(?)); Tab accepts the selected one (Ctrl+N and Ctrl+P choose); otherwise Tab goes to the next hole of the cell and Shift+Tab to the previous one (around the cell), or, without other holes, to the next or previous leaf (into a selected node, and out of the cell past its ends), replacing the slot with the expansion, whose holes are filled the same way. Expanding over a node whose parts match the expansion's holes one for one keeps them (let f = ..., then rec, gives let rec f = ...; a \* b, then +, gives a + b); otherwise the node goes into the expansion's first hole (5, then +, gives 5 + ?). Ctrl+Up selects the enclosing node, Backspace empties a slot (and removes an empty one from its list, selecting the element before it), Enter commits what was typed and goes to its first hole, or else adds an element after the selected one (an argument, an arm…) as Alt+Enter does (Alt+Enter also adds cells), and Ctrl+U replaces a call with its argument under the cursor.
+```
 let code_expansions = [
   expansion("let", "let ? = ?"),
   expansion("rec", "let rec ? = ?"),
@@ -87,41 +98,53 @@ let code_expansions = [
   expansion("&&", "? && ?"),
   expansion("||", "? || ?")
 ];
-
-/*In prose, expansions start with a backslash: \\it then Tab makes the text that follows italic (the text is split around it), and Ctrl+U makes it plain again. \\cell starts code right where the cursor is (as Ctrl+Enter does), and \\let, \\fn, \\key and \\button start a definition, a function, a key or a button there.*/
+```
+Text is formatted by markup, as it is written in the file: *bold* between asterisks, /italic/ between slashes, code between backquotes (or in a block between lines of three), and lines starting with #, ##… (titles), - (lists), 1. (numbered lists) and - [ ] (checklists). Typing a marker does not format anything by itself: it is offered as an expansion, and Tab accepts it (a span opens right there, the line becomes a title or an item, code starts). The markers only show while the cursor is on them: Backspace right after one (or Delete right before it) removes the formatting, as Ctrl+U does. Enter in an item starts the next one (in an empty one, it ends the list).
+```
+let markup_expansions = [
+  markup("*", "bold"),
+  markup("/", "italic"),
+  markup("```", "block"),
+  markup("`", "code"),
+  markup("#", "heading"),
+  markup("-", "bullet"),
+  markup("1.", "numbered"),
+  markup("[", "check")
+];
+```
+Other expansions in the text start with a backslash: \\let, \\fn, \\key and \\button start a definition, a function, a key or a button right where the cursor is.
+```
 let prose_expansions = [
-  prose_expansion("it", "italic(/**/)"),
-  prose_expansion("bf", "bold(/**/)"),
-  prose_expansion("u", "underline(/**/)"),
-  prose_expansion("st", "strike(/**/)"),
-  prose_expansion("code", "code(?)"),
-  prose_expansion("title", "title(1, /**/)"),
-  prose_expansion("section", "title(2, /**/)"),
-  prose_expansion("subsection", "title(3, /**/)"),
-  prose_expansion("cell", "?"),
   prose_expansion("let", "let ? = ?"),
   prose_expansion("fn", "let ? = fn(?) ? end"),
   prose_expansion("key", "key(?, ?)"),
   prose_expansion("button", "button(?, ?)")
 ];
-
-/*A click places the cursor, a double click selects the word and a triple click the line; Shift+click selects up to it, Alt+click adds a cursor, and a click outside the text leaves no cursor. Dragging selects from where the button was pressed.*/
-let mouse = on_event((), fn(state, ev)
-  match ev with
-  | Click("Left", 2, p) => (state, seq([move(To(p)), move(WordRight), extend(WordLeft)]))
-  | Click("Left", 3, p) => (state, seq([move(To(p)), move(LineStart), extend(LineEnd)]))
-  | Click("Left", _, p) => (state, move(To(p)))
-  | Drag("Left", from, to) => (state, seq([move(To(from)), extend(To(to))]))
-  | Drag("Shift+Left", _, to) => (state, extend(To(to)))
-  | Click("Shift+Left", _, p) => (state, extend(To(p)))
-  | Click("Alt+Left", _, p) => (state, add_cursor(To(p)))
-  | ClickOutside("Left", _) => (state, no_cursor())
-  | _ => (state, pass())
+```
+A click places the cursor, a double click selects the word and a triple click the line; Shift+click selects up to it, Alt+click adds a cursor, and a click outside the text leaves no cursor. Dragging selects from where the button was pressed.
+```
+let mouse = on_event(
+  (),
+  fn(state, ev)
+    match ev with
+    | Click("Left", 2, p) =>
+      (state, seq([move(To(p)), move(WordRight), extend(WordLeft)]))
+    | Click("Left", 3, p) =>
+      (state, seq([move(To(p)), move(LineStart), extend(LineEnd)]))
+    | Click("Left", _, p) => (state, move(To(p)))
+    | Drag("Left", from, to) => (state, seq([move(To(from)), extend(To(to))]))
+    | Drag("Shift+Left", _, to) => (state, extend(To(to)))
+    | Click("Shift+Left", _, p) => (state, extend(To(p)))
+    | Click("Alt+Left", _, p) => (state, add_cursor(To(p)))
+    | ClickOutside("Left", _) => (state, no_cursor())
+    | _ => (state, pass())
+    end
   end
-end);
-
+);
 typing;
 keys;
 mouse;
 code_expansions;
+markup_expansions;
 prose_expansions;
+```

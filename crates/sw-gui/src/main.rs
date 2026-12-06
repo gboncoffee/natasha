@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use eframe::egui::{self, Align2, CentralPanel, Color32, Event, FontId, Panel, Rect, ScrollArea, Sense, Shape, Stroke, Vec2, pos2};
 use sw_editor::keys::key_event_name;
-use sw_editor::{BlockKind, Editor, Highlight, Layout, Pos, View};
+use sw_editor::{BlockKind, Editor, Highlight, Layout, Markup, Pos, View};
 use sw_text::{FamilyId, FontStyle, FontSystem, Span, SpanStyle, TextLayout};
 use theme::palette;
 
@@ -106,6 +106,16 @@ fn block_font(kind: BlockKind) -> (f32, bool) {
         BlockKind::Gap => (8.0, false),
         BlockKind::Error => (10.5, false),
         BlockKind::Paragraph => (12.0, false),
+        BlockKind::Line(Markup::Heading(level), _) => (
+            match level {
+                1 => 24.0,
+                2 => 19.0,
+                3 => 15.0,
+                _ => 13.0,
+            },
+            false,
+        ),
+        BlockKind::Line(..) => (12.0, false),
     }
 }
 
@@ -235,7 +245,7 @@ impl App {
                     underline: s.underline,
                     strike: s.strike,
                 };
-                if block.kind == BlockKind::Paragraph {
+                if matches!(block.kind, BlockKind::Paragraph | BlockKind::Line(..)) {
                     // Text computed by code is told apart unless the document colors it.
                     if s.computed {
                         style.color = rgba(palette::BLUE);
@@ -248,6 +258,9 @@ impl App {
                         style.color = rgba(palette::ORANGE);
                         style.background = Some(rgba(palette::SURFACE));
                     }
+                }
+                if s.marker {
+                    style.color = rgba(palette::COMMENT);
                 }
                 if s.chip {
                     style.color = rgba(palette::COMMENT);
@@ -431,7 +444,7 @@ impl App {
         egui::Area::new(egui::Id::unique("suggestions")).fixed_pos(at).order(egui::Order::Foreground).show(ctx, |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 for (i, e) in suggestions.iter().enumerate() {
-                    let prefix = if e.prose { "\\" } else { "" };
+                    let prefix = if e.prose && !e.markup { "\\" } else { "" };
                     let text = egui::RichText::new(format!("{prefix}{}   {}", e.name, e.template)).monospace();
                     let text = if i == selected { text.color(palette::FOREGROUND).background_color(palette::SELECTION) } else { text.color(palette::COMMENT) };
                     ui.label(text);

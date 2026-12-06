@@ -283,10 +283,15 @@ pub fn escape_str(text: &str) -> String {
     s
 }
 
-/// Prints a whole document.
+/// Prints a whole document (in the markup format).
 pub fn print_document(g: &Graph, doc: NodeId) -> String {
+    crate::markup::print_document_items(g, g.items(doc))
+}
+
+/// Prints items as code, one after the other.
+pub fn print_code(g: &Graph, items: &[NodeId]) -> String {
     let mut out = String::new();
-    for &item in g.items(doc) {
+    for &item in items {
         out.push_str(&print_item(g, item));
         out.push('\n');
     }
@@ -302,6 +307,15 @@ pub fn print_item(g: &Graph, id: NodeId) -> String {
 pub fn project_item(g: &Graph, id: NodeId) -> Projection {
     let p = Printer { g };
     render(&p.item(id))
+}
+
+/// Projects an item, or an expression on its own (code embedded in text).
+pub fn project_node(g: &Graph, id: NodeId) -> Projection {
+    if g.get(id).is_item() {
+        return project_item(g, id);
+    }
+    let p = Printer { g };
+    render(&p.expr(id, PREC_OPEN))
 }
 
 /// Prints any node (item, expression, pattern or type).
@@ -404,6 +418,8 @@ impl Printer<'_> {
                 cat(parts)
             }
             Node::DirectiveItem(d) => kw(&format!("#{d}")),
+            // Text is not code: written as code, it is a prose literal of its markup.
+            Node::TextItem(_) => hl(Highlight::Prose, format!("/*{}*/", escape_prose(&crate::markup::markup_text(self.g, id)))),
             other => panic!("not an item: {other:?}"),
         };
         mark(Slot::Node(id), doc)

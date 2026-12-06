@@ -16,7 +16,7 @@ pub mod value;
 use sw_graph::NodeId;
 
 pub use document::{DocBlock, Document};
-pub use engine::{EmptyProse, Engine, ProseMerge, Stats};
+pub use engine::{EmptyText, Engine, Stats, TextMerge};
 pub use value::{Action, Value};
 
 /// An error attached to a node of the graph.

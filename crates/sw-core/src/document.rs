@@ -2,11 +2,16 @@
 
 use std::rc::Rc;
 
-use crate::value::{Action, Block, Expansion, Handler, Inline, Item, Value};
+use sw_graph::text::{EMBED, Mark, RichText};
+use sw_graph::{Markup, NodeId};
+
+use crate::value::{Action, Attr, Block, Expansion, Handler, Inline, Item, Origin, Value};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum DocBlock {
     Paragraph(Vec<Inline>),
+    /// A heading or a list item.
+    Line(Markup, Vec<Inline>),
     /// The value of an expression cell that is not document content.
     Output { value: String, ty: String },
     /// A cell with errors.
@@ -41,11 +46,17 @@ impl Document {
     /// backends.
     pub fn content_value(&self) -> Value {
         let text = |t: &str| Value::Text(t.into());
+        let rich = |xs: &[Inline]| Value::list(xs.iter().flat_map(Inline::to_rich).collect());
         Value::list(
             self.blocks
                 .iter()
                 .map(|b| match b {
-                    DocBlock::Paragraph(xs) => Value::data("Paragraph", vec![Value::list(xs.iter().flat_map(Inline::to_rich).collect())]),
+                    DocBlock::Paragraph(xs) => Value::data("Paragraph", vec![rich(xs)]),
+                    DocBlock::Line(Markup::Heading(l), xs) => Value::data("Heading", vec![Value::Int(*l as i64), rich(xs)]),
+                    DocBlock::Line(m, xs) => {
+                        let (indent, marker) = list_marker(*m);
+                        Value::data("Item", vec![Value::Int(indent as i64), text(&marker), rich(xs)])
+                    }
                     DocBlock::Output { value, ty } => Value::data("Output", vec![text(value), text(ty)]),
                     DocBlock::Error(e) => Value::data("Error", vec![text(e)]),
                 })
@@ -59,11 +70,23 @@ impl Document {
         for b in &self.blocks {
             out.push(match b {
                 DocBlock::Paragraph(xs) => render_inlines(xs).trim().to_string(),
+                DocBlock::Line(m, xs) => format!("{}{}", m.marker(), render_inlines(xs).trim()),
                 DocBlock::Output { value, ty } => format!("```\n{value} : {ty}\n```"),
                 DocBlock::Error(e) => format!("> **error:** {e}"),
             });
         }
         out.join("\n\n")
+    }
+}
+
+/// The indentation level of a list item and its marker as written
+/// (`-`, `1.`, `[ ]`, `[X]`).
+pub fn list_marker(m: Markup) -> (u8, String) {
+    match m {
+        Markup::Bullet { indent } => (indent, "-".into()),
+        Markup::Numbered { indent, n } => (indent, format!("{n}.")),
+        Markup::Check { indent, done } => (indent, if done { "[X]" } else { "[ ]" }.into()),
+        _ => (0, String::new()),
     }
 }
 
@@ -87,6 +110,7 @@ impl DocumentBuilder {
         self.flush();
         self.doc.blocks.push(match b {
             Block::Paragraph(i) => DocBlock::Paragraph(vec![i.clone()]),
+            Block::Line(m, _, i) => DocBlock::Line(*m, vec![i.clone()]),
         });
     }
 
@@ -151,4 +175,123 @@ pub fn render_inlines(xs: &[Inline]) -> String {
     let mut out = String::new();
     xs.iter().for_each(|x| render_inline(&mut out, x));
     out
+}
+
+/// What code embedded in text gives: its value and type, or its errors
+/// (with the interface items it had before them).
+pub enum Embedded {
+    Value(Value, String),
+    Error(String, Vec<Item>),
+}
+
+/// The attribute a span of markup gives its text.
+pub fn span_attr(m: Markup) -> Attr {
+    match m {
+        Markup::Italic => Attr::Italic,
+        _ => Attr::Bold,
+    }
+}
+
+/// Rich text for bytes `from..to` of a text item (`node`), its spans
+/// styled; `embed(k, offset)` gives what the `k`-th embed shows.
+pub fn text_inlines(t: &RichText, node: NodeId, from: usize, to: usize, embed: &mut dyn FnMut(usize, usize) -> Option<Inline>) -> Vec<Inline> {
+    let spans: Vec<Mark> = t.marks.iter().filter(|m| !m.is_line() && m.start < m.end && m.start >= from && m.end <= to).copied().collect();
+    let mut out = vec![];
+    inlines(t, node, from, to, &spans, embed, &mut out);
+    out
+}
+
+fn inlines(t: &RichText, node: NodeId, from: usize, to: usize, spans: &[Mark], embed: &mut dyn FnMut(usize, usize) -> Option<Inline>, out: &mut Vec<Inline>) {
+    let mut pos = from;
+    let mut i = 0;
+    while i < spans.len() {
+        let m = spans[i];
+        plain(t, node, pos, m.start, embed, out);
+        let inner: Vec<Mark> = spans[i + 1..].iter().take_while(|x| x.start >= m.start && x.end <= m.end).copied().collect();
+        let mut kids = vec![];
+        inlines(t, node, m.start, m.end, &inner, embed, &mut kids);
+        out.push(Inline::Styled(span_attr(m.kind), kids));
+        pos = m.end;
+        i += 1 + inner.len();
+    }
+    plain(t, node, pos, to, embed, out);
+}
+
+fn plain(t: &RichText, node: NodeId, from: usize, to: usize, embed: &mut dyn FnMut(usize, usize) -> Option<Inline>, out: &mut Vec<Inline>) {
+    let mut start = from;
+    for (o, _) in t.text[from..to].match_indices(EMBED) {
+        let o = from + o;
+        if o > start {
+            out.push(Inline::Text(t.text[start..o].into(), Some(Origin { node, start })));
+        }
+        let k = t.text[..o].matches(EMBED).count();
+        out.extend(embed(k, o));
+        start = o + EMBED.len_utf8();
+    }
+    if to > start || from == to {
+        out.push(Inline::Text(t.text[start..to].into(), Some(Origin { node, start })));
+    }
+}
+
+/// Adds the content of a text item: its lines, formatted lines as blocks of
+/// their own, and what its embedded code gives.
+pub fn add_text(b: &mut DocumentBuilder, t: &RichText, node: NodeId, embedded: &dyn Fn(NodeId) -> Embedded) {
+    let mut items = vec![];
+    let mut embed = |k: usize, _: usize| -> Option<Inline> {
+        let e = *t.embeds.get(k)?;
+        match embedded(e) {
+            // Code in the text shows its value as `show_inline` does; the
+            // interface items it makes (keys, buttons…) are the document's too.
+            Embedded::Value(v, _) => {
+                items_in(&v, &mut items);
+                Some(crate::value::show_inline(&v))
+            }
+            Embedded::Error(e, last) => {
+                items.extend(last);
+                Some(Inline::Text(format!("[error: {e}]").into(), None))
+            }
+        }
+    };
+    // Runs of plain lines go together (their line breaks included, so a
+    // blank line is seen as such); a formatted line is a block of its own.
+    let mut pos = 0;
+    let mut run = 0;
+    loop {
+        let end = t.text[pos..].find('\n').map_or(t.text.len(), |k| pos + k);
+        if let Some(m) = t.marks.iter().find(|m| m.is_line() && m.start == pos) {
+            if run < pos {
+                // The line break before the formatted line ends the run.
+                for x in text_inlines(t, node, run, pos - 1, &mut embed) {
+                    b.inline(&x);
+                }
+            }
+            let xs = text_inlines(t, node, pos, end, &mut embed);
+            b.block(&Block::Line(m.kind, Some(node), Inline::Seq(xs)));
+            run = (end + 1).min(t.text.len());
+        }
+        if end >= t.text.len() {
+            break;
+        }
+        pos = end + 1;
+    }
+    if run < t.text.len() {
+        for x in text_inlines(t, node, run, t.text.len(), &mut embed) {
+            b.inline(&x);
+        }
+    }
+    for i in &items {
+        b.item(i);
+    }
+}
+
+/// Adds the interface items a value is or holds (an item, or a list of them).
+fn items_in(v: &Value, out: &mut Vec<Item>) {
+    match v {
+        Value::Item(i) => out.push((**i).clone()),
+        _ => {
+            if let Some(xs) = v.as_list() {
+                xs.iter().for_each(|x| items_in(x, out));
+            }
+        }
+    }
 }

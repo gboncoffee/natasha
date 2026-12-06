@@ -6,7 +6,8 @@ use std::rc::Rc;
 use sw_core::Engine;
 use sw_core::ir::CellId;
 use sw_core::value::{Action, Attr, Block, Inline, Item, Origin, Value};
-use sw_graph::{Node, Slot};
+use sw_graph::text::{At, EMBED, RichText};
+use sw_graph::{Markup, Node, NodeId, Slot};
 use sw_syntax::{Highlight, HighlightSpan};
 
 use crate::editor::SourceView;
@@ -39,6 +40,9 @@ pub struct Style {
     pub syntax: Option<Highlight>,
     /// A button in the text: the index of its action in [`View::actions`].
     pub button: Option<usize>,
+    /// A marker of markup (`*`, `/`, `# `, `- `…), shown while the cursor
+    /// is on its text.
+    pub marker: bool,
 }
 
 /// The kind of each character of some code, from its highlight spans
@@ -94,6 +98,10 @@ pub enum BlockKind {
     /// An empty line between two cells shown as blocks, where text can be
     /// started (its only stop is a [`Pos::Gap`]).
     Gap,
+    /// A line formatted by markup (a heading, a list item); `true` when its
+    /// marker is shown as it is written (the cursor is on the line), else
+    /// the window draws it (a bullet, a number, a box).
+    Line(Markup, bool),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -188,6 +196,14 @@ impl View {
                 let (before, after): (Vec<_>, Vec<_>) = candidates.partition(|(_, o)| *o <= offset);
                 before.into_iter().max_by_key(|(_, o)| *o).or_else(|| after.into_iter().min_by_key(|(_, o)| *o)).map(|(i, _)| i)
             }
+            Pos::Text { node, at } => {
+                let candidates = self.stops.iter().enumerate().filter_map(|(i, s)| match s.pos {
+                    Pos::Text { node: n, at: a } if n == node => Some((i, a)),
+                    _ => None,
+                });
+                let (before, after): (Vec<_>, Vec<_>) = candidates.partition(|(_, a)| *a <= at);
+                before.into_iter().max_by_key(|(_, a)| *a).or_else(|| after.into_iter().min_by_key(|(_, a)| *a)).map(|(i, _)| i)
+            }
             Pos::Source(offset) => self
                 .stops
                 .iter()
@@ -265,11 +281,39 @@ enum Shape {
     Block,
 }
 
-fn shape(engine: &Engine, cell: CellId, source: Option<&SourceView>, open: Option<&StructView>, shown: &[CellId]) -> Shape {
+/// How a list item's marker is drawn while the cursor is not on it.
+fn list_glyph(m: Markup) -> Option<String> {
+    let pad = |indent: u8| "    ".repeat(indent as usize);
+    match m {
+        Markup::Bullet { indent } => Some(format!("{}\u{2022} ", pad(indent))),
+        Markup::Numbered { indent, n } => Some(format!("{}{n}. ", pad(indent))),
+        Markup::Check { indent, done } => Some(format!("{}{} ", pad(indent), if done { '\u{2611}' } else { '\u{2610}' })),
+        _ => None,
+    }
+}
+
+/// The marks of text cells whose markers show, for cursors at `positions`:
+/// spans the cursor is in or next to, the formatted line it is on.
+pub fn revealed_marks(engine: &Engine, positions: &[Pos]) -> Vec<(NodeId, usize)> {
+    let mut out = vec![];
+    for p in positions {
+        let Pos::Text { node, at } = *p else { continue };
+        let Some(t) = engine.text_cell(node) else { continue };
+        for (i, m) in t.marks.iter().enumerate() {
+            if m.start <= at.offset && at.offset <= m.end && !out.contains(&(node, i)) {
+                out.push((node, i));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+fn shape(engine: &Engine, cell: CellId, source: Option<&SourceView>, open: Option<&StructView>, hidden: &[CellId]) -> Shape {
     if source.is_some_and(|s| s.cell == cell)
         || open.is_some_and(|s| s.cell == cell)
         || !engine.cell_errors(cell).is_empty()
-        || shown.contains(&cell)
+        || !hidden.contains(&cell)
     {
         return Shape::Block;
     }
@@ -290,6 +334,8 @@ fn shape(engine: &Engine, cell: CellId, source: Option<&SourceView>, open: Optio
 
 enum Piece {
     Text { text: Rc<str>, origin: Option<Origin>, style: Style, cell: CellId },
+    /// A zero-width stop.
+    Stop(Pos, CellId),
     Chip { label: String, cell: CellId },
     /// A zero-width stop on a cell.
     Mark(CellId),
@@ -301,33 +347,40 @@ enum Piece {
 struct Builder {
     view: View,
     para: Vec<Piece>,
+    /// Marks of text cells whose markers are shown.
+    reveal: Vec<(NodeId, usize)>,
 }
 
 /// Builds the view of the engine's document. If `source` is open, that cell
 /// is shown as its editable source; if `open` is, that cell is shown as its
-/// structure, with `selected` (the main cursor's slot) given a stop. The
-/// cells in `shown` show their code above their result.
+/// structure, with `selected` (the main cursor's slot) given a stop. Cells
+/// of code show their code above their result, except those in `hidden`.
 pub fn build(
     engine: &Engine,
     source: Option<&SourceView>,
     open: Option<&StructView>,
     selected: Option<Slot>,
-    shown: &[CellId],
+    hidden: &[CellId],
+    reveal: &[(NodeId, usize)],
 ) -> View {
-    let mut b = Builder::default();
-    // Between two cells that are not prose (and at the ends of the document)
+    let mut b = Builder { reveal: reveal.to_vec(), ..Builder::default() };
+    // Between two cells that are not text (and at the ends of the document)
     // the cursor can stop, to start new text there.
     let mut prev: Option<CellId> = None;
-    let mut prev_prose = false;
+    let mut prev_text = false;
     for &cell in engine.items() {
-        let prose = engine.prose_cell(cell).is_some()
-            && !source.is_some_and(|s| s.cell == cell)
-            && !open.is_some_and(|s| s.cell == cell);
-        if !prose && !prev_prose {
-            b.gap(prev, shape(engine, cell, source, open, shown));
+        let text = engine.text_cell(cell);
+        if text.is_none() && !prev_text {
+            b.gap(prev, shape(engine, cell, source, open, hidden));
         }
         prev = Some(cell);
-        prev_prose = prose;
+        prev_text = text.is_some();
+        if let Some(t) = text
+            && !source.is_some_and(|s| s.cell == cell)
+        {
+            b.text(engine, cell, t, source, open, selected);
+            continue;
+        }
         let errors = engine.cell_errors(cell);
         let error_text = (!errors.is_empty())
             .then(|| errors.iter().map(|d| engine.format_diagnostic(cell, d)).collect::<Vec<_>>().join("; "));
@@ -352,7 +405,7 @@ pub fn build(
             }
             continue;
         }
-        let code = shown.contains(&cell) && engine.prose_cell(cell).is_none();
+        let code = !hidden.contains(&cell);
         if code {
             b.code(engine, cell);
         }
@@ -383,7 +436,7 @@ pub fn build(
             _ => {}
         }
     }
-    if !prev_prose {
+    if !prev_text {
         b.gap(prev, Shape::Block);
     }
     b.flush_any();
@@ -461,10 +514,26 @@ impl Builder {
             }
             Value::Block(bl) => {
                 self.flush_any();
-                let Block::Paragraph(inline) = &**bl;
-                self.inline(inline, cell, Style::default());
-                self.ensure_stop(0, cell);
-                self.flush(BlockKind::Paragraph);
+                match &**bl {
+                    Block::Paragraph(inline) => {
+                        self.inline(inline, cell, Style::default());
+                        self.ensure_stop(0, cell);
+                        self.flush(BlockKind::Paragraph);
+                    }
+                    Block::Line(m, _, inline) => {
+                        let shown = false;
+                        if let Some(glyph) = list_glyph(*m) {
+                            self.marker(glyph, cell, Style::default());
+                        }
+                        let style = match m {
+                            Markup::Heading(_) => Style { bold: true, ..Style::default() },
+                            _ => Style::default(),
+                        };
+                        self.inline(inline, cell, style);
+                        self.ensure_stop(0, cell);
+                        self.flush(BlockKind::Line(*m, shown));
+                    }
+                }
             }
             other => {
                 let Some(xs) = other.as_list() else { return false };
@@ -528,11 +597,144 @@ impl Builder {
         }
     }
 
+    /// A text cell: its lines, formatted lines as blocks of their own, a stop
+    /// at every place of the text (several between the markers of spans),
+    /// markers where the cursor is, and the code embedded in it.
+    #[allow(clippy::too_many_arguments)]
+    fn text(&mut self, engine: &Engine, cell: CellId, t: &RichText, source: Option<&SourceView>, open: Option<&StructView>, selected: Option<Slot>) {
+        self.flush_any();
+        let mut pos = 0;
+        loop {
+            let end = t.line_end(pos);
+            match t.marks.iter().position(|m| m.is_line() && m.start == pos) {
+                Some(li) => {
+                    self.flush(BlockKind::Paragraph);
+                    let m = t.marks[li];
+                    let shown = self.reveal.contains(&(cell, li));
+                    if shown {
+                        self.marker(m.kind.marker(), cell, Style::default());
+                    } else if let Some(glyph) = list_glyph(m.kind) {
+                        self.marker(glyph, cell, Style::default());
+                    }
+                    let base = Style { bold: matches!(m.kind, Markup::Heading(_)), ..Style::default() };
+                    self.line(engine, cell, t, pos, end, &base, source, open, selected);
+                    self.flush(BlockKind::Line(m.kind, shown));
+                }
+                None => {
+                    self.line(engine, cell, t, pos, end, &Style::default(), source, open, selected);
+                    if end < t.text.len() {
+                        if t.marks.iter().any(|m| m.is_line() && m.start == end + 1) {
+                            self.flush(BlockKind::Paragraph);
+                        } else {
+                            self.push(Piece::Text { text: "\n".into(), origin: None, style: Style::default(), cell });
+                        }
+                    }
+                }
+            }
+            if end >= t.text.len() {
+                break;
+            }
+            pos = end + 1;
+        }
+        self.flush(BlockKind::Paragraph);
+    }
+
+    /// Bytes `from..to` of a line of a text cell.
+    #[allow(clippy::too_many_arguments)]
+    fn line(
+        &mut self,
+        engine: &Engine,
+        cell: CellId,
+        t: &RichText,
+        from: usize,
+        to: usize,
+        base: &Style,
+        source: Option<&SourceView>,
+        open: Option<&StructView>,
+        selected: Option<Slot>,
+    ) {
+        let mut o = from;
+        loop {
+            let seq = t.boundaries(o);
+            for d in 0..=seq.len() {
+                self.para.push(Piece::Stop(Pos::Text { node: cell, at: At::new(o, d as u8) }, cell));
+                if let Some(k) = seq.get(d)
+                    && self.reveal.contains(&(cell, k.mark))
+                {
+                    let c = if t.marks[k.mark].kind == Markup::Italic { "/" } else { "*" };
+                    self.marker(c.into(), cell, base.clone());
+                }
+            }
+            if o >= to {
+                break;
+            }
+            let mut style = base.clone();
+            for m in t.marks.iter().filter(|m| !m.is_line() && m.start <= o && o < m.end) {
+                match m.kind {
+                    Markup::Italic => style.italic = true,
+                    _ => style.bold = true,
+                }
+            }
+            let c = t.text[o..].chars().next().unwrap_or(' ');
+            if c == EMBED {
+                if let Some(k) = t.embed_at(o)
+                    && let Some(&unit) = t.embeds.get(k)
+                {
+                    self.embed(engine, unit, style, source, open, selected);
+                }
+            } else {
+                self.push(Piece::Text { text: c.to_string().into(), origin: None, style: Style { computed: false, ..style }, cell });
+            }
+            o += c.len_utf8();
+        }
+    }
+
+    /// Code embedded in text: what it shows (computed text, a chip, its
+    /// value or its errors), or its structure or source when it is open.
+    fn embed(&mut self, engine: &Engine, unit: CellId, style: Style, source: Option<&SourceView>, open: Option<&StructView>, selected: Option<Slot>) {
+        let errors = engine.cell_errors(unit);
+        let error_text =
+            (!errors.is_empty()).then(|| errors.iter().map(|d| engine.format_diagnostic(unit, d)).collect::<Vec<_>>().join("; "));
+        if let Some(src) = source.filter(|s| s.cell == unit) {
+            self.flush(BlockKind::Paragraph);
+            let ok = error_text.is_none();
+            self.source(unit, src, error_text);
+            if ok {
+                self.result(engine, unit);
+            }
+            return;
+        }
+        if let Some(sv) = open.filter(|s| s.cell == unit) {
+            self.flush(BlockKind::Paragraph);
+            let ok = error_text.is_none();
+            self.structure(engine, sv, selected, error_text);
+            if ok {
+                self.result(engine, unit);
+            }
+            return;
+        }
+        self.para.push(Piece::Mark(unit));
+        if let Some(e) = error_text {
+            let style = Style { computed: true, color: Some([0xd5, 0x4e, 0x53, 0xff]), ..style };
+            self.push(Piece::Text { text: format!("\u{2009}{e}\u{2009}").into(), origin: None, style, cell: unit });
+            return;
+        }
+        // Its value, as `show_inline` shows it.
+        let Some(v) = engine.cell_value(unit) else { return };
+        self.inline(&sw_core::value::show_inline(v), unit, style);
+    }
+
+    /// A marker of markup: shown, but not a place for the cursor.
+    fn marker(&mut self, text: String, cell: CellId, style: Style) {
+        let style = Style { marker: true, bold: false, italic: false, ..style };
+        self.push(Piece::Text { text: text.into(), origin: None, style, cell });
+    }
+
     /// The code of a cell, not being edited: a block of its own, with a stop
     /// on the cell.
     fn code(&mut self, engine: &Engine, cell: CellId) {
         self.flush_any();
-        let proj = sw_syntax::project_item(engine.graph(), cell);
+        let proj = sw_syntax::project_node(engine.graph(), cell);
         let block = self.view.blocks.len();
         let kinds = char_kinds(&proj.text, &proj.highlights);
         let runs = code_runs(&proj.text, |i| Style { code: true, computed: true, syntax: kinds[i], ..Style::default() });
@@ -546,7 +748,8 @@ impl Builder {
     /// shows in the document (or as an output, when it is not document
     /// content). It is only shown: the cursor does not stop in it.
     fn result(&mut self, engine: &Engine, cell: CellId) {
-        if !matches!(engine.graph().get(cell), Node::ExprItem(_)) {
+        let node = engine.graph().get(cell);
+        if node.is_item() && !matches!(node, Node::ExprItem(_)) {
             return;
         }
         let Some(v) = engine.cell_value(cell) else { return };
@@ -615,7 +818,7 @@ impl Builder {
         self.flush_any();
         let g = engine.graph();
         let cell = sv.cell;
-        let proj = sw_syntax::project_item(g, cell);
+        let proj = sw_syntax::project_node(g, cell);
         let block = self.view.blocks.len();
         // What is being typed that does not parse says so, over the cell's errors.
         let errors = match sv.token.as_ref().and_then(|t| t.error.as_ref()) {
@@ -727,6 +930,7 @@ impl Builder {
                     }
                 }
                 Piece::Mark(cell) => out.stop(Pos::Cell(*cell), *cell),
+                Piece::Stop(pos, cell) => out.stop(*pos, *cell),
                 Piece::Gap(after) => out.stop(Pos::Gap(*after), after.unwrap_or_default()),
             }
         }
@@ -753,7 +957,10 @@ impl Layout {
         // position is at the same place. So do the ends of two different
         // pieces of prose (plain text and italic text after it): the cursor
         // can be in either, and an empty one is only reachable this way.
-        let other_prose = |a: Pos, b: Pos| matches!((a, b), (Pos::Prose { node: x, .. }, Pos::Prose { node: y, .. }) if x != y);
+        let other_prose = |a: Pos, b: Pos| {
+            matches!((a, b), (Pos::Prose { node: x, .. }, Pos::Prose { node: y, .. }) if x != y)
+                || matches!((a, b), (Pos::Text { .. }, Pos::Text { .. }))
+        };
         if let Some(last) = self.stops.last_mut()
             && last.display == self.len
             && !matches!(pos, Pos::Cell(_) | Pos::Gap(_))

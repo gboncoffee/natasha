@@ -189,6 +189,8 @@ impl CtorRef {
             "Paragraph" => make(TyCon::Content, 0, 1),
             "Output" => make(TyCon::Content, 1, 2),
             "Error" => make(TyCon::Content, 2, 1),
+            "Heading" => make(TyCon::Content, 3, 2),
+            "Item" => make(TyCon::Content, 4, 3),
             _ if ATTRS.iter().any(|(n, _)| *n == name) => {
                 let tag = ATTRS.iter().position(|(n, _)| *n == name)?;
                 make(TyCon::Attr, tag, usize::from(ATTRS[tag].1))

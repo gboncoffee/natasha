@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use rustc_hash::FxHasher;
 
-use sw_graph::{NodeId, Slot};
+use sw_graph::{Markup, NodeId, Slot};
 
 use crate::builtins::Builtin;
 use crate::eval::Closure;
@@ -53,14 +53,29 @@ pub enum Inline {
 #[derive(Clone, Debug, PartialEq, Hash)]
 pub enum Block {
     Paragraph(Inline),
+    /// A line formatted by markup: a heading or a list item, and the markup
+    /// node it comes from (none when made by code).
+    Line(Markup, Option<NodeId>, Inline),
+}
+
+impl Inline {
+    /// The attribute a span of markup gives its text.
+    pub fn markup_attr(m: Markup) -> Attr {
+        match m {
+            Markup::Italic => Attr::Italic,
+            _ => Attr::Bold,
+        }
+    }
 }
 
 /// A place in the document where a cursor can be (the `Position` type of
 /// the language: opaque, made by the host, for instance in click events).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Pos {
-    /// Inside the text of a prose node, at a byte offset.
+    /// Inside the text of a prose literal (in code), at a byte offset.
     Prose { node: NodeId, offset: usize },
+    /// In the text of the document (a text cell), at a place.
+    Text { node: NodeId, at: sw_graph::text::At },
     /// On a cell as a whole (code, computed content).
     Cell(NodeId),
     /// Inside the open source buffer, at a byte offset.
@@ -220,7 +235,14 @@ pub struct Expansion {
     pub name: Rc<str>,
     pub template: Rc<str>,
     pub prose: bool,
+    /// Markup offered when its marker is typed in the text (`markup`): the
+    /// name is the marker, the template the kind of markup (see
+    /// [`MARKUP_KINDS`]).
+    pub markup: bool,
 }
+
+/// The kinds of markup `markup(marker, kind)` offers.
+pub const MARKUP_KINDS: &[&str] = &["bold", "italic", "code", "block", "heading", "bullet", "numbered", "check"];
 
 /// Interface bindings declared by a document.
 #[derive(Clone, Debug, PartialEq, Hash)]
@@ -644,6 +666,7 @@ impl fmt::Display for Value {
             Value::Inline(i) => write!(f, "/*{}*/", sw_syntax::escape_prose(&i.to_string())),
             Value::Block(b) => match &**b {
                 Block::Paragraph(i) => write!(f, "paragraph(/*{}*/)", sw_syntax::escape_prose(&i.to_string())),
+                Block::Line(m, _, i) => write!(f, "/*{}{}*/", m.marker(), sw_syntax::escape_prose(&i.to_string())),
             },
             Value::Item(i) => match &**i {
                 Item::Key(k, a) => write!(f, "key({}, {a})", sw_syntax::escape_str(k)),
@@ -696,6 +719,16 @@ impl fmt::Display for Value {
 impl fmt::Debug for Value {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{self}")
+    }
+}
+
+/// Any value as rich text (`show_inline`): rich text as it is, text as its
+/// characters, anything else as it is written.
+pub fn show_inline(v: &Value) -> Inline {
+    match v {
+        Value::Inline(i) => (**i).clone(),
+        Value::Text(t) => Inline::Text(t.to_rc_str(), None),
+        other => Inline::Text(other.to_string().into(), None),
     }
 }
 

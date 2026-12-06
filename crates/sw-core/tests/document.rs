@@ -5,9 +5,10 @@ use sw_core::Action;
 
 #[test]
 fn user_example_renders() {
-    let e = ok(include_str!("../../../examples/hello.sw"));
+    let e = sw_core::Engine::load(include_str!("../../../examples/hello.sw")).unwrap();
+    assert!(e.diagnostics().is_empty(), "{:?}", e.diagnostics());
     let doc = e.document();
-    assert_eq!(doc.to_markdown(), "**O Software**\n\nO *software* quer automatizar tudo.");
+    assert_eq!(doc.to_markdown(), "# O Software\n\nO *software* quer automatizar tudo.");
     assert_eq!(doc.key("F5"), Some(&Action::Command("echo hello world".into(), None)));
     assert_eq!(doc.button("Say hello world"), Some(&Action::Command("echo hello world".into(), None)));
 }
@@ -28,8 +29,27 @@ Second */ bold(/*line*/) /*.*/
     "#);
     assert_eq!(
         e.document().to_markdown(),
-        "First   line\nof text.\n\nSecond **line**.\n\n```\n3 : Int\n```\n\nHello, world!\n\nx\n\n**A**\n\n**B**"
+        "First   line\nof text.\n\nSecond **line**.\n\n```\n3 : Int\n```\n\nHello, world!\n\nx\n\n## A\n\n### B"
     );
+}
+
+/// Markup in the text: spans are rich text, lines are blocks; inline code
+/// is computed in place.
+#[test]
+fn markup_is_formatted_text() {
+    let e = sw_core::Engine::load(
+        "# Title *bold*\nSome /italic *both*/ and `show_inline(1 + 1)`.\n- one\n  2. two\n- [X] done\n```\nlet x = 1;\n```\n",
+    )
+    .unwrap();
+    assert!(e.diagnostics().is_empty(), "{:?}", e.diagnostics());
+    assert_eq!(
+        e.document().to_markdown(),
+        "# Title **bold**\n\nSome *italic **both*** and 2.\n\n- one\n\n  2. two\n\n- [X] done"
+    );
+    let md = e.document().content_value().to_string();
+    assert!(md.contains("Heading(1, "), "{md}");
+    assert!(md.contains("Item(1, \"2.\", "), "{md}");
+    assert!(md.contains("Item(0, \"[X]\", "), "{md}");
 }
 
 #[test]
@@ -60,8 +80,7 @@ fn hypertext_builds_meaning_from_attributes() {
     let text = |t: &str| Inline::Text(t.into(), None);
     let styled = |a: Attr, i: Inline| Inline::Styled(a, vec![i]);
     let sw_core::Value::Block(b) = e.cell_value(e.items()[0]).unwrap() else { panic!() };
-    let Block::Paragraph(Inline::Styled(Attr::Size(19), xs)) = &**b else { panic!("{b:?}") };
-    assert!(matches!(&xs[..], [Inline::Styled(Attr::Bold, _)]), "{xs:?}");
+    assert!(matches!(&**b, Block::Line(sw_graph::Markup::Heading(2), None, _)), "{b:?}");
     let sw_core::Value::Inline(i) = e.cell_value(e.items()[1]).unwrap() else { panic!() };
     let code = styled(
         Attr::Font("Liberation Mono".into()),
@@ -151,7 +170,7 @@ fn event_handlers_are_items_with_state() {
 
 #[test]
 fn motions_are_typed() {
-    let mut e = sw_core::Engine::load("move(3);").unwrap();
+    let mut e = sw_core::Engine::load_code("move(3);").unwrap();
     e.update();
     assert!(!e.diagnostics().is_empty());
 }

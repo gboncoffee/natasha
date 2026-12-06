@@ -132,6 +132,7 @@ fn source_roundtrips_after_edits() {
     let src = e.source();
     let e2 = Engine::load(&src).unwrap();
     assert_eq!(e2.source(), src);
-    assert_eq!(e2.document().blocks, e.document().blocks);
+    // Text before a block of code gets its line break in the file.
+    assert_eq!(e2.document().to_markdown(), e.document().to_markdown());
     assert_eq!(e2.document().keys, e.document().keys);
 }

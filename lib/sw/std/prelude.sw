@@ -1,9 +1,11 @@
+```
 #no_prelude
-/*The names every document sees without importing anything (unless it starts with #no_prelude): the builtins for writing documents and editing them, and the most used functions of the standard library.*/
+```
+The names every document sees without importing anything (unless it starts with #no_prelude): the builtins for writing documents and editing them, and the most used functions of the standard library.
+```
 let builtin = import "builtin";
 let list = import "std/list";
 let hypertext = import "std/hypertext";
-
 let title = hypertext.title;
 let paragraph = hypertext.paragraph;
 let italic = hypertext.italic;
@@ -54,6 +56,7 @@ let prev_hole = builtin.prev_hole;
 let new_code_cell = builtin.new_code_cell;
 let expansion = builtin.expansion;
 let prose_expansion = builtin.prose_expansion;
+let markup = builtin.markup;
 let expand = builtin.expand;
 let next_suggestion = builtin.next_suggestion;
 let prev_suggestion = builtin.prev_suggestion;
@@ -70,3 +73,4 @@ let reverse = list.reverse;
 let append = list.append;
 let concat = list.concat;
 let range = list.range;
+```

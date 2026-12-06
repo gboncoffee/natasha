@@ -3,7 +3,7 @@
 use sw_core::Engine;
 
 pub fn engine(src: &str) -> Engine {
-    let e = Engine::load(src).unwrap_or_else(|err| panic!("parse error: {err}"));
+    let e = Engine::load_code(src).unwrap_or_else(|err| panic!("parse error: {err}"));
     e
 }
 
@@ -38,4 +38,9 @@ pub fn errors(src: &str) -> Vec<String> {
     let d = e.diagnostics();
     assert!(!d.is_empty(), "expected diagnostics\n--- source ---\n{src}");
     d
+}
+
+/// Code as the text of a document: in a block of code.
+pub fn fenced(src: &str) -> String {
+    format!("```\n{src}\n```\n")
 }

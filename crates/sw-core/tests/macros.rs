@@ -77,7 +77,7 @@ fn macros_generate_document_content() {
         splice { headings(2) };
     "#;
     let e = ok(src);
-    assert_eq!(e.document().to_markdown(), "**Level 2**\n\n**Level 1**");
+    assert_eq!(e.document().to_markdown(), "## Level 2\n\n# Level 1");
 }
 
 #[test]
