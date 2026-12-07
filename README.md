@@ -8,12 +8,14 @@ tasks, where its links go (and which lead nowhere), and which documents link
 to it.
 
 Code is only formatting: verbatim text in blocks (in a language, if given) or
-inside the text. It is never run.
+inside the text. It is never run, but blocks of code can be written to the
+files they belong to ([literate programming](#literate-programming)).
 
 ```bash
 cargo run -p sw-gui                              # the editor, at ~/sw/first.sw
 cargo run -p sw-cli -- render examples/tour.sw   # the document as Markdown
 cargo run -p sw-cli -- outline examples/tour.sw  # what it means: its titles
+cargo run -p sw-cli -- tangle notes              # its code, written to its files
 ```
 
 [`examples/tour.sw`](examples/tour.sw) shows every kind of markup.
@@ -56,12 +58,15 @@ ls -la | grep "<sw>"
   breaks between the tags of a list are not text.
 * `<pre>` (or `<pre lang="rust">`) and `</pre>`, each alone on a line, hold a
   **block of code**: its lines, verbatim, escaped like any text.
+  `tangle="src/lib.rs"` names the file it is written to (see
+  [Literate programming](#literate-programming)).
 * The first line can be the document's metadata, a `<meta …/>` tag: when it
-  was created and last changed. It is not part of its text.
+  was created and last changed, and the defaults of its blocks of code. It
+  is not part of its text.
 
 A document is one text: a string, with its formatting as ranges over it
 (`sw_doc::text`). A block of code is a run of lines formatted as code in the
-same language. `sw fmt` prints the canonical markup.
+same language, going to the same file. `sw fmt` prints the canonical markup.
 
 Documents written when code was a language still open: their `<pre>` and
 `<pre closed>` blocks are blocks of code, and their `<code>` is code in the
@@ -109,7 +114,7 @@ for the home directory when set):
   (saved there, its old file in `~/sw` removed). A name that is taken is
   refused, and `first` keeps its name. A path names a document anywhere.
 * `creation` is set when a document is created, and `modification` when it
-  is saved with its text changed; the status bar shows them.
+  is saved with its text or other metadata changed; the status bar shows them.
 
 While a line is asked for in the status bar, typing, deleting and the
 horizontal motions edit it; `Enter` answers it and `Escape` drops it.
@@ -128,7 +133,8 @@ the commands of the keys, each shown with its key.
 
 `Alt+X` asks `Command: ` and runs a command by its name, chosen the same way:
 what the keys do (`save`, `rename`, `toggle-panel`…, each shown with its key)
-and a few that have no key (`code-block`, `anchor`, `single-cursor`).
+and a few that have no key (`code-block`, `anchor`, `single-cursor`,
+`tangle-to`, `toggle-tangle-on-save`).
 
 ### Links
 
@@ -184,19 +190,29 @@ bold text, titles, lists and code as through plain text.
   empty), and in an empty item ends the list; in a title it goes on in plain
   text, and in a span it closes the span and opens it again on the new line.
 * Code is verbatim: no formatting starts inside it, and `Tab` inserts spaces.
-  `Enter` in a block of code goes on in the block, and on its empty last line
-  ends it; `Backspace` at the start of a line of code joins it with the line
-  before, and at the start of the block makes the line text again.
+  `Enter` in a block of code always goes on in the block, empty lines too.
+  `Backspace` at the start of a line of code joins it with the line before,
+  and at the start of the block makes the line text again.
 * Formatting is not made of pieces of text but of ranges over one text, so
   where a span starts or ends there are several places for the cursor: `a |*b*`
   is outside the span and `a *|b*` inside it. Moving right from inside a span,
-  the cursor stops before its closing marker and then after it. A title, a
-  list item or a block of code has a place before it too, outside of it: text
-  typed there is a plain line of its own before it.
-* `Ctrl+E` opens the whole document as its markup, the cursor at the same
-  place: every keystroke reads it again and, when it reads, the document
-  follows; markup that does not read keeps the last valid version and says
-  why. `Ctrl+E` again closes it, the cursor at the same place of the text.
+  the cursor stops before its closing marker and then after it. A title or a
+  list item has a place before it too, outside of it: text typed there is a
+  plain line of its own before it.
+* A block of code has a place before it and one after it, outside of it,
+  each in the gap between the block and what is around it: the cursor shows
+  there as a line across the gap. The arrows go through them (`Down` from
+  its last line is after it) and a click on a gap places the cursor there.
+  Text typed there is prose, a plain line of its own before or after the
+  block; `Enter` after a block starts an empty line after it. After a block,
+  `Backspace` deletes the end of the block and `Delete` the start of the
+  line after it (an empty line, all of it).
+* `Ctrl+E` opens the whole document as its markup, its metadata line first,
+  the cursor at the same place: every keystroke reads it again and, when it
+  reads, the document follows; markup that does not read keeps the last
+  valid version and says why. `Ctrl+E` again closes it, the cursor at the
+  same place of the text. Editing the metadata there changes the document,
+  as editing its text does.
 * There can be several cursors, each possibly selecting text; typing,
   deleting and moving apply to all of them. An action undoes as one step,
   and so does typing until the cursor moves; undo brings the cursors back.
@@ -230,6 +246,7 @@ bold text, titles, lists and code as through plain text.
 | `Ctrl+K` | make the selection a link |
 | `Ctrl+Space` | check or uncheck the checklist item |
 | `Ctrl+Shift+O` | show or hide the outline and backlinks |
+| `Ctrl+Shift+T` | write the blocks of code to their files (tangle) |
 | `Alt+Left` | go back where the last link was followed from |
 
 Every typed character inserts itself. A click places the cursor (on a link,
@@ -243,6 +260,60 @@ The keymap is `sw_editor::keys::binding`; key names are those of
 other keys are `Enter`, `Backspace`, `Tab`, `Left`, `F1`…, with the
 modifiers `Ctrl+`, `Alt+`, `Shift+` in that order).
 
+## Literate programming
+
+A program can be written as documents that explain it: its code is in their
+blocks, in the order that explains it best, and **tangling** writes each
+block to the file it belongs to, as org-mode does. A document says where its
+blocks go in its metadata, and each block can say otherwise:
+
+```html
+<meta tangle-dir="~/src/calc" tangle="src/main.rs" lang="rust"/>
+<h1>Calc</h1>
+<pre>
+fn main() {}
+</pre>
+<pre lang="toml" tangle="Cargo.toml">
+[package]
+name = "calc"
+</pre>
+<pre lang="sh">
+cargo run
+</pre>
+<pre tangle="no">
+fn not_written() {}
+</pre>
+```
+
+* `lang` is the language of the blocks that name none: the first block is
+  Rust, written to `src/main.rs`.
+* `tangle` is the file of the blocks that name none, **when they are in the
+  document's language** (all of them, when it names no language): the shell
+  block is only shown, the Cargo manifest goes to a file of its own, and
+  `tangle="no"` keeps a block out of every file.
+* Relative files are in `tangle-dir` (relative to the document's directory),
+  or, without it, in the document's directory; `~/x` is in the home
+  directory.
+* A file is made of its blocks, a blank line between two of them, and
+  written only when that changes what it holds (its directories made).
+  Files no block goes to any more are left as they are. Only documents
+  (`.sw` files) are tangled, and never written to.
+* A project can be several documents: a file is made of the blocks going to
+  it of **every document** that may share it (those of `~/sw` and those next
+  to the document tangled), ordered by the documents' files
+  (`calc/01-intro`, `calc/02-parser`…), then as they are in each. Tangling
+  any of them writes the whole file.
+
+`Ctrl+Shift+T` (`tangle`, in the File menu) tangles the document as it is,
+saved or not: the status bar says how many files were written. With
+`toggle-tangle-on-save` (File, Tangle on Save) the document is tangled too
+whenever it is saved (`tangle-on-save="yes"` in its metadata); by default it
+is only by the command and by `sw tangle`. `tangle-to` (Format, Tangle Block
+To…) asks for the file of the block of the cursor (`no`: none; nothing,
+answered as typed with `Ctrl+Enter`: the document's), and the metadata is
+edited with `Ctrl+E`. A block of code shows
+its language and its file (`rust → src/main.rs`) at its top right.
+
 ## Command line
 
 ```
@@ -253,6 +324,7 @@ sw outline <doc>               its titles, with their lines and slugs
 sw tasks [<doc>]               its tasks (without a document: the open tasks of ~/sw)
 sw links <doc>                 its links, those leading nowhere marked
 sw backlinks <doc>             the links of documents of ~/sw to it
+sw tangle <doc>...             write their blocks of code to their files
 ```
 
 `<doc>` is a file or the name of a document of `~/sw`. In the HTML, titles
@@ -263,11 +335,11 @@ files next to each other.
 
 | Crate | Role |
 |---|---|
-| `sw-doc` | Documents: rich text (`text.rs`: a string with its formatting as ranges, places as offsets and depths among markers, edits that move places along), the markup format (`format.rs`, parsed and printed with round trip), what the text means (`semantics.rs`), the index of `~/sw` (`index.rs`), export to Markdown and HTML (`export.rs`), and where documents live and how links name places (`docs.rs`). |
+| `sw-doc` | Documents: rich text (`text.rs`: a string with its formatting as ranges, places as offsets and depths among markers, edits that move places along), the markup format (`format.rs`, parsed and printed with round trip), what the text means (`semantics.rs`), the index of `~/sw` (`index.rs`), export to Markdown and HTML (`export.rs`), where documents live and how links name places (`docs.rs`), and tangling blocks of code into files (`tangle.rs`). |
 | `sw-editor` | Editing kernel independent of any GUI: the view (styled blocks plus the places of the cursor), multiple selections kept valid across edits, undo, the editing actions (`action.rs`) and the keys and clicks that run them (`keys.rs`). |
 | `sw-text` | The typographic stack, independent of any GUI: fontconfig (loaded at run time) matches fonts, finds a fallback font for every character the requested one lacks and dictates rendering options; HarfRust shapes; UAX #14 line breaking and grapheme clusters give lines and cursor positions; FreeType hints and rasterizes. |
 | `sw-gui` | The egui window: turns key presses and clicks into key names, draws the view, the selections and the panel of what the document means, and provides layout for vertical motion. |
-| `sw-cli` | `sw render`, `export`, `fmt`, `outline`, `tasks`, `links`, `backlinks`. |
+| `sw-cli` | `sw render`, `export`, `fmt`, `outline`, `tasks`, `links`, `backlinks`, `tangle`. |
 
 ### Text rendering
 

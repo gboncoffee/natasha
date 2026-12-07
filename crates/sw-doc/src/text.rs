@@ -450,6 +450,24 @@ impl RichText {
         Shift::Insert { at: At::new(offset, 0), len: 1 }
     }
 
+    /// Starts a plain, empty line right after the line ending at `end`
+    /// (which keeps its formatting; what follows goes one line down).
+    pub fn line_after(&mut self, end: usize) -> Shift {
+        for m in &mut self.marks {
+            if m.start > end {
+                m.start += 1;
+                m.end += 1;
+            }
+        }
+        self.text.insert(end, '\n');
+        for a in &mut self.anchors {
+            if a.offset > end {
+                a.offset += 1;
+            }
+        }
+        Shift::Insert { at: At::new(end + 1, 0), len: 1 }
+    }
+
     /// Formats bytes `start..end` of a line as a span, when it nests with the
     /// other spans (and, for a link, is in no other link): true when done.
     pub fn wrap(&mut self, start: usize, end: usize, kind: Markup) -> bool {
@@ -723,6 +741,19 @@ mod tests {
         let sh = t.delete(At::new(1, 0), 3);
         assert_eq!(sh.map(At::new(2, 0)), At::new(1, 0));
         assert_eq!(sh.map(At::new(4, 0)), At::new(2, 0));
+    }
+
+    #[test]
+    fn lines_start_before_and_after_formatted_ones() {
+        let code = Markup::Pre { lang: Name::new("rs"), tangle: Name::new("") };
+        let mut t = rt("x\ny", vec![Mark::span(0, 1, code), bold(2, 3)]);
+        let sh = t.line_after(1);
+        assert_eq!((t.text.as_str(), t.marks.clone()), ("x\n\ny", vec![Mark::span(0, 1, code), bold(3, 4)]));
+        // The end of the line stays; the next line moves down.
+        assert_eq!(sh.map(At::new(1, 0)), At::new(1, 0));
+        assert_eq!(sh.map(At::new(2, 0)), At::new(3, 0));
+        t.line_before(0);
+        assert_eq!((t.text.as_str(), t.marks[0]), ("\nx\n\ny", Mark::span(1, 2, code)));
     }
 
     #[test]

@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, Align2, CentralPanel, Color32, Event, FontId, Panel, Rect, ScrollArea, Sense, Shape, Stroke, Vec2, pos2};
 use sw_editor::keys::key_event_name;
 use sw_doc::index::Index;
-use sw_doc::{docs, semantics};
+use sw_doc::{docs, semantics, tangle};
 use sw_editor::{Action, BlockKind, Editor, Layout, Markup, Pos, View};
 use sw_text::{FamilyId, FontStyle, FontSystem, Span, SpanStyle, TextLayout};
 use theme::palette;
@@ -68,12 +68,16 @@ struct App {
 
 const MAX_WIDTH: f32 = 760.0;
 
+/// Height of the gap before or after a block of code (see `BlockKind::Gap`),
+/// with the space around it as wide as between two other blocks.
+const GAP: f32 = 10.0;
+
 /// Size of a block's text in points, and whether it is monospace.
 fn block_font(kind: BlockKind) -> (f32, bool) {
     match kind {
-        BlockKind::Source | BlockKind::Pre(_) => (11.0, true),
+        BlockKind::Source | BlockKind::Pre { .. } => (11.0, true),
         BlockKind::Error => (10.5, false),
-        BlockKind::Paragraph => (12.0, false),
+        BlockKind::Paragraph | BlockKind::Gap => (12.0, false),
         BlockKind::Line(Markup::Heading(level), _) => (
             match level {
                 1 => 24.0,
@@ -115,6 +119,15 @@ fn rgba(c: Color32) -> [u8; 4] {
 
 impl App {
     fn handle_input(&mut self, ctx: &egui::Context) {
+        // Keys are the document's: Tab and the arrows do not move egui's
+        // keyboard focus to the window's widgets (the menu bar), where
+        // Enter would then press them.
+        ctx.memory_mut(|m| {
+            m.move_focus(egui::FocusDirection::None);
+            if let Some(id) = m.focused() {
+                m.surrender_focus(id);
+            }
+        });
         let events = ctx.input(|i| i.events.clone());
         // Pasting inserts what the system's clipboard has.
         for ev in &events {
@@ -245,9 +258,13 @@ impl App {
         // Whole physical pixels: glyphs must land on the pixel grid.
         let snap = |v: f32| (v * ppp).round() / ppp;
         for (i, block) in view.blocks.iter().enumerate() {
-            let pad = if matches!(block.kind, BlockKind::Source | BlockKind::Pre(_)) { 8.0 } else { 0.0 };
+            let pad = if matches!(block.kind, BlockKind::Source | BlockKind::Pre { .. }) { 8.0 } else { 0.0 };
             let layout = self.layout_block(&view, i, ((width - 2.0 * pad) * ppp).floor(), ppp, &mut next_cache);
-            let size = Vec2::new(layout.width / ppp, layout.height / ppp) + Vec2::splat(2.0 * pad);
+            let gap = block.kind == BlockKind::Gap;
+            let size = match gap {
+                true => Vec2::new(0.0, GAP),
+                false => Vec2::new(layout.width / ppp, layout.height / ppp) + Vec2::splat(2.0 * pad),
+            };
             let (rect, response) = ui.allocate_exact_size(Vec2::new(width.max(size.x), size.y.ceil()), Sense::click_and_drag());
             let origin = pos2(snap(rect.min.x + pad), snap(rect.min.y + pad));
             placed.push((rect, origin));
@@ -266,11 +283,17 @@ impl App {
                 painter.rect_filled(rect, 4.0, palette::SURFACE);
                 painter.rect_stroke(rect, 4.0, Stroke::new(1.0, palette::SELECTION), egui::StrokeKind::Inside);
             }
-            if let BlockKind::Pre(lang) = block.kind {
+            if let BlockKind::Pre { lang, tangle } = block.kind {
                 painter.rect_filled(rect, 4.0, palette::SURFACE);
-                let lang = lang.get();
-                if !lang.is_empty() {
-                    painter.text(rect.right_top() + Vec2::new(-6.0, 4.0), Align2::RIGHT_TOP, &*lang, FontId::monospace(10.0), palette::COMMENT);
+                // Its language, as the document gives it, and the file it is tangled to.
+                let (lang, file) = tangle::effective(&self.editor.doc.meta, &lang.get(), &tangle.get());
+                let label = match file {
+                    Some(f) if lang.is_empty() => format!("\u{2192} {f}"),
+                    Some(f) => format!("{lang} \u{2192} {f}"),
+                    None => lang,
+                };
+                if !label.is_empty() {
+                    painter.text(rect.right_top() + Vec2::new(-6.0, 4.0), Align2::RIGHT_TOP, &label, FontId::monospace(10.0), palette::COMMENT);
                 }
             }
             if ui.is_rect_visible(rect) {
@@ -300,9 +323,14 @@ impl App {
                     continue;
                 }
                 let primary = cursor == Some((b, d));
-                let (x, top, h) = layout.caret(d);
-                let min = origin + Vec2::new(x / ppp, top / ppp);
-                let caret = Rect::from_min_size(pos2(snap(min.x), min.y), Vec2::new(1.5, h / ppp));
+                let caret = if gap {
+                    // Between the block of code and what is around it: a line across the gap.
+                    Rect::from_min_size(pos2(snap(rect.min.x), snap(rect.center().y - 1.0)), Vec2::new(24.0, 2.0))
+                } else {
+                    let (x, top, h) = layout.caret(d);
+                    let min = origin + Vec2::new(x / ppp, top / ppp);
+                    Rect::from_min_size(pos2(snap(min.x), min.y), Vec2::new(1.5, h / ppp))
+                };
                 ui.painter().rect_filled(caret, 0.0, palette::FOREGROUND);
                 if primary {
                     popup_at = Some(caret.left_bottom() + Vec2::new(0.0, 4.0));
@@ -322,7 +350,9 @@ impl App {
                 matches!(k, BlockKind::Line(Markup::Bullet { .. } | Markup::Numbered { .. } | Markup::Check { .. }, _))
             };
             let next_is_item = view.blocks.get(i + 1).is_some_and(|b| is_item(b.kind));
+            let near_gap = gap || view.blocks.get(i + 1).is_some_and(|b| b.kind == BlockKind::Gap);
             ui.add_space(match block.kind {
+                _ if near_gap => 1.0,
                 k if is_item(k) && next_is_item => 0.0,
                 _ => 12.0,
             });

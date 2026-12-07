@@ -22,6 +22,9 @@ pub enum Pos {
     /// code), outside of it, at the byte offset where the line starts:
     /// typing there starts a plain line before it.
     Before(usize),
+    /// Right after a block of code, outside of it, at the byte offset where
+    /// its last line ends: typing there starts a plain line after it.
+    After(usize),
     /// In the document's markup, while it is open (`toggle_source`), at a byte offset.
     Source(usize),
 }
@@ -55,8 +58,12 @@ pub enum BlockKind {
     /// marker is shown as it is written (the cursor is on the line), else
     /// the window draws it (a bullet, a number, a box).
     Line(Markup, bool),
-    /// A block of code, in a language.
-    Pre(Name),
+    /// A block of code, in a language (empty: none), tangled to a file
+    /// (empty: as the document says; see `sw_doc::tangle::effective`).
+    Pre { lang: Name, tangle: Name },
+    /// The place before or after a block of code, between it and what is
+    /// around it: no text, one stop (drawn as a line across the gap).
+    Gap,
     /// The document's markup, open for editing.
     Source,
     /// Why the markup being edited does not read as a document.
@@ -109,9 +116,10 @@ impl View {
         None
     }
 
-    /// Plain text of the whole view, one block per line (for tests and debugging).
+    /// Plain text of the whole view, one block per line, gaps left out
+    /// (for tests and debugging).
     pub fn plain(&self) -> String {
-        self.blocks.iter().map(|b| b.text()).collect::<Vec<_>>().join("\n")
+        self.blocks.iter().filter(|b| b.kind != BlockKind::Gap).map(|b| b.text()).collect::<Vec<_>>().join("\n")
     }
 
     /// Index of the stop best representing `pos`.
@@ -120,6 +128,7 @@ impl View {
         let key = |p: Pos| match p {
             Pos::Text(a) => (a.offset, 1, a.depth),
             Pos::Before(o) => (o, 0, 0),
+            Pos::After(o) => (o, 2, 0),
             Pos::Source(o) => (o, 0, 0),
         };
         let k = key(pos);
@@ -130,7 +139,7 @@ impl View {
         match pos {
             // Not a place of its own: the one before it.
             Pos::Text(_) | Pos::Source(_) => i.checked_sub(1).or((!self.stops.is_empty()).then_some(0)),
-            Pos::Before(o) => self.locate(Pos::Text(At::new(o, 0))),
+            Pos::Before(o) | Pos::After(o) => self.locate(Pos::Text(At::new(o, 0))),
         }
     }
 
@@ -171,7 +180,7 @@ pub fn revealed_marks(t: &RichText, positions: &[Pos]) -> Vec<usize> {
                     }
                 }
             }
-            Pos::Source(_) => {}
+            Pos::After(_) | Pos::Source(_) => {}
         }
     }
     out.sort_unstable();
@@ -284,16 +293,20 @@ impl Builder<'_> {
         loop {
             let mut end = t.line_end(pos);
             match self.index.line_mark(pos) {
-                Some(li) if let Markup::Pre(lang) = t.marks[li].kind => {
+                Some(li) if let pre @ Markup::Pre { lang, tangle } = t.marks[li].kind => {
+                    // The places before and after a block of code are gaps
+                    // of their own: with no marker, they would show as the
+                    // start and the end of its text.
                     self.flush(BlockKind::Paragraph);
                     self.para.push(Piece::Stop(Pos::Before(pos)));
+                    self.flush(BlockKind::Gap);
                     let code = Style { code: true, ..Style::default() };
                     loop {
                         self.line(pos, end, &code);
                         // The next line, when it is of the same block.
                         let next = end + 1;
                         let same = end < t.text.len()
-                            && self.index.line_mark(next).is_some_and(|i| t.marks[i].kind == Markup::Pre(lang));
+                            && self.index.line_mark(next).is_some_and(|i| t.marks[i].kind == pre);
                         if !same {
                             break;
                         }
@@ -301,7 +314,9 @@ impl Builder<'_> {
                         pos = next;
                         end = t.line_end(pos);
                     }
-                    self.flush(BlockKind::Pre(lang));
+                    self.flush(BlockKind::Pre { lang, tangle });
+                    self.para.push(Piece::Stop(Pos::After(end)));
+                    self.flush(BlockKind::Gap);
                 }
                 Some(li) => {
                     self.flush(BlockKind::Paragraph);

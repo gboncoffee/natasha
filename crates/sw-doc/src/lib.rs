@@ -9,6 +9,7 @@ pub mod format;
 pub mod index;
 pub mod markup;
 pub mod semantics;
+pub mod tangle;
 pub mod text;
 
 pub use document::Document;

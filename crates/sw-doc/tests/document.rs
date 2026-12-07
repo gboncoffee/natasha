@@ -22,7 +22,7 @@ fn code_is_verbatim() {
     let src = "text\n<pre lang=\"rust\">\nfn main() { if a &lt; b && c { } }\n\n  *x*\n</pre>\nmore <code>&lt;b&gt;x&lt;/b&gt;</code> end";
     let t = parse(src).unwrap();
     assert_eq!(t.text, "text\nfn main() { if a < b && c { } }\n\n  *x*\nmore <b>x</b> end");
-    let rust = Markup::Pre(Name::new("rust"));
+    let rust = Markup::Pre { lang: Name::new("rust"), tangle: Name::new("") };
     assert_eq!(t.line_kind(5), Some(rust));
     assert_eq!(t.line_kind(t.text.find("  *x*").unwrap()), Some(rust));
     assert_eq!(t.line_kind(t.text.find("more").unwrap()), None);
@@ -34,9 +34,23 @@ fn code_is_verbatim() {
     assert_eq!(print(&t), "<pre>\nlet x = 1 &lt; 2;\n</pre>\n");
     // An empty block is an empty line of code.
     let t = parse("<pre>\n</pre>\n").unwrap();
-    assert_eq!((t.text.as_str(), t.line_kind(0)), ("", Some(Markup::Pre(Name::new("")))));
+    assert_eq!((t.text.as_str(), t.line_kind(0)), ("", Some(Markup::Pre { lang: Name::new(""), tangle: Name::new("") })));
     // Two languages are two blocks.
     round_trip("<pre lang=\"a\">\nx\n</pre>\n<pre lang=\"b\">\ny\n</pre>\n");
+}
+
+#[test]
+fn blocks_of_code_name_the_files_they_are_tangled_to() {
+    let src = "<pre lang=\"rust\" tangle=\"src/a.rs\">\nx\n</pre>\n<pre lang=\"rust\" tangle=\"src/b.rs\">\ny\n</pre>\n<pre tangle=\"no\">\nz\n</pre>\n";
+    round_trip(src);
+    let t = parse(src).unwrap();
+    assert_eq!(t.line_kind(0), Some(Markup::Pre { lang: Name::new("rust"), tangle: Name::new("src/a.rs") }));
+    // The same language, but two files: two blocks.
+    let blocks = semantics::code_blocks(&t);
+    let seen: Vec<(&str, &str, &str)> = blocks.iter().map(|b| (b.lang.as_str(), b.tangle.as_str(), b.text.as_str())).collect();
+    assert_eq!(seen, [("rust", "src/a.rs", "x"), ("rust", "src/b.rs", "y"), ("", "no", "z")]);
+    // Rendered, they are code as any other.
+    assert_eq!(export::to_markdown(&t).matches("```rust").count(), 2);
 }
 
 #[test]

@@ -291,6 +291,68 @@ fn enter_splits_formatted_text() {
 }
 
 #[test]
+fn blocks_of_code_are_tangled_to_the_file_they_name() {
+    let mut e = editor("a\n<pre lang=\"rust\">\nlet x = 1;\nlet y = 2;\n</pre>\nb\n");
+    // Not in code: no file to set.
+    keys(&mut e, &["Alt+X"]);
+    typing(&mut e, "tangle-to");
+    keys(&mut e, &["Enter"]);
+    assert_eq!(e.prompt.as_ref().map(|p| p.question()), Some("Tangle to: "));
+    typing(&mut e, "src/x.rs");
+    keys(&mut e, &["Ctrl+Enter"]);
+    assert_eq!(e.status, "not in a block of code");
+    // In the block, every line of it goes to the file.
+    keys(&mut e, &["Down", "Down", "Down", "Alt+X"]);
+    typing(&mut e, "tangle-to");
+    keys(&mut e, &["Enter"]);
+    typing(&mut e, "src/x.rs");
+    keys(&mut e, &["Ctrl+Enter"]);
+    assert_eq!(source(&e), "a\n<pre lang=\"rust\" tangle=\"src/x.rs\">\nlet x = 1;\nlet y = 2;\n</pre>\nb\n");
+    assert_eq!(e.status, "the block is tangled to src/x.rs");
+    assert!(matches!(e.view().blocks[2].kind, BlockKind::Pre { tangle, .. } if &*tangle.get() == "src/x.rs"));
+    // The files offered: those of the document, then none.
+    keys(&mut e, &["Alt+X"]);
+    typing(&mut e, "tangle-to");
+    keys(&mut e, &["Enter"]);
+    let offered: Vec<String> = e.prompt.as_ref().unwrap().matches.iter().map(|m| m.text.clone()).collect();
+    assert_eq!(offered, ["src/x.rs", "no"]);
+    keys(&mut e, &["Escape"]);
+    // Lines added to the block go to its file; making a line code keeps it.
+    keys(&mut e, &["End", "Enter"]);
+    typing(&mut e, "z");
+    assert!(source(&e).contains("tangle=\"src/x.rs\">\nlet x = 1;\nlet y = 2;\nz\n</pre>"), "{}", source(&e));
+    e.run(&Action::MakeBlock("rust".into()), &NoLayout);
+    assert!(source(&e).contains("tangle=\"src/x.rs\">\nlet x = 1;\nlet y = 2;\nz\n</pre>"), "{}", source(&e));
+    // Undone, the block names no file again.
+    keys(&mut e, &["Ctrl+Z", "Ctrl+Z", "Ctrl+Z"]);
+    assert_eq!(source(&e), "a\n<pre lang=\"rust\">\nlet x = 1;\nlet y = 2;\n</pre>\nb\n");
+}
+
+#[test]
+fn the_source_shows_the_metadata() {
+    let mut e = editor("<meta creation=\"2026\"/>\na <b>b</b>\n");
+    assert!(!e.modified());
+    keys(&mut e, &["Right", "Ctrl+E"]);
+    // The metadata line first, the cursor after it, where it was.
+    let meta = "<meta creation=\"2026\"/>\n";
+    assert_eq!(e.source.as_ref().unwrap().buffer, format!("{meta}a <b>b</b>\n"));
+    assert_eq!(e.cursor(), Some(Pos::Source(meta.len() + 1)));
+    // Editing it edits the metadata: a change of the document.
+    keys(&mut e, &["Ctrl+Home"]);
+    for _ in 0..5 {
+        keys(&mut e, &["Right"]);
+    }
+    typing(&mut e, " lang=\"rust\"");
+    assert_eq!(e.doc.meta("lang"), Some("rust"));
+    assert_eq!(e.doc.text.text, "a b\n");
+    assert!(e.modified());
+    // Closed from the metadata line, the cursor goes to the start of the text.
+    keys(&mut e, &["Ctrl+E"]);
+    assert_eq!(e.cursor(), Some(Pos::Text(At::new(0, 0))));
+    assert_eq!(e.doc.source(), "<meta lang=\"rust\" creation=\"2026\"/>\na <b>b</b>\n");
+}
+
+#[test]
 fn the_source_of_the_document_is_its_markup() {
     let mut e = editor("a <b>bc</b> d\n");
     keys(&mut e, &["Right", "Right", "Right", "Ctrl+E"]);
@@ -406,41 +468,83 @@ fn text_starts_before_titles_and_items() {
 fn blocks_of_code_are_verbatim_lines() {
     let src = "a\n<pre lang=\"rust\">\nlet x = 1;\n</pre>\nb\n";
     let mut e = editor(src);
-    // A block of its own, between the text around it.
+    // A block of its own, between the text around it, with a gap before and after it.
     let kinds: Vec<BlockKind> = e.view().blocks.iter().map(|b| b.kind).collect();
-    assert_eq!(kinds.len(), 3);
-    assert!(matches!(kinds[1], BlockKind::Pre(l) if &*l.get() == "rust"));
+    assert_eq!(kinds.len(), 5);
+    assert_eq!((kinds[1], kinds[3]), (BlockKind::Gap, BlockKind::Gap));
+    assert!(matches!(kinds[2], BlockKind::Pre { lang, .. } if &*lang.get() == "rust"));
     assert_eq!(e.view().plain(), "a\nlet x = 1;\nb\n");
     // Typing in it: markers and backslashes are only text.
-    keys(&mut e, &["Down", "End"]);
+    keys(&mut e, &["Down", "Down", "End"]);
     typing(&mut e, " // *x* \\bold");
     assert!(e.suggestions().is_empty());
     keys(&mut e, &["Tab"]);
     assert_eq!(source(&e), "a\n<pre lang=\"rust\">\nlet x = 1; // *x* \\bold  \n</pre>\nb\n");
-    // Enter goes on in code; on an empty last line, it ends the block.
+    // Enter always goes on in the block, empty lines too.
     let mut e = editor(src);
-    keys(&mut e, &["Down", "End"]);
-    typing(&mut e, "\nlet y = 2;\n\n");
-    assert_eq!(source(&e), "a\n<pre lang=\"rust\">\nlet x = 1;\nlet y = 2;\n</pre>\n\nb\n");
+    keys(&mut e, &["Down", "Down", "End"]);
+    typing(&mut e, "\n\n\nlet y = 2;\n");
+    assert_eq!(source(&e), "a\n<pre lang=\"rust\">\nlet x = 1;\n\n\nlet y = 2;\n\n</pre>\nb\n");
+    // The place after it is outside of it: typing there is text.
+    keys(&mut e, &["Down"]);
+    let end = e.doc.text.text.find("\nb").unwrap();
+    assert_eq!(e.cursor(), Some(Pos::After(end)));
     typing(&mut e, "after");
-    assert_eq!(source(&e), "a\n<pre lang=\"rust\">\nlet x = 1;\nlet y = 2;\n</pre>\nafter\nb\n");
-    // Empty lines inside the block stay in it.
+    assert_eq!(source(&e), "a\n<pre lang=\"rust\">\nlet x = 1;\n\n\nlet y = 2;\n\n</pre>\nafter\nb\n");
+    // Enter there starts an empty line after the block, the cursor on it.
     let mut e = editor(src);
-    // (Home goes before the block, Right into its first line.)
-    keys(&mut e, &["Down", "Home"]);
+    keys(&mut e, &["Down", "Down", "Down", "Enter"]);
+    assert_eq!(e.cursor(), Some(Pos::Text(At::new(13, 0))));
+    assert_eq!(source(&e), "a\n<pre lang=\"rust\">\nlet x = 1;\n</pre>\n\nb\n");
+    // So is the place before it.
+    let mut e = editor(src);
+    keys(&mut e, &["Down"]);
     assert_eq!(e.cursor(), Some(Pos::Before(2)));
+    typing(&mut e, "intro");
+    assert_eq!(source(&e), "a\nintro\n<pre lang=\"rust\">\nlet x = 1;\n</pre>\nb\n");
+    // Left and right go through them: before the block, its text, after it.
+    let mut e = editor(src);
+    keys(&mut e, &["Down", "Down", "End", "Right"]);
+    assert_eq!(e.cursor(), Some(Pos::After(12)));
     keys(&mut e, &["Right"]);
-    typing(&mut e, "\n");
-    assert!(source(&e).contains("<pre lang=\"rust\">\n\nlet x = 1;\n</pre>"), "{}", source(&e));
+    assert_eq!(e.cursor(), Some(Pos::Text(At::new(13, 0))));
+    keys(&mut e, &["Left", "Left"]);
+    assert_eq!(e.cursor(), Some(Pos::Text(At::new(12, 0))));
+    keys(&mut e, &["Home", "Left"]);
+    assert_eq!(e.cursor(), Some(Pos::Before(2)));
+    keys(&mut e, &["Left"]);
+    assert_eq!(e.cursor(), Some(Pos::Text(At::new(1, 0))));
+    // After the block, Delete deletes the line after it (an empty one, all
+    // of it), and Backspace the end of the block.
+    let mut e = editor("a\n<pre>\nxy\n</pre>\n\nb\n");
+    keys(&mut e, &["Down", "Down", "End", "Right", "Delete"]);
+    assert_eq!(source(&e), "a\n<pre>\nxy\n</pre>\nb\n");
+    assert_eq!(e.cursor(), Some(Pos::After(4)));
+    keys(&mut e, &["Backspace"]);
+    assert_eq!(source(&e), "a\n<pre>\nx\n</pre>\nb\n");
     // Backspace at the start of a line of code joins it with the line
     // before; at the start of the block, the line is no longer code.
+    let mut e = editor(src);
+    keys(&mut e, &["Down", "Down", "Home"]);
+    assert_eq!(e.cursor(), Some(Pos::Text(At::new(2, 0))));
+    typing(&mut e, "\n");
+    assert!(source(&e).contains("<pre lang=\"rust\">\n\nlet x = 1;\n</pre>"), "{}", source(&e));
     keys(&mut e, &["Backspace"]);
     assert!(source(&e).contains("<pre lang=\"rust\">\nlet x = 1;\n</pre>"), "{}", source(&e));
     keys(&mut e, &["Backspace"]);
     assert_eq!(source(&e), "a\nlet x = 1;\nb\n");
+    // A click in an empty block is in it, and Backspace makes its line
+    // text; a click on the gap before it is before it.
+    let mut e = editor("abc\n<pre>\n\n</pre>\n");
+    assert!(e.pointer("Left", 1, 1, 0, &NoLayout));
+    assert_eq!(e.cursor(), Some(Pos::Before(4)));
+    assert!(e.pointer("Left", 1, 2, 0, &NoLayout));
+    assert_eq!(e.cursor(), Some(Pos::Text(At::new(4, 0))));
+    keys(&mut e, &["Backspace"]);
+    assert_eq!(source(&e), "abc\n");
     // Pasting several lines into code keeps them code, empty ones too.
     let mut e = editor(src);
-    keys(&mut e, &["Down", "End"]);
+    keys(&mut e, &["Down", "Down", "End"]);
     e.clipboard = "\n\nz".into();
     keys(&mut e, &["Ctrl+V"]);
     assert_eq!(source(&e), "a\n<pre lang=\"rust\">\nlet x = 1;\n\nz\n</pre>\nb\n");
@@ -452,7 +556,10 @@ fn blocks_of_code_are_started_by_name() {
     typing(&mut e, "Run:\n\\block");
     keys(&mut e, &["Tab"]);
     assert_eq!(e.prompt.as_ref().map(|p| p.question()), Some("Language: "));
-    typing(&mut e, "sh\nls -la\n\nDone.");
+    typing(&mut e, "sh\nls -la");
+    // Down leaves the block: what is typed after it is text.
+    keys(&mut e, &["Down"]);
+    typing(&mut e, "Done.");
     assert_eq!(source(&e), "Run:\n<pre lang=\"sh\">\nls -la\n</pre>\nDone.");
     // \block only alone on its line.
     let mut e = Editor::from_source("").unwrap();

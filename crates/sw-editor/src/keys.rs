@@ -73,6 +73,7 @@ pub const KEYMAP: &[(&str, &str)] = &[
     ("Ctrl+Space", "check or uncheck the checklist item"),
     ("Ctrl+Shift+O", "show or hide the outline and backlinks"),
     ("Alt+Left", "go back where the last link was followed from"),
+    ("Ctrl+Shift+T", "write the blocks of code to their files (tangle)"),
     ("Alt+X", "run a command by its name"),
 ];
 
@@ -86,10 +87,13 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
     ("new-document", "Ctrl+T", "start a new document"),
     ("open-document", "Ctrl+O", "open a document by name"),
     ("rename", "Ctrl+R", "rename the document"),
+    ("tangle", "Ctrl+Shift+T", "write the blocks of code to their files (tangle)"),
+    ("toggle-tangle-on-save", "", "tangle the document whenever it is saved, or stop"),
     ("return", "Alt+Left", "go back where the last link was followed from"),
     ("make-link", "Ctrl+K", "make the selection a link"),
     ("link-here", "Ctrl+Shift+L", "copy a link to the cursor's place"),
     ("code-block", "", "make the line a block of code"),
+    ("tangle-to", "", "set the file the block of code is tangled to"),
     ("anchor", "", "add an anchor at the cursor"),
     ("toggle-check", "Ctrl+Space", "check or uncheck the checklist item"),
     ("unwrap", "Ctrl+U", "remove the formatting around the cursor"),
@@ -119,6 +123,9 @@ pub const MENUS: &[(&str, &[(&str, &str)])] = &[
             ("", ""),
             ("Save", "save"),
             ("", ""),
+            ("Tangle", "tangle"),
+            ("Tangle on Save", "toggle-tangle-on-save"),
+            ("", ""),
             ("Quit", "quit"),
         ],
     ),
@@ -143,6 +150,7 @@ pub const MENUS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("Make Link…", "make-link"),
             ("Block of Code…", "code-block"),
+            ("Tangle Block To…", "tangle-to"),
             ("Anchor…", "anchor"),
             ("", ""),
             ("Check / Uncheck", "toggle-check"),
@@ -182,6 +190,8 @@ pub fn command(name: &str) -> Option<Action> {
         "code-block" => Some(Action::Prompt(PromptKind::Language)),
         "anchor" => Some(Action::Prompt(PromptKind::Anchor)),
         "single-cursor" => Some(Action::SingleCursor),
+        "tangle-to" => Some(Action::Prompt(PromptKind::Tangle)),
+        "toggle-tangle-on-save" => Some(Action::ToggleTangleOnSave),
         n => COMMANDS.iter().find(|(c, k, _)| *c == n && !k.is_empty()).and_then(|(_, k, _)| key(k)),
     }
 }
@@ -250,6 +260,7 @@ pub fn binding(name: &str) -> Option<Action> {
         "Ctrl+K" => Prompt(PromptKind::LinkTo),
         "Ctrl+Space" => ToggleCheck(None),
         "Ctrl+Shift+O" => TogglePanel,
+        "Ctrl+Shift+T" => Tangle,
         "Alt+X" => Prompt(PromptKind::Command),
         _ => return None,
     })

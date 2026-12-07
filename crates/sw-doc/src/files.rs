@@ -52,6 +52,27 @@ pub fn resolve(base: Option<&Path>, path: &str) -> PathBuf {
     joined.components().filter(|c| *c != std::path::Component::CurDir).collect()
 }
 
+/// A path without `.` components, each `..` taking the component before it
+/// away (`/a/./b/../c` is `/a/c`), as written: links are not followed.
+pub fn normalize(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for c in path.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => match out.components().next_back() {
+                Some(Component::Normal(_)) => {
+                    out.pop();
+                }
+                Some(Component::RootDir | Component::Prefix(_)) => {}
+                _ => out.push(".."),
+            },
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 /// Reads a whole file as UTF-8 text.
 pub fn read_text(path: &Path) -> Result<String, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;

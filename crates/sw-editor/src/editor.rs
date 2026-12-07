@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use sw_doc::docs::{self, Location, Target};
 use sw_doc::semantics::{self, LineIndex};
 use sw_doc::text::{Anchor, At, Mark, RichText};
-use sw_doc::{Document, files, format};
+use sw_doc::{Document, files, format, tangle};
 
 use crate::action::{Action, Motion, PromptKind};
 use crate::fuzzy::{self, Match};
@@ -287,7 +287,7 @@ impl Editor {
             group: None,
             panel: false,
         };
-        e.saved = e.doc.body();
+        e.saved = e.content();
         // No cursor until one is placed (a click, a key); but an empty
         // document has nothing to click: it can be typed into at once.
         if e.doc.text.text.is_empty() && e.doc.text.marks.is_empty() {
@@ -401,7 +401,7 @@ impl Editor {
     fn offset_of(&self, p: Pos) -> Option<usize> {
         match p {
             Pos::Text(a) => Some(a.offset),
-            Pos::Before(o) | Pos::Source(o) => Some(o),
+            Pos::Before(o) | Pos::After(o) | Pos::Source(o) => Some(o),
         }
     }
 
@@ -447,9 +447,16 @@ impl Editor {
         self.parent.as_ref().map_or(0, |p| 1 + p.depth())
     }
 
-    /// Whether the text changed since it was opened or saved.
+    /// Whether the document changed since it was opened or saved.
     pub fn modified(&self) -> bool {
-        self.doc.body() != self.saved
+        self.content() != self.saved
+    }
+
+    /// What the document says, to tell whether it changed: its text and its
+    /// metadata, but for the times it was created and changed.
+    fn content(&self) -> String {
+        let meta: format::Metadata = self.doc.meta.iter().filter(|(k, _)| k != "creation" && k != "modification").cloned().collect();
+        format!("{}{}", format::print_metadata(&meta), self.doc.body())
     }
 
     // ------------------------------------------------------------- input
@@ -583,7 +590,7 @@ impl Editor {
         t.anchors = anchors.clone();
         (self.selections, self.primary) = sels.clone();
         if let Some(src) = &mut self.source {
-            src.buffer = format::print(&self.doc.text);
+            src.buffer = self.doc.source();
             src.error = None;
             let len = src.buffer.len();
             self.selections = vec![Selection::caret(Pos::Source(len))];
@@ -655,6 +662,7 @@ impl Editor {
                     PromptKind::LinkTo => Action::MakeLink(text),
                     PromptKind::Language => Action::MakeBlock(text),
                     PromptKind::Anchor => Action::AddAnchor(text),
+                    PromptKind::Tangle => Action::SetTangle(text),
                     PromptKind::Command => match crate::keys::command(&text) {
                         Some(a) => a,
                         None => {
@@ -696,6 +704,17 @@ impl Editor {
             Action::LinkHere => return self.link_here(),
             Action::ToggleCheck(at) => return self.toggle_check(*at),
             Action::TogglePanel => self.panel = !self.panel,
+            Action::Tangle => return self.tangle(),
+            Action::SetTangle(target) => return self.set_tangle(target),
+            Action::ToggleTangleOnSave => {
+                let on = self.doc.meta(tangle::ON_SAVE) == Some("yes");
+                if on {
+                    self.doc.remove_meta(tangle::ON_SAVE);
+                } else {
+                    self.doc.set_meta(tangle::ON_SAVE, "yes");
+                }
+                self.status = if on { "saving no longer tangles" } else { "saving tangles too" }.into();
+            }
             Action::Copy | Action::Cut => {
                 let text = self.selected_text();
                 if text.is_empty() {
@@ -870,6 +889,12 @@ impl Editor {
         let ok = match p {
             Pos::Source(o) => self.source.as_ref().is_some_and(|s| o <= s.buffer.len() && s.buffer.is_char_boundary(o)),
             Pos::Before(o) => t.marks.iter().any(|m| m.is_line() && m.start == o),
+            // The end of the last line of a block of code.
+            Pos::After(o) => {
+                t.line_kind(o).is_some_and(|k| matches!(k, sw_doc::Markup::Pre { .. }))
+                    && t.line_end(o) == o
+                    && (o >= t.text.len() || t.line_kind(o + 1) != t.line_kind(o))
+            }
             Pos::Text(at) => at.offset <= t.text.len() && t.text.is_char_boundary(at.offset),
         };
         ok && self.order(p).is_some()
@@ -1007,8 +1032,8 @@ impl Editor {
         let lines = LineIndex::new(t);
         let loc = match self.cursor()? {
             Pos::Before(o) => Location::Line(lines.line(o), None),
-            Pos::Text(at) => {
-                let (l, c) = lines.line_col(t, at.offset);
+            Pos::Text(At { offset: o, .. }) | Pos::After(o) => {
+                let (l, c) = lines.line_col(t, o);
                 Location::Line(l, Some(c))
             }
             Pos::Source(_) => Location::Start,
@@ -1061,13 +1086,26 @@ impl Editor {
                 }
             }
             PromptKind::Language => {
-                let mut langs: Vec<String> = semantics::code_blocks(&self.doc.text).into_iter().map(|b| b.lang).filter(|l| !l.is_empty()).collect();
+                // The document's language first.
+                let mut langs: Vec<String> = self.doc.meta(tangle::LANG).map(str::to_string).into_iter().collect();
+                langs.extend(semantics::code_blocks(&self.doc.text).into_iter().map(|b| b.lang));
+                langs.retain(|l| !l.trim().is_empty());
                 langs.extend(LANGUAGES.iter().map(|l| l.to_string()));
                 let mut seen = std::collections::HashSet::new();
                 langs.retain(|l| seen.insert(l.clone()));
                 langs
             }
             PromptKind::Command => crate::keys::COMMANDS.iter().map(|(name, _, _)| name.to_string()).collect(),
+            // The document's file, those of its blocks, then none.
+            PromptKind::Tangle => {
+                let mut files: Vec<String> = self.doc.meta(tangle::TANGLE).map(str::to_string).into_iter().collect();
+                files.extend(semantics::code_blocks(&self.doc.text).into_iter().map(|b| b.tangle));
+                files.push(tangle::NO.to_string());
+                files.retain(|f| !f.trim().is_empty());
+                let mut seen = std::collections::HashSet::new();
+                files.retain(|f| seen.insert(f.clone()));
+                files
+            }
             PromptKind::Rename | PromptKind::Anchor => vec![],
         }
     }
@@ -1212,19 +1250,19 @@ impl Editor {
             self.status = "no file to save to".into();
             return;
         };
-        let body = self.doc.body();
+        let content = self.content();
         let now = docs::now();
         if self.doc.meta("creation").is_none() {
             self.doc.set_meta("creation", &now);
         }
-        let changed = body != self.saved;
+        let changed = content != self.saved;
         let old = self.doc.meta("modification").map(str::to_string);
         if changed {
             self.doc.set_meta("modification", &now);
         }
         self.status = match files::write(&path, self.doc.source().as_bytes()) {
             Ok(()) => {
-                self.saved = body;
+                self.saved = content;
                 format!("saved {}", docs::short_name(&path))
             }
             Err(e) => {
@@ -1236,5 +1274,41 @@ impl Editor {
                 format!("cannot save {}: {e}", path.display())
             }
         };
+        if self.status.starts_with("saved") && self.doc.meta(tangle::ON_SAVE) == Some("yes") {
+            let saved = std::mem::take(&mut self.status);
+            self.tangle();
+            self.status = format!("{saved}; {}", self.status);
+        }
+    }
+
+    /// Writes the blocks of code of the document (as it is, saved or not)
+    /// to the files they are tangled to, with those of the documents
+    /// sharing them (see `sw_doc::tangle`).
+    fn tangle(&mut self) -> bool {
+        if std::mem::take(&mut self.source_dirty) {
+            self.reparse();
+        }
+        let files = match tangle::tangle(&[(self.name.clone(), self.doc.clone())]) {
+            Ok(f) => f,
+            Err(e) => {
+                self.status = format!("cannot tangle: {e}");
+                return false;
+            }
+        };
+        if files.is_empty() {
+            self.status = "nothing to tangle".into();
+            return false;
+        }
+        if let Some((_, Err(e))) = files.iter().find(|(_, r)| r.is_err()) {
+            self.status = format!("cannot tangle: {e}");
+            return false;
+        }
+        let unchanged = files.iter().filter(|(_, r)| *r == Ok(tangle::Outcome::Unchanged)).count();
+        let n = files.len();
+        self.status = format!("tangled {n} file{}", if n == 1 { "" } else { "s" });
+        if unchanged > 0 {
+            self.status.push_str(&format!(" ({unchanged} unchanged)"));
+        }
+        true
     }
 }

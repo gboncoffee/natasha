@@ -64,7 +64,7 @@ fn the_first_document_is_new_until_saved() {
     assert!(!e.modified());
     let saved = std::fs::read_to_string(h.join("sw/first.sw")).unwrap();
     assert!(saved.starts_with("<meta creation=\"") && saved.contains(" modification=\"") && saved.ends_with("/>\nhello"), "{saved}");
-    // Metadata is not text: not shown, not editable.
+    // Metadata is not text: not shown in it.
     assert!(!e.view().plain().contains("creation"));
     // Saved again unchanged: the modification time stays.
     let modified = e.doc.meta("modification").unwrap().to_string();
@@ -330,4 +330,42 @@ fn commands_are_run_by_name() {
     typing(&mut e, "zzz");
     keys(&mut e, &["Enter"]);
     assert_eq!(e.status, "no command zzz");
+}
+
+#[test]
+fn documents_are_tangled_by_command_and_on_save() {
+    let h = home();
+    let path = h.join("lit/notes.sw");
+    sw_doc::files::write(&path, b"<meta tangle=\"out/main.rs\" lang=\"rust\"/>\n<pre>\nfn main() {}\n</pre>\n<pre lang=\"sh\">\nls\n</pre>\n").unwrap();
+    let mut e = Editor::open_or_new(&path).unwrap();
+    // The document as it is, saved or not.
+    keys(&mut e, &["Ctrl+Home", "Right", "End"]);
+    typing(&mut e, " // 1");
+    keys(&mut e, &["Ctrl+Shift+T"]);
+    assert_eq!(e.status, "tangled 1 file");
+    let out = h.join("lit/out/main.rs");
+    assert_eq!(std::fs::read_to_string(&out).unwrap(), "fn main() {} // 1\n");
+    keys(&mut e, &["Alt+X"]);
+    typing(&mut e, "tangle");
+    keys(&mut e, &["Ctrl+Enter"]);
+    assert_eq!(e.status, "tangled 1 file (1 unchanged)");
+    // Saving tangles only when the document says so.
+    typing(&mut e, "2");
+    keys(&mut e, &["Ctrl+S"]);
+    assert!(e.status.starts_with("saved") && !e.status.contains("tangled"), "{}", e.status);
+    assert_eq!(std::fs::read_to_string(&out).unwrap(), "fn main() {} // 1\n");
+    keys(&mut e, &["Alt+X"]);
+    typing(&mut e, "toggle-tangle-on-save");
+    keys(&mut e, &["Enter"]);
+    assert_eq!(e.status, "saving tangles too");
+    // A change of the document, to be saved.
+    assert!(e.modified());
+    keys(&mut e, &["Ctrl+S"]);
+    assert_eq!(e.status, format!("saved {}; tangled 1 file", path.display()));
+    assert_eq!(std::fs::read_to_string(&out).unwrap(), "fn main() {} // 12\n");
+    assert!(std::fs::read_to_string(&path).unwrap().contains(" tangle-on-save=\"yes\""));
+    // Without blocks to tangle, nothing is.
+    let mut e = first("no code\n");
+    keys(&mut e, &["Ctrl+Shift+T"]);
+    assert_eq!(e.status, "nothing to tangle");
 }

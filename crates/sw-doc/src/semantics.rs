@@ -83,6 +83,8 @@ pub struct Link {
 pub struct CodeBlock {
     /// Its language (empty when it has none).
     pub lang: String,
+    /// The file it is tangled to, as written (empty when it names none).
+    pub tangle: String,
     pub text: String,
     /// Its first line (from 1), and how many lines it has.
     pub line: usize,
@@ -197,23 +199,29 @@ pub fn links(t: &RichText) -> Vec<Link> {
 pub fn code_blocks(t: &RichText) -> Vec<CodeBlock> {
     let lines = LineIndex::new(&t.text);
     let mut out: Vec<CodeBlock> = vec![];
-    let mut prev_end: Option<usize> = None;
+    // The end and the markup of the line of code before.
+    let mut prev: Option<(usize, Markup)> = None;
     for m in t.marks.iter().filter(|m| m.is_line()) {
-        let Markup::Pre(lang) = m.kind else {
-            prev_end = None;
+        let Markup::Pre { lang, tangle } = m.kind else {
+            prev = None;
             continue;
         };
-        let lang = lang.get().to_string();
         let line = &t.text[m.start..m.end];
         match out.last_mut() {
-            Some(b) if prev_end.is_some_and(|e| e + 1 == m.start) && b.lang == lang => {
+            Some(b) if prev.is_some_and(|(e, k)| e + 1 == m.start && k == m.kind) => {
                 b.text.push('\n');
                 b.text.push_str(line);
                 b.lines += 1;
             }
-            _ => out.push(CodeBlock { lang, text: line.to_string(), line: lines.line(m.start), lines: 1 }),
+            _ => out.push(CodeBlock {
+                lang: lang.get().to_string(),
+                tangle: tangle.get().to_string(),
+                text: line.to_string(),
+                line: lines.line(m.start),
+                lines: 1,
+            }),
         }
-        prev_end = Some(m.end);
+        prev = Some((m.end, m.kind));
     }
     out
 }

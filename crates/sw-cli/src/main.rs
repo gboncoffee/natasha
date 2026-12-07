@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use sw_doc::index::Index;
-use sw_doc::{Document, docs, export, files, semantics};
+use sw_doc::{Document, docs, export, files, semantics, tangle};
 
 const USAGE: &str = "\
 usage:
@@ -17,6 +17,8 @@ usage:
                                  open tasks of every document of ~/sw)
   sw links <doc>                 print its links, those leading nowhere marked
   sw backlinks <doc>             print the links of documents of ~/sw to it
+  sw tangle <doc>...             write the blocks of code of the documents
+                                 to the files they are tangled to
 
 <doc> is a file, or the name of a document of ~/sw (`notes`).";
 
@@ -35,6 +37,7 @@ fn main() -> ExitCode {
         }
         ["links", doc] => load(doc).map(|(p, d)| links(&p, &d)),
         ["backlinks", doc] => path_of(doc).map(|p| backlinks(&p)),
+        ["tangle", docs @ ..] if !docs.is_empty() => tangle(docs),
         _ => Err(USAGE.to_string()),
     };
     match result {
@@ -115,4 +118,28 @@ fn backlinks(path: &Path) {
     for (e, l) in index.backlinks(path) {
         println!("{}@{}  {} \u{2192} {}", e.name, l.line, l.text, l.target);
     }
+}
+
+/// Tangles documents together: each file they are tangled to, written or
+/// not (already as tangled), and from how many blocks.
+fn tangle(names: &[&str]) -> Result<(), String> {
+    let docs = names.iter().map(|n| load(n).map(|(p, d)| (Some(p), d))).collect::<Result<Vec<_>, _>>()?;
+    let files = tangle::tangle(&docs)?;
+    if files.is_empty() {
+        return Err("nothing to tangle".into());
+    }
+    let mut failed = false;
+    for (f, done) in files {
+        let n = f.from.len();
+        let blocks = format!("{n} block{}", if n == 1 { "" } else { "s" });
+        match done {
+            Ok(tangle::Outcome::Written) => println!("written    {}  ({blocks})", f.path.display()),
+            Ok(tangle::Outcome::Unchanged) => println!("unchanged  {}  ({blocks})", f.path.display()),
+            Err(e) => {
+                eprintln!("{e}");
+                failed = true;
+            }
+        }
+    }
+    if failed { Err("some files were not written".into()) } else { Ok(()) }
 }

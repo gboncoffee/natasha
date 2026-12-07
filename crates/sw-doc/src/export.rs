@@ -14,7 +14,8 @@ enum Block {
     Text(Vec<(usize, usize)>),
     Heading(u8, usize, usize),
     List(Vec<(Markup, usize, usize)>),
-    Code(String, Vec<(usize, usize)>),
+    /// Lines of code of the same markup (language and file), and its language.
+    Code(Markup, String, Vec<(usize, usize)>),
 }
 
 fn blocks(t: &RichText) -> Vec<Block> {
@@ -26,9 +27,9 @@ fn blocks(t: &RichText) -> Vec<Block> {
                 _ => out.push(Block::Text(vec![(s, e)])),
             },
             Some(Markup::Heading(l)) => out.push(Block::Heading(l, s, e)),
-            Some(Markup::Pre(lang)) => match out.last_mut() {
-                Some(Block::Code(l, lines)) if **l == *lang.get() => lines.push((s, e)),
-                _ => out.push(Block::Code(lang.get().to_string(), vec![(s, e)])),
+            Some(pre @ Markup::Pre { lang, .. }) => match out.last_mut() {
+                Some(Block::Code(k, _, lines)) if *k == pre => lines.push((s, e)),
+                _ => out.push(Block::Code(pre, lang.get().to_string(), vec![(s, e)])),
             },
             Some(m) => match out.last_mut() {
                 Some(Block::List(items)) => items.push((m, s, e)),
@@ -160,7 +161,7 @@ pub fn to_markdown(t: &RichText) -> String {
                     .collect();
                 out.push(rows.join("\n"));
             }
-            Block::Code(lang, lines) => {
+            Block::Code(_, lang, lines) => {
                 let body: Vec<&str> = lines.iter().map(|&(s, e)| &t.text[s..e]).collect();
                 let body = body.join("\n");
                 let f = fence(&body, 3);
@@ -289,7 +290,7 @@ pub fn to_html(t: &RichText, title: &str) -> String {
                 html_list(t, &items, &mut body);
                 body.push('\n');
             }
-            Block::Code(lang, lines) => {
+            Block::Code(_, lang, lines) => {
                 let code: Vec<&str> = lines.iter().map(|&(s, e)| &t.text[s..e]).collect();
                 let class = if lang.is_empty() { String::new() } else { format!(" class=\"language-{}\"", html_escape(&lang)) };
                 body.push_str(&format!("<pre><code{class}>{}</code></pre>\n", html_escape(&code.join("\n"))));

@@ -5,7 +5,7 @@
 //! the text) is verbatim: no formatting starts inside it.
 
 use sw_doc::text::{At, RichText, Shift};
-use sw_doc::{Markup, Name, format};
+use sw_doc::{Document, Markup, Name, format};
 
 use super::{Editor, Expansion, Pos, Selection, SourceView, next_boundary, prev_boundary};
 use crate::action::PromptKind;
@@ -31,6 +31,7 @@ impl Editor {
         self.map(|q| match q {
             Pos::Text(at) => Pos::Text(sh.map(at)),
             Pos::Before(offset) => Pos::Before(sh.map(At::new(offset, 0)).offset),
+            Pos::After(offset) => Pos::After(sh.map(At::new(offset, 0)).offset),
             q => q,
         });
         shift
@@ -50,14 +51,6 @@ impl Editor {
     /// Deletes bytes `from..to` of the text.
     fn text_delete(&mut self, from: At, to: usize) {
         self.edit_text(|t| t.delete(from, to));
-    }
-
-    /// Whether the line at `offset` is the last line of a block of code.
-    fn last_code_line(&self, offset: usize) -> bool {
-        let t = &self.doc.text;
-        let Some(Markup::Pre(lang)) = t.line_kind(offset) else { return false };
-        let end = t.line_end(offset);
-        end >= t.text.len() || t.line_kind(end + 1) != Some(Markup::Pre(lang))
     }
 
     /// Deleting next to the cursor, when it is a marker (Backspace right
@@ -82,7 +75,7 @@ impl Editor {
         {
             // Inside a block of code, lines join as in plain text.
             let kind = t.marks[li].kind;
-            let joins = matches!(kind, Markup::Pre(_)) && at.offset > 0 && t.line_kind(at.offset - 1) == Some(kind);
+            let joins = matches!(kind, Markup::Pre { .. }) &&at.offset > 0 && t.line_kind(at.offset - 1) == Some(kind);
             if !joins {
                 self.edit_text(|t| t.remove_mark(li));
                 return true;
@@ -120,16 +113,6 @@ impl Editor {
                 });
             }
             Pos::Text(at) => {
-                // Enter on the empty last line of a block of code ends the block.
-                let text = &self.doc.text;
-                if t == "\n"
-                    && let Some(li) = text.line_mark(at.offset)
-                    && text.marks[li].start == text.marks[li].end
-                    && self.last_code_line(at.offset)
-                {
-                    self.edit_text(|t| t.remove_mark(li));
-                    return;
-                }
                 let after = self.text_insert(at, t);
                 let here = Pos::Text(at);
                 self.map(|q| if q == here { Pos::Text(after) } else { q });
@@ -146,6 +129,15 @@ impl Editor {
                 self.map(|q| if q == moved { start } else { q });
                 self.insert_at(start, t);
             }
+            Pos::After(offset) => {
+                // A plain line after the block of code, the cursor on it.
+                self.edit_text(|rt| rt.line_after(offset));
+                let start = Pos::Text(At::new(offset + 1, 0));
+                self.map(|q| if q == p { start } else { q });
+                if t != "\n" {
+                    self.insert_at(start, t);
+                }
+            }
         }
     }
 
@@ -153,7 +145,7 @@ impl Editor {
     fn text_at(p: Pos) -> Option<At> {
         match p {
             Pos::Text(a) => Some(a),
-            Pos::Before(o) => Some(At::new(o, 0)),
+            Pos::Before(o) | Pos::After(o) => Some(At::new(o, 0)),
             Pos::Source(_) => None,
         }
     }
@@ -205,13 +197,12 @@ impl Editor {
         self.suggestion = 0;
         // Before a formatted line, deleting forward is as at its start;
         // backward, it deletes what is before the line, the cursor staying
-        // before it.
-        if !backward {
-            self.map(|q| match q {
-                Pos::Before(offset) => Pos::Text(At::new(offset, 0)),
-                q => q,
-            });
-        }
+        // before it. After a block of code, the other way around.
+        self.map(|q| match q {
+            Pos::Before(offset) if !backward => Pos::Text(At::new(offset, 0)),
+            Pos::After(offset) if backward => Pos::Text(At::new(offset, 0)),
+            q => q,
+        });
         for i in 0..self.selections.len() {
             let s = self.selections[i];
             if !s.is_empty() {
@@ -237,6 +228,7 @@ impl Editor {
                         self.selections[i] = Selection::caret(p);
                     }
                 }
+                Pos::After(offset) => self.delete_after_block(offset),
             }
         }
         self.refresh();
@@ -260,6 +252,23 @@ impl Editor {
         }
         let removed = len - self.doc.text.text.len();
         Some(Pos::Before(offset - removed))
+    }
+
+    /// Delete after the block of code ending at `offset`: deletes the start
+    /// of the line after it (an empty line, all of it), the cursor staying
+    /// after the block.
+    fn delete_after_block(&mut self, offset: usize) {
+        let t = &self.doc.text.text;
+        if offset >= t.len() {
+            return;
+        }
+        let next = offset + 1;
+        if next == t.len() || t.as_bytes()[next] == b'\n' {
+            // Joined, the empty line goes: the block keeps its mark.
+            self.text_delete(At::new(offset, 0), next);
+        } else {
+            self.text_delete_at(At::new(next, 0), false);
+        }
     }
 
     // ------------------------------------------------------------ markup
@@ -391,10 +400,15 @@ impl Editor {
     pub(super) fn make_block(&mut self, lang: &str) -> bool {
         let Some(offset) = self.cursor_offset() else { return false };
         let t = &self.doc.text;
-        if t.line_kind(offset).is_some_and(|k| !matches!(k, Markup::Pre(_))) {
-            self.status = "a block of code is a line of its own".into();
-            return false;
-        }
+        // Code already keeps the file it is tangled to.
+        let tangle = match t.line_kind(offset) {
+            Some(Markup::Pre { tangle, .. }) => tangle,
+            Some(_) => {
+                self.status = "a block of code is a line of its own".into();
+                return false;
+            }
+            None => Name::new(""),
+        };
         // Spans of the line go: code is verbatim.
         let (s, e) = (t.line_start(offset), t.line_end(offset));
         let spans: Vec<usize> = (0..t.marks.len()).rev().filter(|&i| !t.marks[i].is_line() && t.marks[i].start >= s && t.marks[i].end <= e).collect();
@@ -403,11 +417,49 @@ impl Editor {
         }
         let lang = Name::new(lang.trim());
         self.edit_text(|t| {
-            t.set_line(offset, Markup::Pre(lang));
+            t.set_line(offset, Markup::Pre { lang, tangle });
             Shift::None
         });
         self.refresh();
         self.normalize();
+        true
+    }
+
+    /// Sets the file the block of code of the main cursor is tangled to
+    /// (`no`: none; empty: the document's default), on all its lines.
+    pub(super) fn set_tangle(&mut self, target: &str) -> bool {
+        let Some(offset) = self.cursor_offset() else { return false };
+        let t = &self.doc.text;
+        let Some(pre @ Markup::Pre { lang, .. }) = t.line_kind(offset) else {
+            self.status = "not in a block of code".into();
+            return false;
+        };
+        // The lines of the block: those around the cursor's of the same markup.
+        let mut first = t.line_start(offset);
+        while first > 0 && t.line_kind(first - 1) == Some(pre) {
+            first = t.line_start(first - 1);
+        }
+        let mut starts = vec![first];
+        loop {
+            let end = t.line_end(*starts.last().unwrap());
+            if end >= t.text.len() || t.line_kind(end + 1) != Some(pre) {
+                break;
+            }
+            starts.push(end + 1);
+        }
+        let target = target.trim();
+        let kind = Markup::Pre { lang, tangle: Name::new(target) };
+        self.edit_text(|t| {
+            for s in starts {
+                t.set_line(s, kind);
+            }
+            Shift::None
+        });
+        let (_, file) = sw_doc::tangle::effective(&self.doc.meta, &lang.get(), target);
+        self.status = match file {
+            Some(f) => format!("the block is tangled to {f}"),
+            None => "the block is not tangled".into(),
+        };
         true
     }
 
@@ -464,11 +516,13 @@ impl Editor {
 
     // ------------------------------------------------------------ source
 
-    /// Opens the whole document as its markup, the cursor at the same place.
+    /// Opens the whole document as its markup (its metadata line first),
+    /// the cursor at the same place.
     pub(super) fn open_source(&mut self) {
-        let buffer = format::print(&self.doc.text);
-        let offset = self.cursor_offset().map_or(0, |o| {
-            let mut n = printed_len(&self.doc.text, o).min(buffer.len());
+        let meta = format::print_metadata(&self.doc.meta);
+        let buffer = self.doc.source();
+        let offset = self.cursor_offset().map_or(meta.len(), |o| {
+            let mut n = (meta.len() + printed_len(&self.doc.text, o)).min(buffer.len());
             while !buffer.is_char_boundary(n) {
                 n -= 1;
             }
@@ -481,9 +535,9 @@ impl Editor {
     /// Applies the source buffer to the document when it reads as one.
     pub(super) fn reparse(&mut self) {
         let Some(src) = self.source.as_mut() else { return };
-        match format::parse(&src.buffer) {
-            Ok(t) => {
-                self.doc.text = t;
+        match Document::parse(&src.buffer) {
+            Ok(d) => {
+                self.doc = d;
                 src.error = None;
             }
             Err(e) => src.error = Some(e.to_string()),
@@ -505,8 +559,9 @@ impl Editor {
 
     /// Closes the source, the cursor at the same place of the text.
     pub(super) fn close_source(&mut self) {
-        let cursor = match self.cursor() {
-            Some(Pos::Source(o)) => o,
+        let cursor = match (self.cursor(), self.source.as_ref()) {
+            // In the text, after the metadata line (in it: at the start).
+            (Some(Pos::Source(o)), Some(src)) => o.saturating_sub(src.buffer.len() - format::split_metadata(&src.buffer).1.len()),
             _ => 0,
         };
         self.finish_source();

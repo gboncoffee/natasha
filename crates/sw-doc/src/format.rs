@@ -13,8 +13,10 @@
 //!   checklist items starting with `<input type="checkbox"/>` (`checked`
 //!   when done). Spaces and line breaks between the tags of a list are not
 //!   text;
-//! - `<pre>` (or `<pre lang="rust">`) and `</pre>`, each alone on a line,
-//!   around a block of code: its lines, verbatim (escaped like text).
+//! - `<pre>` (or `<pre lang="rust">`, `<pre lang="rust" tangle="src/lib.rs">`)
+//!   and `</pre>`, each alone on a line, around a block of code: its lines,
+//!   verbatim (escaped like text); `tangle` is the file it is written to
+//!   (see `tangle`).
 //!
 //! A tag that is not one of these, or a span not closed on its line, is
 //! text. A document may start with a metadata line, `<meta name="value"/>`.
@@ -154,12 +156,14 @@ fn is_pre_end(line: &str) -> bool {
     line.trim_end() == "</pre>"
 }
 
-/// Whether a line opens a block of code, and its language (`<pre>`,
-/// `<pre lang="rust">`; `<pre closed>` was code shown closed).
-fn pre_start(line: &str) -> Option<String> {
+/// Whether a line opens a block of code, and its markup: its language and
+/// the file it is tangled to (`<pre>`, `<pre lang="rust" tangle="a.rs">`;
+/// `<pre closed>` was code shown closed).
+fn pre_start(line: &str) -> Option<Markup> {
     let line = line.trim_end();
     let t = tag(line).filter(|t| t.is(false, "pre") && t.len == line.len())?;
-    Some(t.attr("lang").flatten().unwrap_or("").trim().to_string())
+    let attr = |name: &str| Name::new(t.attr(name).flatten().unwrap_or("").trim());
+    Some(Markup::Pre { lang: attr("lang"), tangle: attr("tangle") })
 }
 
 struct DocParser<'s> {
@@ -403,8 +407,7 @@ pub fn parse(src: &str) -> Result<RichText, ParseError> {
     }
     loop {
         let end = line_end(p.i);
-        if let Some(lang) = pre_start(&src[p.i..end]) {
-            let lang = Name::new(&lang);
+        if let Some(pre) = pre_start(&src[p.i..end]) {
             let body = (end + 1).min(len);
             let mut j = body;
             let mut lines = vec![];
@@ -428,7 +431,7 @@ pub fn parse(src: &str) -> Result<RichText, ParseError> {
                 }
                 let start = t.text.len();
                 t.text.push_str(&l);
-                add_line(&mut t, start, Markup::Pre(lang));
+                add_line(&mut t, start, pre);
                 pending = true;
             }
             if close + 1 >= len {
@@ -651,15 +654,17 @@ pub fn print(t: &RichText) -> String {
             continue;
         }
         match m {
-            Some(Markup::Pre(lang)) => {
-                let lang = lang.get();
-                if lang.is_empty() {
-                    out.push_str("<pre>\n");
-                } else {
-                    out.push_str(&format!("<pre lang=\"{}\">\n", escape_attr(&lang)));
+            Some(pre @ Markup::Pre { lang, tangle }) => {
+                out.push_str("<pre");
+                for (name, value) in [("lang", lang), ("tangle", tangle)] {
+                    let value = value.get();
+                    if !value.is_empty() {
+                        out.push_str(&format!(" {name}=\"{}\"", escape_attr(&value)));
+                    }
                 }
-                while let Some(&(s, e, Some(Markup::Pre(l)))) = lines.get(k)
-                    && *l.get() == *lang
+                out.push_str(">\n");
+                while let Some(&(s, e, Some(m))) = lines.get(k)
+                    && m == pre
                 {
                     out.push_str(&escape(&t.text[s..e]));
                     out.push('\n');

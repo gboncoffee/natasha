@@ -31,6 +31,8 @@ pub enum PromptKind {
     Anchor,
     /// The name of a command to run (`Command: `, see `keys::COMMANDS`).
     Command,
+    /// The file a block of code is tangled to (`Tangle to: `).
+    Tangle,
 }
 
 impl PromptKind {
@@ -42,6 +44,7 @@ impl PromptKind {
             PromptKind::Language => "Language: ",
             PromptKind::Anchor => "Anchor: ",
             PromptKind::Command => "Command: ",
+            PromptKind::Tangle => "Tangle to: ",
         }
     }
 }
@@ -110,6 +113,13 @@ pub enum Action {
     ToggleCheck(Option<usize>),
     /// Show or hide the panel of the document's outline and backlinks.
     TogglePanel,
+    /// Write the blocks of code to the files they are tangled to.
+    Tangle,
+    /// Set the file the block of code of the cursor is tangled to (`no`:
+    /// none; empty: the document's default).
+    SetTangle(String),
+    /// Tangle the document whenever it is saved, or stop.
+    ToggleTangleOnSave,
 }
 
 impl Action {
@@ -125,6 +135,7 @@ impl Action {
             | Action::PrevSuggestion
             | Action::LinkHere
             | Action::TogglePanel
+            | Action::Tangle
             | Action::Prompt(_)
             | Action::Cancel
             | Action::Save

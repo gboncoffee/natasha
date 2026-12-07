@@ -59,9 +59,10 @@ pub enum Markup {
     Numbered { indent: u8, n: u32 },
     /// `- [ ] ` or `- [X] ` at the start of a line.
     Check { indent: u8, done: bool },
-    /// A line of a block of code, verbatim, in a language (empty: none).
-    /// Consecutive lines of the same language are one block.
-    Pre(Name),
+    /// A line of a block of code, verbatim, in a language, written to a
+    /// file when tangled (see `tangle`); either empty when not given.
+    /// Consecutive lines of the same language and file are one block.
+    Pre { lang: Name, tangle: Name },
 }
 
 impl Markup {
@@ -72,7 +73,7 @@ impl Markup {
 
     /// Whether its text is code (verbatim: no markup inside it).
     pub fn is_code(self) -> bool {
-        matches!(self, Markup::Code | Markup::Pre(_))
+        matches!(self, Markup::Code | Markup::Pre { .. })
     }
 
     /// Whether it makes a line of a list.
@@ -92,7 +93,7 @@ impl Markup {
             Markup::Bullet { indent } => format!("{}- ", pad(indent)),
             Markup::Numbered { indent, n } => format!("{}{n}. ", pad(indent)),
             Markup::Check { indent, done } => format!("{}- [{}] ", pad(indent), if done { 'X' } else { ' ' }),
-            Markup::Pre(_) => String::new(),
+            Markup::Pre { .. } => String::new(),
         }
     }
 
