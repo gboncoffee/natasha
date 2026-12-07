@@ -655,6 +655,13 @@ impl Editor {
                     PromptKind::LinkTo => Action::MakeLink(text),
                     PromptKind::Language => Action::MakeBlock(text),
                     PromptKind::Anchor => Action::AddAnchor(text),
+                    PromptKind::Command => match crate::keys::command(&text) {
+                        Some(a) => a,
+                        None => {
+                            self.status = format!("no command {}", text.trim());
+                            return false;
+                        }
+                    },
                 };
                 return self.exec(&a, layout);
             }
@@ -1060,6 +1067,7 @@ impl Editor {
                 langs.retain(|l| seen.insert(l.clone()));
                 langs
             }
+            PromptKind::Command => crate::keys::COMMANDS.iter().map(|(name, _, _)| name.to_string()).collect(),
             PromptKind::Rename | PromptKind::Anchor => vec![],
         }
     }

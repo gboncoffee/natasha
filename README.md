@@ -123,6 +123,10 @@ match, `Tab` completes the line to it and `Enter` answers with it;
 `Ctrl+Enter` answers with the line as typed (a new document whose name
 matches others).
 
+`Alt+X` asks `Command: ` and runs a command by its name, chosen the same way:
+what the keys do (`save`, `rename`, `toggle-panel`…, each shown with its key)
+and a few that have no key (`code-block`, `anchor`, `single-cursor`).
+
 ### Links
 
 A link goes to a place of a document. Clicking its text follows it;
@@ -200,6 +204,7 @@ bold text, titles, lists and code as through plain text.
 |---|---|
 | `Enter` | start a new line (or answer the question asked, as chosen) |
 | `Ctrl+Enter` | answer the question asked as typed, not as chosen |
+| `Alt+X` | run a command by its name (`save`, `toggle-panel`, `code-block`…) |
 | `Tab` | format as the `\name` typed says, or insert two spaces |
 | `Backspace` / `Delete` | delete (a marker: its formatting) |
 | arrows, `Home`, `End` | move; with Shift, select; with Ctrl, by words |

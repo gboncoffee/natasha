@@ -73,7 +73,49 @@ pub const KEYMAP: &[(&str, &str)] = &[
     ("Ctrl+Space", "check or uncheck the checklist item"),
     ("Ctrl+Shift+O", "show or hide the outline and backlinks"),
     ("Alt+Left", "go back where the last link was followed from"),
+    ("Alt+X", "run a command by its name"),
 ];
+
+/// The commands run by name (`Alt+X`): their names, their keys (if any) and
+/// what they do.
+pub const COMMANDS: &[(&str, &str, &str)] = &[
+    ("save", "Ctrl+S", "save the document"),
+    ("quit", "Ctrl+Q", "quit"),
+    ("undo", "Ctrl+Z", "undo"),
+    ("redo", "Ctrl+Y", "redo"),
+    ("new-document", "Ctrl+T", "start a new document"),
+    ("open-document", "Ctrl+O", "open a document by name"),
+    ("rename", "Ctrl+R", "rename the document"),
+    ("return", "Alt+Left", "go back where the last link was followed from"),
+    ("make-link", "Ctrl+K", "make the selection a link"),
+    ("link-here", "Ctrl+Shift+L", "copy a link to the cursor's place"),
+    ("code-block", "", "make the line a block of code"),
+    ("anchor", "", "add an anchor at the cursor"),
+    ("toggle-check", "Ctrl+Space", "check or uncheck the checklist item"),
+    ("unwrap", "Ctrl+U", "remove the formatting around the cursor"),
+    ("toggle-markup", "Ctrl+E", "open the document as its markup, or close it"),
+    ("toggle-panel", "Ctrl+Shift+O", "show or hide the outline and backlinks"),
+    ("copy", "Ctrl+C", "copy"),
+    ("cut", "Ctrl+X", "cut"),
+    ("paste", "Ctrl+V", "paste"),
+    ("select-all", "Ctrl+A", "select everything"),
+    ("select-line", "Ctrl+L", "select the line"),
+    ("delete-line", "Ctrl+Shift+K", "delete the line"),
+    ("document-start", "Ctrl+Home", "go to the start of the document"),
+    ("document-end", "Ctrl+End", "go to the end of the document"),
+    ("single-cursor", "", "keep only the main cursor"),
+];
+
+/// What the command `name` does (see [`COMMANDS`]).
+pub fn command(name: &str) -> Option<Action> {
+    let key = |k: &str| binding(k);
+    match name.trim() {
+        "code-block" => Some(Action::Prompt(PromptKind::Language)),
+        "anchor" => Some(Action::Prompt(PromptKind::Anchor)),
+        "single-cursor" => Some(Action::SingleCursor),
+        n => COMMANDS.iter().find(|(c, k, _)| *c == n && !k.is_empty()).and_then(|(_, k, _)| key(k)),
+    }
+}
 
 /// What a key does.
 pub fn binding(name: &str) -> Option<Action> {
@@ -139,6 +181,7 @@ pub fn binding(name: &str) -> Option<Action> {
         "Ctrl+K" => Prompt(PromptKind::LinkTo),
         "Ctrl+Space" => ToggleCheck(None),
         "Ctrl+Shift+O" => TogglePanel,
+        "Alt+X" => Prompt(PromptKind::Command),
         _ => return None,
     })
 }
@@ -154,6 +197,15 @@ mod tests {
         assert_eq!(binding("ç"), Some(Action::Insert("ç".into())));
         assert_eq!(binding("Ctrl+Z"), Some(Action::Undo));
         assert_eq!(binding("Ctrl+Shift+F12"), None);
+    }
+
+    #[test]
+    fn commands() {
+        assert_eq!(super::command("save"), Some(Action::Save));
+        assert_eq!(super::command("nope"), None);
+        for (name, _, _) in super::COMMANDS {
+            assert!(super::command(name).is_some(), "{name}");
+        }
     }
 
     #[test]

@@ -410,7 +410,22 @@ impl App {
                 let format = egui::TextFormat { font_id: font.clone(), color, background, ..Default::default() };
                 job.append(&c.to_string(), 0.0, format);
             }
-            ui.label(job);
+            // A command shows its key and what it does.
+            let about = (p.kind == sw_editor::PromptKind::Command)
+                .then(|| sw_editor::keys::COMMANDS.iter().find(|(c, _, _)| *c == m.text))
+                .flatten();
+            match about {
+                Some((_, key, what)) => {
+                    ui.horizontal(|ui| {
+                        ui.label(job);
+                        let key = if key.is_empty() { String::new() } else { format!("{key}  ") };
+                        ui.colored_label(palette::COMMENT, format!("{key}{what}"));
+                    });
+                }
+                None => {
+                    ui.label(job);
+                }
+            }
         }
         if n > SHOWN {
             ui.colored_label(palette::COMMENT, format!("{} of {n}", p.selected + 1));

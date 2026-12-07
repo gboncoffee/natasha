@@ -29,6 +29,8 @@ pub enum PromptKind {
     Language,
     /// The name of an anchor to add (`Anchor: `).
     Anchor,
+    /// The name of a command to run (`Command: `, see `keys::COMMANDS`).
+    Command,
 }
 
 impl PromptKind {
@@ -39,6 +41,7 @@ impl PromptKind {
             PromptKind::LinkTo => "Link to: ",
             PromptKind::Language => "Language: ",
             PromptKind::Anchor => "Anchor: ",
+            PromptKind::Command => "Command: ",
         }
     }
 }

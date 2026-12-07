@@ -309,3 +309,25 @@ fn prompts_complete_fuzzily() {
     typing(&mut e, "#pl");
     assert!(e.prompt.as_ref().unwrap().matches.is_empty(), "first has no places");
 }
+
+#[test]
+fn commands_are_run_by_name() {
+    let mut e = first("x\n");
+    keys(&mut e, &["Alt+X"]);
+    assert_eq!(e.prompt.as_ref().map(|p| p.question()), Some("Command: "));
+    typing(&mut e, "tgpnl");
+    assert_eq!(e.prompt.as_ref().unwrap().choice(), Some("toggle-panel"));
+    keys(&mut e, &["Enter"]);
+    assert!(e.panel && e.prompt.is_none());
+    // A command that asks for more asks it next.
+    keys(&mut e, &["Alt+X"]);
+    typing(&mut e, "open");
+    keys(&mut e, &["Enter"]);
+    assert_eq!(e.prompt.as_ref().map(|p| p.question()), Some("Open: "));
+    keys(&mut e, &["Escape"]);
+    // An unknown one, as typed, runs nothing.
+    keys(&mut e, &["Alt+X"]);
+    typing(&mut e, "zzz");
+    keys(&mut e, &["Enter"]);
+    assert_eq!(e.status, "no command zzz");
+}
