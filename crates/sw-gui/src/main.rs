@@ -433,6 +433,35 @@ impl App {
     }
 }
 
+impl App {
+    /// The menu bar: every menu of `keys::MENUS`, each item with its key.
+    fn menu_bar(&mut self, ui: &mut egui::Ui) {
+        use sw_editor::keys::{MENUS, command, command_key};
+        let mut chosen = None;
+        Panel::top("menu").show(ui, |ui| {
+            egui::MenuBar::new().ui(ui, |ui| {
+                for (title, items) in MENUS {
+                    ui.menu_button(*title, |ui| {
+                        for (label, name) in *items {
+                            if label.is_empty() {
+                                ui.separator();
+                                continue;
+                            }
+                            let button = egui::Button::new(*label).shortcut_text(command_key(name).unwrap_or(""));
+                            if ui.add(button).clicked() {
+                                chosen = command(name);
+                            }
+                        }
+                    });
+                }
+            });
+        });
+        if let Some(action) = chosen {
+            self.editor.run(&action, &GuiLayout { layouts: &self.layouts });
+        }
+    }
+}
+
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
@@ -448,6 +477,7 @@ impl App {
     fn window(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         self.handle_input(&ctx);
+        self.menu_bar(ui);
 
         if let Some(p) = &self.editor.prompt {
             // The line asked for, with its caret.

@@ -104,7 +104,76 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
     ("document-start", "Ctrl+Home", "go to the start of the document"),
     ("document-end", "Ctrl+End", "go to the end of the document"),
     ("single-cursor", "", "keep only the main cursor"),
+    ("run-command", "Alt+X", "run a command by its name"),
 ];
+
+/// The menus of the window's menu bar: each a title and its items, a label
+/// and the command it runs (see [`COMMANDS`]); an empty item separates.
+pub const MENUS: &[(&str, &[(&str, &str)])] = &[
+    (
+        "File",
+        &[
+            ("New", "new-document"),
+            ("Open…", "open-document"),
+            ("Rename…", "rename"),
+            ("", ""),
+            ("Save", "save"),
+            ("", ""),
+            ("Quit", "quit"),
+        ],
+    ),
+    (
+        "Edit",
+        &[
+            ("Undo", "undo"),
+            ("Redo", "redo"),
+            ("", ""),
+            ("Cut", "cut"),
+            ("Copy", "copy"),
+            ("Paste", "paste"),
+            ("", ""),
+            ("Select All", "select-all"),
+            ("Select Line", "select-line"),
+            ("Delete Line", "delete-line"),
+            ("Keep One Cursor", "single-cursor"),
+        ],
+    ),
+    (
+        "Format",
+        &[
+            ("Make Link…", "make-link"),
+            ("Block of Code…", "code-block"),
+            ("Anchor…", "anchor"),
+            ("", ""),
+            ("Check / Uncheck", "toggle-check"),
+            ("Remove Formatting", "unwrap"),
+        ],
+    ),
+    (
+        "Go",
+        &[
+            ("Back", "return"),
+            ("Start of Document", "document-start"),
+            ("End of Document", "document-end"),
+            ("", ""),
+            ("Copy Link Here", "link-here"),
+        ],
+    ),
+    (
+        "View",
+        &[
+            ("Markup", "toggle-markup"),
+            ("Outline and Backlinks", "toggle-panel"),
+            ("", ""),
+            ("Run Command…", "run-command"),
+        ],
+    ),
+];
+
+/// The key of the command `name`, if it has one.
+pub fn command_key(name: &str) -> Option<&'static str> {
+    COMMANDS.iter().find(|(c, k, _)| *c == name && !k.is_empty()).map(|(_, k, _)| *k)
+}
 
 /// What the command `name` does (see [`COMMANDS`]).
 pub fn command(name: &str) -> Option<Action> {
@@ -205,6 +274,11 @@ mod tests {
         assert_eq!(super::command("nope"), None);
         for (name, _, _) in super::COMMANDS {
             assert!(super::command(name).is_some(), "{name}");
+        }
+        for (_, items) in super::MENUS {
+            for (label, name) in *items {
+                assert!(label.is_empty() == name.is_empty() && (name.is_empty() || super::command(name).is_some()), "{name}");
+            }
         }
     }
 

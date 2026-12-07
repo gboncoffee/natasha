@@ -123,6 +123,9 @@ match, `Tab` completes the line to it and `Enter` answers with it;
 `Ctrl+Enter` answers with the line as typed (a new document whose name
 matches others).
 
+The menu bar at the top of the window (File, Edit, Format, Go, View) has
+the commands of the keys, each shown with its key.
+
 `Alt+X` asks `Command: ` and runs a command by its name, chosen the same way:
 what the keys do (`save`, `rename`, `toggle-panel`…, each shown with its key)
 and a few that have no key (`code-block`, `anchor`, `single-cursor`).
