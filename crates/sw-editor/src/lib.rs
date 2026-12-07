@@ -5,10 +5,12 @@
 
 pub mod action;
 pub mod editor;
+pub mod fuzzy;
 pub mod keys;
 pub mod view;
 
 pub use action::{Action, Motion, PromptKind};
+pub use fuzzy::Match;
 pub use editor::{Editor, Expansion, Layout, NoLayout, Prompt, Selection, SourceView};
 pub use sw_doc::{Markup, Name};
 pub use view::{BlockKind, Pos, Run, Stop, Style, View, ViewBlock};

@@ -389,6 +389,35 @@ impl App {
     }
 }
 
+impl App {
+    /// What the line asked for can be: a few of its matches around the
+    /// selected one, the characters matched highlighted.
+    fn matches(ui: &mut egui::Ui, p: &sw_editor::Prompt) {
+        const SHOWN: usize = 8;
+        let n = p.matches.len();
+        let first = p.selected.saturating_sub(SHOWN - 1).min(n.saturating_sub(SHOWN));
+        for (i, m) in p.matches.iter().enumerate().skip(first).take(SHOWN) {
+            let selected = i == p.selected;
+            let mut job = egui::text::LayoutJob::default();
+            let font = FontId::monospace(14.0);
+            let background = if selected { palette::SELECTION } else { egui::Color32::TRANSPARENT };
+            for (j, c) in m.text.chars().enumerate() {
+                let color = match (m.positions.contains(&j), selected) {
+                    (true, _) => palette::YELLOW,
+                    (false, true) => palette::FOREGROUND,
+                    (false, false) => palette::COMMENT,
+                };
+                let format = egui::TextFormat { font_id: font.clone(), color, background, ..Default::default() };
+                job.append(&c.to_string(), 0.0, format);
+            }
+            ui.label(job);
+        }
+        if n > SHOWN {
+            ui.colored_label(palette::COMMENT, format!("{} of {n}", p.selected + 1));
+        }
+    }
+}
+
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
@@ -408,6 +437,7 @@ impl App {
         if let Some(p) = &self.editor.prompt {
             // The line asked for, with its caret.
             Panel::bottom("prompt").show(ui, |ui| {
+                Self::matches(ui, p);
                 ui.horizontal(|ui| {
                     ui.colored_label(palette::YELLOW, p.question());
                     let (before, after) = p.text.split_at(p.cursor);

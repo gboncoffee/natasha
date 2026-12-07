@@ -270,3 +270,42 @@ fn documents_know_what_links_to_them() {
     assert_eq!(index.backlinks(&at("b")).len(), 3);
     assert_eq!(index.broken_links().len(), 1);
 }
+
+#[test]
+fn prompts_complete_fuzzily() {
+    write_doc("projects/today", "<h1>Plan</h1>\n<a id=\"ideas\"></a>ideas\n");
+    write_doc("protocol", "p\n");
+    let mut e = first("x\n");
+    keys(&mut e, &["Ctrl+O"]);
+    typing(&mut e, "prtd");
+    let p = e.prompt.as_ref().unwrap();
+    assert_eq!(p.choice(), Some("projects/today"));
+    assert!(p.matches.iter().all(|m| m.text != "first"), "not the document itself");
+    // Tab completes; Enter opens what is chosen.
+    keys(&mut e, &["Tab"]);
+    assert_eq!(e.prompt.as_ref().unwrap().text, "projects/today");
+    keys(&mut e, &["Enter"]);
+    assert_eq!(e.short_name(), "projects/today");
+    keys(&mut e, &["Alt+Left"]);
+    // Up and Down choose among the matches.
+    keys(&mut e, &["Ctrl+O"]);
+    typing(&mut e, "pro");
+    let second = e.prompt.as_ref().unwrap().matches[1].text.clone();
+    keys(&mut e, &["Down"]);
+    assert_eq!(e.prompt.as_ref().unwrap().choice(), Some(second.as_str()));
+    keys(&mut e, &["Up", "Escape"]);
+    // Ctrl+Enter answers as typed: a new document, though it matches others.
+    keys(&mut e, &["Ctrl+O"]);
+    typing(&mut e, "pro");
+    keys(&mut e, &["Ctrl+Enter"]);
+    assert_eq!(e.short_name(), "pro");
+    keys(&mut e, &["Alt+Left"]);
+    // Links: after `#`, the places of the document named before it.
+    keys(&mut e, &["Ctrl+K"]);
+    typing(&mut e, "projects/today#id");
+    assert_eq!(e.prompt.as_ref().unwrap().choice(), Some("projects/today#ideas"));
+    keys(&mut e, &["Escape"]);
+    keys(&mut e, &["Ctrl+K"]);
+    typing(&mut e, "#pl");
+    assert!(e.prompt.as_ref().unwrap().matches.is_empty(), "first has no places");
+}

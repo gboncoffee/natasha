@@ -48,8 +48,9 @@ pub fn key_event_name(key: &str, ctrl: bool, alt: bool, shift: bool) -> Option<S
 /// several cursors (`Alt+Up`, `Alt+Down`, `Escape`), undo, saving,
 /// documents and links. Every typed character inserts itself.
 pub const KEYMAP: &[(&str, &str)] = &[
-    ("Enter", "start a new line (or answer the question asked)"),
-    ("Tab", "format as the \\name typed says, or insert two spaces"),
+    ("Enter", "start a new line (or answer the question asked, as chosen)"),
+    ("Ctrl+Enter", "answer the question asked as typed, not as chosen"),
+    ("Tab", "format as the \\name typed says, or insert two spaces (complete an answer)"),
     ("Backspace / Delete", "delete (a marker: its formatting)"),
     ("Arrows, Home, End", "move; with Shift, select; with Ctrl, by words"),
     ("Ctrl+Home / Ctrl+End", "go to the start / end of the document"),
@@ -58,7 +59,7 @@ pub const KEYMAP: &[(&str, &str)] = &[
     ("Ctrl+Z / Ctrl+Y", "undo / redo"),
     ("Ctrl+S / Ctrl+Q", "save / quit"),
     ("Ctrl+E", "open the document as its markup, or close it"),
-    ("Ctrl+N / Ctrl+P", "choose the next / previous suggestion"),
+    ("Ctrl+N / Ctrl+P", "choose the next / previous suggestion (Up / Down for answers)"),
     ("Ctrl+U", "remove the formatting around the cursor"),
     ("Ctrl+Backspace / Ctrl+Delete", "delete a word"),
     ("Ctrl+A / Ctrl+L", "select everything / the line"),
@@ -87,6 +88,7 @@ pub fn binding(name: &str) -> Option<Action> {
     let either = |a: Action, b: Action| Either(Box::new(a), Box::new(b));
     Some(match name {
         "Enter" => either(Submit, Insert("\n".into())),
+        "Ctrl+Enter" => SubmitTyped,
         "Tab" => either(Expand, Insert("  ".into())),
         "Backspace" => DeleteBackward,
         "Delete" => DeleteForward,

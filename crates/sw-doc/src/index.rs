@@ -77,7 +77,7 @@ pub struct Index {
     entries: BTreeMap<PathBuf, (Option<Stamp>, Entry)>,
 }
 
-fn sw_files(dir: &Path, out: &mut Vec<PathBuf>) {
+pub(crate) fn sw_files(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(rd) = std::fs::read_dir(dir) else { return };
     for e in rd.flatten() {
         let p = e.path();

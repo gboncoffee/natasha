@@ -12,24 +12,43 @@ use sw_doc::text::{Anchor, At, Mark, RichText};
 use sw_doc::{Document, files, format};
 
 use crate::action::{Action, Motion, PromptKind};
+use crate::fuzzy::{self, Match};
 use crate::view::{Pos, View, build, revealed_marks};
 
 mod text;
 
-/// A line of text asked for in the status bar (`prompt`).
+/// A line of text asked for in the status bar (`prompt`), with what it can
+/// be completed to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Prompt {
     pub kind: PromptKind,
     pub text: String,
     /// The cursor in `text` (a byte offset).
     pub cursor: usize,
+    /// What the text could be, as typed so far (fuzzily), best first.
+    pub matches: Vec<Match>,
+    /// Index of the selected match: the answer, unless none matches.
+    pub selected: usize,
+    /// The names of the documents (but this one), the last changed first.
+    names: Vec<String>,
 }
 
 impl Prompt {
     pub fn question(&self) -> &'static str {
         self.kind.question()
     }
+
+    /// The selected match, if any.
+    pub fn choice(&self) -> Option<&str> {
+        self.matches.get(self.selected).map(|m| m.text.as_str())
+    }
 }
+
+/// Languages offered for blocks of code (besides those of the document).
+const LANGUAGES: &[&str] = &[
+    "sh", "bash", "c", "cpp", "css", "diff", "go", "haskell", "html", "java", "javascript", "json", "lua", "markdown", "python",
+    "ruby", "rust", "sql", "text", "toml", "typescript", "yaml",
+];
 
 /// The whole document open as its markup, edited as text.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -623,15 +642,19 @@ impl Editor {
                     return false;
                 }
             },
-            Action::Prompt(kind) => self.prompt = Some(Prompt { kind: *kind, text: String::new(), cursor: 0 }),
-            Action::Submit => {
+            Action::Prompt(kind) => self.ask(*kind),
+            Action::Submit | Action::SubmitTyped => {
                 let Some(p) = self.prompt.take() else { return false };
+                let text = match p.choice() {
+                    Some(c) if *action == Action::Submit => c.to_string(),
+                    _ => p.text,
+                };
                 let a = match p.kind {
-                    PromptKind::Open => Action::OpenDocument(p.text),
-                    PromptKind::Rename => Action::Rename(p.text),
-                    PromptKind::LinkTo => Action::MakeLink(p.text),
-                    PromptKind::Language => Action::MakeBlock(p.text),
-                    PromptKind::Anchor => Action::AddAnchor(p.text),
+                    PromptKind::Open => Action::OpenDocument(text),
+                    PromptKind::Rename => Action::Rename(text),
+                    PromptKind::LinkTo => Action::MakeLink(text),
+                    PromptKind::Language => Action::MakeBlock(text),
+                    PromptKind::Anchor => Action::AddAnchor(text),
                 };
                 return self.exec(&a, layout);
             }
@@ -995,11 +1018,68 @@ impl Editor {
         true
     }
 
+    /// Asks for a line of text: the prompt starts empty, offering what it
+    /// can be.
+    pub(crate) fn ask(&mut self, kind: PromptKind) {
+        let names = match kind {
+            PromptKind::Open | PromptKind::LinkTo => {
+                let me = self.name.as_deref().map(docs::short_name);
+                docs::names().into_iter().filter(|n| Some(n) != me.as_ref()).collect()
+            }
+            _ => vec![],
+        };
+        self.prompt = Some(Prompt { kind, text: String::new(), cursor: 0, matches: vec![], selected: 0, names });
+        self.complete();
+    }
+
+    /// What the prompt's text can be, of its kind: documents to open; to
+    /// link to, documents and the places of this one, or, after `#`, the
+    /// places of the document named before it; languages of code.
+    fn candidates(&self, p: &Prompt) -> Vec<String> {
+        match p.kind {
+            PromptKind::Open => p.names.clone(),
+            PromptKind::LinkTo if p.text.contains('@') => vec![],
+            PromptKind::LinkTo => {
+                let places = |doc: &str| -> Vec<String> {
+                    let t = if doc.is_empty() {
+                        Some(self.doc.text.clone())
+                    } else {
+                        Document::open(&docs::doc_path(doc, self.base_dir().as_deref())).ok().map(|d| d.text)
+                    };
+                    t.map(|t| semantics::anchors(&t).into_iter().map(|(a, _)| format!("{doc}#{a}")).collect()).unwrap_or_default()
+                };
+                match p.text.split_once('#') {
+                    Some((doc, _)) => places(doc),
+                    None => p.names.iter().cloned().chain(places("")).collect(),
+                }
+            }
+            PromptKind::Language => {
+                let mut langs: Vec<String> = semantics::code_blocks(&self.doc.text).into_iter().map(|b| b.lang).filter(|l| !l.is_empty()).collect();
+                langs.extend(LANGUAGES.iter().map(|l| l.to_string()));
+                let mut seen = std::collections::HashSet::new();
+                langs.retain(|l| seen.insert(l.clone()));
+                langs
+            }
+            PromptKind::Rename | PromptKind::Anchor => vec![],
+        }
+    }
+
+    /// Matches the prompt's text again: the best match is selected.
+    fn complete(&mut self) {
+        let Some(p) = self.prompt.as_ref() else { return };
+        let candidates = self.candidates(p);
+        let matches = fuzzy::rank(&p.text, &candidates);
+        let p = self.prompt.as_mut().unwrap();
+        p.matches = matches;
+        p.selected = 0;
+    }
+
     /// Edits the line asked for by a prompt, when the action is one that
-    /// edits text: `None` for the others.
+    /// edits text or chooses among its matches: `None` for the others.
     fn prompt_edit(&mut self, action: &Action) -> Option<bool> {
         let clipboard = self.clipboard.replace('\n', " ");
         let p = self.prompt.as_mut()?;
+        let mut changed = true;
         match action {
             Action::Insert(t) if !t.contains('\n') => {
                 p.text.insert_str(p.cursor, t);
@@ -1020,6 +1100,21 @@ impl Editor {
                 Some(j) => p.text.replace_range(p.cursor..j, ""),
                 None => return Some(false),
             },
+            // Tab completes the text to the selected match.
+            Action::Expand => {
+                let Some(c) = p.choice().map(str::to_string) else { return Some(true) };
+                p.cursor = c.len();
+                p.text = c;
+            }
+            Action::Move(Motion::Up | Motion::Down) | Action::NextSuggestion | Action::PrevSuggestion => {
+                let n = p.matches.len();
+                if n == 0 {
+                    return Some(false);
+                }
+                let next = matches!(action, Action::Move(Motion::Down) | Action::NextSuggestion);
+                p.selected = if next { (p.selected + 1) % n } else { (p.selected + n - 1) % n };
+                changed = false;
+            }
             Action::Move(m) => {
                 p.cursor = match m {
                     Motion::Left => prev_boundary(&p.text, p.cursor).unwrap_or(0),
@@ -1027,9 +1122,13 @@ impl Editor {
                     Motion::LineStart | Motion::DocStart => 0,
                     Motion::LineEnd | Motion::DocEnd => p.text.len(),
                     _ => return None,
-                }
+                };
+                changed = false;
             }
             _ => return None,
+        }
+        if changed {
+            self.complete();
         }
         Some(true)
     }

@@ -128,6 +128,16 @@ pub fn short_name(path: &Path) -> String {
     }
 }
 
+/// The names of the documents of `~/sw`, the last changed first.
+pub fn names() -> Vec<String> {
+    let mut paths = vec![];
+    crate::index::sw_files(&docs_dir(), &mut paths);
+    let changed = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    let mut paths: Vec<_> = paths.into_iter().map(|p| (changed(&p), p)).collect();
+    paths.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    paths.into_iter().map(|(_, p)| short_name(&p)).collect()
+}
+
 /// Whether a document's file is one of `~/sw` (anonymous or named).
 pub fn in_docs_dir(path: &Path) -> bool {
     !is_path(&short_name(path))

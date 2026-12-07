@@ -114,6 +114,15 @@ for the home directory when set):
 While a line is asked for in the status bar, typing, deleting and the
 horizontal motions edit it; `Enter` answers it and `Escape` drops it.
 
+What it can be is offered above it, matched **fuzzily** as in a fuzzy finder
+(`prtd` matches `projects/today`), the best match selected: the documents of
+`~/sw` to open (the last changed first) and, to link to, those documents and
+the places of this one (after `#`, the places of the document named before
+it); languages of code. `Up` and `Down` (or `Ctrl+N` and `Ctrl+P`) choose a
+match, `Tab` completes the line to it and `Enter` answers with it;
+`Ctrl+Enter` answers with the line as typed (a new document whose name
+matches others).
+
 ### Links
 
 A link goes to a place of a document. Clicking its text follows it;
@@ -189,7 +198,8 @@ bold text, titles, lists and code as through plain text.
 
 | Key | Does |
 |---|---|
-| `Enter` | start a new line (or answer the question asked) |
+| `Enter` | start a new line (or answer the question asked, as chosen) |
+| `Ctrl+Enter` | answer the question asked as typed, not as chosen |
 | `Tab` | format as the `\name` typed says, or insert two spaces |
 | `Backspace` / `Delete` | delete (a marker: its formatting) |
 | arrows, `Home`, `End` | move; with Shift, select; with Ctrl, by words |

@@ -94,8 +94,11 @@ pub enum Action {
     AddAnchor(String),
     /// Ask for a line of text in the status bar.
     Prompt(PromptKind),
-    /// Run what the line asked for is for.
+    /// Run what the line asked for is for, with its selected match (the
+    /// text as typed when none matches).
     Submit,
+    /// Run what the line asked for is for, with the text as typed.
+    SubmitTyped,
     /// Drop the line asked for.
     Cancel,
     /// Copy a link to the main cursor's place (`notes@2.14`).

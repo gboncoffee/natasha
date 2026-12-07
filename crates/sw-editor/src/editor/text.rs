@@ -327,7 +327,7 @@ impl Editor {
         self.text_delete(start, at.offset);
         let ask = |e: &mut Editor, kind| {
             e.set_caret(Pos::Text(start));
-            e.prompt = Some(super::Prompt { kind, text: String::new(), cursor: 0 });
+            e.ask(kind);
         };
         match make {
             Make::Span(m) => {
