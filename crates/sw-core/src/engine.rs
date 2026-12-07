@@ -1200,7 +1200,7 @@ impl Engine {
             return Embedded::Error(text, self.cells.get(&unit).map(|s| s.last_items.clone()).unwrap_or_default());
         }
         match (self.values.get(&unit), self.types.get(&unit)) {
-            (Some(v), Some(t)) => Embedded::Value(v.clone(), t.to_string()),
+            (Some(v), Some(_)) => Embedded::Value(v.clone()),
             _ => Embedded::Error("not evaluated".into(), vec![]),
         }
     }

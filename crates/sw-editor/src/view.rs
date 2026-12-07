@@ -345,6 +345,9 @@ fn shape(engine: &Engine, cell: CellId, source: Option<&SourceView>, open: Optio
 
 enum Piece {
     Text { text: Rc<str>, origin: Option<Origin>, style: Style, cell: CellId },
+    /// Text of a text cell from byte `start`, with a stop before each of its
+    /// characters but the first.
+    Chars { text: Rc<str>, start: usize, style: Style, cell: CellId },
     /// A zero-width stop.
     Stop(Pos, CellId),
     Chip { label: String, cell: CellId },
@@ -358,6 +361,8 @@ enum Piece {
 struct Builder {
     view: View,
     para: Vec<Piece>,
+    /// Whether `para` is a row of chips (it holds a [`Piece::Chip`]).
+    chips: bool,
     /// Marks of text cells whose markers are shown.
     reveal: Vec<(NodeId, usize)>,
     /// The directory of the document, where the documents its links name are.
@@ -486,7 +491,7 @@ impl Builder {
     }
 
     fn has_chips(&self) -> bool {
-        self.para.iter().any(|p| matches!(p, Piece::Chip { .. }))
+        self.chips
     }
 
     fn chip(&mut self, label: String, cell: CellId) {
@@ -494,6 +499,7 @@ impl Builder {
             self.flush(BlockKind::Paragraph);
         }
         self.para.push(Piece::Chip { label, cell });
+        self.chips = true;
     }
 
     /// Adds a piece of text content, ending a row of chips first.
@@ -616,10 +622,11 @@ impl Builder {
     #[allow(clippy::too_many_arguments)]
     fn text(&mut self, engine: &Engine, cell: CellId, t: &RichText, source: Option<&SourceView>, open: Option<&StructView>, selected: Option<Slot>) {
         self.flush_any();
+        let index = TextIndex::new(t);
         let mut pos = 0;
         loop {
             let end = t.line_end(pos);
-            match t.marks.iter().position(|m| m.is_line() && m.start == pos) {
+            match index.line_mark(pos) {
                 Some(li) => {
                     self.flush(BlockKind::Paragraph);
                     // A place before the line (its marker), outside of it.
@@ -642,13 +649,13 @@ impl Builder {
                         self.marker(marker, cell, Style { button, ..Style::default() });
                     }
                     let base = Style { bold: matches!(m.kind, Markup::Heading(_)), ..Style::default() };
-                    self.line(engine, cell, t, pos, end, &base, source, open, selected);
+                    self.line(engine, cell, (t, &index), pos, end, &base, source, open, selected);
                     self.flush(BlockKind::Line(m.kind, shown));
                 }
                 None => {
-                    self.line(engine, cell, t, pos, end, &Style::default(), source, open, selected);
+                    self.line(engine, cell, (t, &index), pos, end, &Style::default(), source, open, selected);
                     if end < t.text.len() {
-                        if t.marks.iter().any(|m| m.is_line() && m.start == end + 1) {
+                        if index.line_mark(end + 1).is_some() {
                             self.flush(BlockKind::Paragraph);
                         } else {
                             self.push(Piece::Text { text: "\n".into(), origin: None, style: Style::default(), cell });
@@ -670,7 +677,7 @@ impl Builder {
         &mut self,
         engine: &Engine,
         cell: CellId,
-        t: &RichText,
+        (t, index): (&RichText, &TextIndex),
         from: usize,
         to: usize,
         base: &Style,
@@ -679,46 +686,60 @@ impl Builder {
         selected: Option<Slot>,
     ) {
         let mut o = from;
+        // The style of the spans over `o`: it only changes where a span
+        // starts or ends.
+        let mut style: Option<Style> = None;
         loop {
-            let seq = t.boundaries(o);
-            for d in 0..=seq.len() {
-                self.para.push(Piece::Stop(Pos::Text { node: cell, at: At::new(o, d as u8) }, cell));
-                if let Some(k) = seq.get(d)
-                    && self.reveal.contains(&(cell, k.mark))
-                {
-                    let kind = t.marks[k.mark].kind;
-                    let c = if k.open { kind.marker() } else { kind.close_marker() };
-                    self.marker(c, cell, base.clone());
+            let edge = index.span_edges.contains(&o);
+            if edge {
+                let seq = t.boundaries(o);
+                for d in 0..=seq.len() {
+                    self.para.push(Piece::Stop(Pos::Text { node: cell, at: At::new(o, d as u8) }, cell));
+                    if let Some(k) = seq.get(d)
+                        && self.reveal.contains(&(cell, k.mark))
+                    {
+                        let kind = t.marks[k.mark].kind;
+                        let c = if k.open { kind.marker() } else { kind.close_marker() };
+                        self.marker(c, cell, base.clone());
+                    }
                 }
+            } else {
+                self.para.push(Piece::Stop(Pos::Text { node: cell, at: At::new(o, 0) }, cell));
             }
             if o >= to {
                 break;
             }
-            let mut style = base.clone();
-            for m in t.marks.iter().filter(|m| !m.is_line() && m.start <= o && o < m.end) {
-                match m.kind {
-                    Markup::Italic => style.italic = true,
-                    Markup::Link(target) => {
-                        style.link = true;
-                        style.underline = true;
-                        if let Ok(a) = sw_core::docs::goto(&target.target(), self.base.as_deref()) {
-                            style.button = Some(self.action(a));
+            if edge || style.is_none() {
+                let mut s = Style { computed: false, ..base.clone() };
+                for m in t.marks.iter().filter(|m| !m.is_line() && m.start <= o && o < m.end) {
+                    match m.kind {
+                        Markup::Italic => s.italic = true,
+                        Markup::Link(target) => {
+                            s.link = true;
+                            s.underline = true;
+                            if let Ok(a) = sw_core::docs::goto(&target.target(), self.base.as_deref()) {
+                                s.button = Some(self.action(a));
+                            }
                         }
+                        _ => s.bold = true,
                     }
-                    _ => style.bold = true,
                 }
+                style = Some(s);
             }
-            let c = t.text[o..].chars().next().unwrap_or(' ');
-            if c == EMBED {
-                if let Some(k) = t.embed_at(o)
+            let style = style.as_ref().expect("computed above");
+            if t.text[o..].starts_with(EMBED) {
+                if let Some(k) = index.embed_at(o)
                     && let Some(&unit) = t.embeds.get(k)
                 {
-                    self.embed(engine, unit, style, source, open, selected);
+                    self.embed(engine, unit, style.clone(), source, open, selected);
                 }
+                o += EMBED.len_utf8();
             } else {
-                self.push(Piece::Text { text: c.to_string().into(), origin: None, style: Style { computed: false, ..style }, cell });
+                // The characters up to where the markup changes, or an embed.
+                let end = index.next_change(o).min(to);
+                self.push(Piece::Chars { text: t.text[o..end].into(), start: o, style: style.clone(), cell });
+                o = end;
             }
-            o += c.len_utf8();
         }
     }
 
@@ -949,6 +970,7 @@ impl Builder {
     /// newline counts.
     fn flush(&mut self, kind: BlockKind) {
         let pieces = std::mem::take(&mut self.para);
+        self.chips = false;
         let block = self.view.blocks.len();
         let mut out = Layout { block, runs: vec![], stops: vec![], computed: vec![], len: 0 };
         for p in &pieces {
@@ -960,6 +982,14 @@ impl Builder {
                     }
                     if let Some(o) = origin {
                         out.stop(Pos::Prose { node: o.node, offset: o.start + text.len() }, *cell);
+                    }
+                }
+                Piece::Chars { text, start, style, cell } => {
+                    for (i, ch) in text.char_indices() {
+                        if i > 0 {
+                            out.stop(Pos::Text { node: *cell, at: At::new(start + i, 0) }, *cell);
+                        }
+                        out.char(ch, style, None, *cell);
                     }
                 }
                 Piece::Chip { label, cell } => {
@@ -983,6 +1013,53 @@ impl Builder {
             self.view.computed.extend(out.computed);
             self.view.blocks.push(ViewBlock { kind, runs: out.runs, len: out.len });
         }
+    }
+}
+
+/// Where the markup of a text cell changes, found once for its whole text.
+struct TextIndex {
+    /// The first line mark starting at each offset.
+    line_marks: std::collections::HashMap<usize, usize>,
+    /// Offsets where a span starts or ends.
+    span_edges: std::collections::HashSet<usize>,
+    /// The same, in order, with the offsets of the embeds.
+    changes: Vec<usize>,
+    /// Offsets of the embeds, in order.
+    embeds: Vec<usize>,
+}
+
+impl TextIndex {
+    fn new(t: &RichText) -> TextIndex {
+        let mut line_marks = std::collections::HashMap::new();
+        let mut span_edges = std::collections::HashSet::new();
+        for (i, m) in t.marks.iter().enumerate() {
+            if m.is_line() {
+                line_marks.entry(m.start).or_insert(i);
+            } else {
+                span_edges.insert(m.start);
+                span_edges.insert(m.end);
+            }
+        }
+        let embeds: Vec<usize> = t.text.match_indices(EMBED).map(|(o, _)| o).collect();
+        let mut changes: Vec<usize> = span_edges.iter().chain(&embeds).copied().collect();
+        changes.sort_unstable();
+        TextIndex { line_marks, span_edges, changes, embeds }
+    }
+
+    /// The first offset after `offset` where a span starts or ends or an
+    /// embed is (the text's length when none is).
+    fn next_change(&self, offset: usize) -> usize {
+        let i = self.changes.partition_point(|&c| c <= offset);
+        self.changes.get(i).copied().unwrap_or(usize::MAX)
+    }
+
+    fn line_mark(&self, offset: usize) -> Option<usize> {
+        self.line_marks.get(&offset).copied()
+    }
+
+    /// Index of the embed at an offset.
+    fn embed_at(&self, offset: usize) -> Option<usize> {
+        self.embeds.binary_search(&offset).ok()
     }
 }
 

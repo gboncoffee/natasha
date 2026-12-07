@@ -2,6 +2,8 @@
 
 use std::rc::Rc;
 
+use rustc_hash::FxHashMap;
+
 use sw_graph::text::{EMBED, Mark, RichText};
 use sw_graph::{Markup, NodeId};
 
@@ -178,10 +180,10 @@ pub fn render_inlines(xs: &[Inline]) -> String {
     out
 }
 
-/// What code embedded in text gives: its value and type, or its errors
-/// (with the interface items it had before them).
+/// What code embedded in text gives: its value, or its errors (with the
+/// interface items it had before them).
 pub enum Embedded {
-    Value(Value, String),
+    Value(Value),
     Error(String, Vec<Item>),
 }
 
@@ -196,14 +198,14 @@ pub fn span_attr(m: Markup) -> Attr {
 
 /// Rich text for bytes `from..to` of a text item (`node`), its spans
 /// styled; `embed(k, offset)` gives what the `k`-th embed shows.
-pub fn text_inlines(t: &RichText, node: NodeId, from: usize, to: usize, embed: &mut dyn FnMut(usize, usize) -> Option<Inline>) -> Vec<Inline> {
+pub fn text_inlines(t: &RichText, node: NodeId, from: usize, to: usize, embed: &mut dyn FnMut(usize) -> Option<Inline>) -> Vec<Inline> {
     let spans: Vec<Mark> = t.marks.iter().filter(|m| !m.is_line() && m.start < m.end && m.start >= from && m.end <= to).copied().collect();
     let mut out = vec![];
     inlines(t, node, from, to, &spans, embed, &mut out);
     out
 }
 
-fn inlines(t: &RichText, node: NodeId, from: usize, to: usize, spans: &[Mark], embed: &mut dyn FnMut(usize, usize) -> Option<Inline>, out: &mut Vec<Inline>) {
+fn inlines(t: &RichText, node: NodeId, from: usize, to: usize, spans: &[Mark], embed: &mut dyn FnMut(usize) -> Option<Inline>, out: &mut Vec<Inline>) {
     let mut pos = from;
     let mut i = 0;
     while i < spans.len() {
@@ -219,15 +221,14 @@ fn inlines(t: &RichText, node: NodeId, from: usize, to: usize, spans: &[Mark], e
     plain(t, node, pos, to, embed, out);
 }
 
-fn plain(t: &RichText, node: NodeId, from: usize, to: usize, embed: &mut dyn FnMut(usize, usize) -> Option<Inline>, out: &mut Vec<Inline>) {
+fn plain(t: &RichText, node: NodeId, from: usize, to: usize, embed: &mut dyn FnMut(usize) -> Option<Inline>, out: &mut Vec<Inline>) {
     let mut start = from;
     for (o, _) in t.text[from..to].match_indices(EMBED) {
         let o = from + o;
         if o > start {
             out.push(Inline::Text(t.text[start..o].into(), Some(Origin { node, start })));
         }
-        let k = t.text[..o].matches(EMBED).count();
-        out.extend(embed(k, o));
+        out.extend(embed(o));
         start = o + EMBED.len_utf8();
     }
     if to > start || from == to {
@@ -239,12 +240,20 @@ fn plain(t: &RichText, node: NodeId, from: usize, to: usize, embed: &mut dyn FnM
 /// their own, and what its embedded code gives.
 pub fn add_text(b: &mut DocumentBuilder, t: &RichText, node: NodeId, embedded: &dyn Fn(NodeId) -> Embedded) {
     let mut items = vec![];
-    let mut embed = |k: usize, _: usize| -> Option<Inline> {
+    // Where the embeds are, and where the line marks start: found once, not
+    // at every embed and line.
+    let embeds: Vec<usize> = t.text.match_indices(EMBED).map(|(o, _)| o).collect();
+    let mut lines: FxHashMap<usize, Markup> = FxHashMap::default();
+    for m in t.marks.iter().filter(|m| m.is_line()) {
+        lines.entry(m.start).or_insert(m.kind);
+    }
+    let mut embed = |o: usize| -> Option<Inline> {
+        let k = embeds.binary_search(&o).ok()?;
         let e = *t.embeds.get(k)?;
         match embedded(e) {
             // Code in the text shows its value as `show_inline` does; the
             // interface items it makes (keys, buttons…) are the document's too.
-            Embedded::Value(v, _) => {
+            Embedded::Value(v) => {
                 items_in(&v, &mut items);
                 Some(crate::value::show_inline(&v))
             }
@@ -260,7 +269,7 @@ pub fn add_text(b: &mut DocumentBuilder, t: &RichText, node: NodeId, embedded: &
     let mut run = 0;
     loop {
         let end = t.text[pos..].find('\n').map_or(t.text.len(), |k| pos + k);
-        if let Some(m) = t.marks.iter().find(|m| m.is_line() && m.start == pos) {
+        if let Some(&kind) = lines.get(&pos) {
             if run < pos {
                 // The line break before the formatted line ends the run.
                 for x in text_inlines(t, node, run, pos - 1, &mut embed) {
@@ -268,7 +277,7 @@ pub fn add_text(b: &mut DocumentBuilder, t: &RichText, node: NodeId, embedded: &
                 }
             }
             let xs = text_inlines(t, node, pos, end, &mut embed);
-            b.block(&Block::Line(m.kind, Some(node), Inline::Seq(xs)));
+            b.block(&Block::Line(kind, Some(node), Inline::Seq(xs)));
             run = (end + 1).min(t.text.len());
         }
         if end >= t.text.len() {
