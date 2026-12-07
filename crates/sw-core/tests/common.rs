@@ -42,5 +42,5 @@ pub fn errors(src: &str) -> Vec<String> {
 
 /// Code as the text of a document: in a block of code.
 pub fn fenced(src: &str) -> String {
-    format!("```\n{src}\n```\n")
+    format!("<pre>\n{src}\n</pre>\n")
 }

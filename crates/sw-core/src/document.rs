@@ -28,7 +28,7 @@ pub struct Document {
     /// Expansions offered while typing, in document order.
     pub expansions: Vec<Rc<Expansion>>,
     /// How many of the first keys and expansions come from the editor every
-    /// document gets (`std/editor`, unless `#no_editor`).
+    /// document gets (`std/editor`).
     pub implicit_keys: usize,
     pub implicit_expansions: usize,
 }
@@ -166,6 +166,7 @@ fn render_inline(out: &mut String, i: &Inline) {
         }
         Inline::Seq(xs) => xs.iter().for_each(|x| render_inline(out, x)),
         Inline::Button(label, _) => out.push_str(&format!("[{label}]")),
+        Inline::Anchor(_) => {}
     }
 }
 
@@ -188,6 +189,7 @@ pub enum Embedded {
 pub fn span_attr(m: Markup) -> Attr {
     match m {
         Markup::Italic => Attr::Italic,
+        Markup::Link(_) => Attr::Underline,
         _ => Attr::Bold,
     }
 }

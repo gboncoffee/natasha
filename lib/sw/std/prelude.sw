@@ -1,8 +1,5 @@
-```
-#no_prelude
-```
-The names every document sees without importing anything (unless it starts with #no_prelude): the builtins for writing documents and editing them, and the most used functions of the standard library.
-```
+The names every document sees without importing anything: the builtins for writing documents and editing them, and the most used functions of the standard library.
+<pre>
 let builtin = import "builtin";
 let list = import "std/list";
 let hypertext = import "std/hypertext";
@@ -49,6 +46,15 @@ let cut = builtin.cut;
 let paste = builtin.paste;
 let open_window = builtin.open_window;
 let rename = builtin.rename;
+let goto = builtin.goto;
+let anchor = builtin.anchor;
+let prompt = builtin.prompt;
+let submit = builtin.submit;
+let cancel = builtin.cancel;
+let new_document = builtin.new_document;
+let link_here = builtin.link_here;
+let make_link = builtin.make_link;
+let toggle_check = builtin.toggle_check;
 let toggle_source = builtin.toggle_source;
 let toggle_code = builtin.toggle_code;
 let next_hole = builtin.next_hole;
@@ -73,4 +79,4 @@ let reverse = list.reverse;
 let append = list.append;
 let concat = list.concat;
 let range = list.range;
-```
+</pre>

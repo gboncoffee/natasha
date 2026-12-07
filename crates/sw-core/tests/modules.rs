@@ -64,22 +64,11 @@ fn prelude_is_implicit_and_shadowable() {
 }
 
 #[test]
-fn no_prelude_hides_builtins() {
-    let d = errors("#no_prelude\ntitle(1, /*x*/);");
-    assert!(d.iter().any(|m| m.contains("unbound name `title`")), "{d:?}");
-    // Types and constructors are always there.
-    assert_eq!(last("#no_prelude\nlet builtin = import \"builtin\"; builtin.int_to_text(3);"), "\"3\"");
-    assert_eq!(last("#no_prelude\nlet x: Option<Int> = Some(1); x;"), "Some(1)");
-}
-
-#[test]
-fn directive_errors() {
-    let d = errors("let a = 1;\n#no_prelude");
-    assert!(d.iter().any(|m| m.contains("must come before any code")), "{d:?}");
-    let d = errors("#nope\n1;");
-    assert!(d.iter().any(|m| m.contains("unknown directive `#nope`")), "{d:?}");
-    // Prose may come before the directive.
-    assert_eq!(last("/*intro*/\n#no_prelude\n1 + 1;"), "2");
+fn every_module_sees_the_prelude() {
+    // Except the modules the prelude is built from, which import `builtin`.
+    let d = dir(&[("m.sw", "let doubled = map(fn(x) x * 2 end, [1, 2]);")]);
+    assert_eq!(last_in(&d, "let m = import \"./m\"; m.doubled;"), "[2, 4]");
+    assert_eq!(last("let list = import \"std/list\"; list.length([1]);"), "1");
 }
 
 #[test]
@@ -140,10 +129,10 @@ fn imported_items_apply_once() {
         ("keys.sw", "import \"./common\";\nkey(\"F1\", insert(\"a\"));\nlet unused = 1;\n/*not shown*/"),
         ("common.sw", "key(\"F2\", insert(\"b\"));\ntitle(1, /*not shown either*/);"),
     ]);
-    let e = ok_in(&d, "#no_editor\nimport \"./keys\"; let common = import \"./common\"; /*text*/");
+    let e = ok_in(&d, "import \"./keys\"; let common = import \"./common\"; /*text*/");
     let doc = e.document();
     assert!(doc.key("F1").is_some() && doc.key("F2").is_some());
-    assert_eq!(doc.keys.len(), 2, "each module once");
+    assert_eq!(doc.keys.len() - doc.implicit_keys, 2, "each module once");
     assert_eq!(doc.to_markdown().trim(), "text");
 }
 
@@ -351,7 +340,7 @@ fn calling_a_document_visits_it() {
     let d = dir(&[("other.sw", "let n = 1;")]);
     let e = ok_in(&d, "let visit = fn(doc) let d = load(doc) in d() end;\nvisit(\"./other\");\nreturn();");
     let shown = val(&e, 1);
-    assert!(shown.starts_with("visit(") && shown.contains("other.sw"), "{shown}");
+    assert!(shown.starts_with("goto(") && shown.contains("other.sw"), "{shown}");
     assert_eq!(val(&e, 2), "return()");
     assert_eq!(ty(&e, 0), "Text -> Action");
     // Visiting does not load the document.

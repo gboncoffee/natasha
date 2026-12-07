@@ -151,14 +151,16 @@ impl UnOp {
 }
 
 /// Formatting written as markup in the text of a document (see
-/// [`Node::Markup`]). `Bold` and `Italic` are spans inside a line; the
-/// others make a whole line (its content, without the line break).
+/// [`Node::Markup`]). `Bold`, `Italic` and `Link` are spans inside a line;
+/// the others make a whole line (its content, without the line break).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Markup {
     /// `*...*`.
     Bold,
     /// `/.../`.
     Italic,
+    /// `[...](target)`: a link to a place (see [`LinkTarget`]).
+    Link(LinkTarget),
     /// `#`, `##`, ... (level 1 to 6) at the start of a line.
     Heading(u8),
     /// `- ` at the start of a line, after `indent` levels of two spaces.
@@ -172,20 +174,53 @@ pub enum Markup {
 impl Markup {
     /// Whether it makes a whole line (rather than a span of text).
     pub fn is_line(self) -> bool {
-        !matches!(self, Markup::Bold | Markup::Italic)
+        !matches!(self, Markup::Bold | Markup::Italic | Markup::Link(_))
     }
 
-    /// The marker of a span (both ends), or what starts a line.
+    /// The marker that opens a span (`*`, `/`, `[`), or what starts a line.
     pub fn marker(self) -> String {
         let pad = |indent: u8| "  ".repeat(indent as usize);
         match self {
             Markup::Bold => "*".into(),
             Markup::Italic => "/".into(),
+            Markup::Link(_) => "[".into(),
             Markup::Heading(l) => format!("{} ", "#".repeat(l.clamp(1, 6) as usize)),
             Markup::Bullet { indent } => format!("{}- ", pad(indent)),
             Markup::Numbered { indent, n } => format!("{}{n}. ", pad(indent)),
             Markup::Check { indent, done } => format!("{}- [{}] ", pad(indent), if done { 'X' } else { ' ' }),
         }
+    }
+
+    /// The marker that closes a span (`*`, `/`, `](target)`).
+    pub fn close_marker(self) -> String {
+        match self {
+            Markup::Link(t) => format!("]({})", t.target()),
+            other => other.marker(),
+        }
+    }
+}
+
+/// The target of a link (`notes#ideas`), interned: equal targets are the
+/// same value, so that markup stays a plain value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct LinkTarget(u32);
+
+static LINK_TARGETS: std::sync::Mutex<Vec<std::sync::Arc<str>>> = std::sync::Mutex::new(Vec::new());
+
+impl LinkTarget {
+    pub fn new(target: &str) -> LinkTarget {
+        let mut all = LINK_TARGETS.lock().unwrap();
+        match all.iter().position(|t| &**t == target) {
+            Some(i) => LinkTarget(i as u32),
+            None => {
+                all.push(target.into());
+                LinkTarget(all.len() as u32 - 1)
+            }
+        }
+    }
+
+    pub fn target(self) -> std::sync::Arc<str> {
+        LINK_TARGETS.lock().unwrap()[self.0 as usize].clone()
     }
 }
 
@@ -206,8 +241,6 @@ pub enum Node {
     /// and the code embedded in it (see [`text`]).
     TextItem(text::RichText),
     ImportItem(Import),
-    /// A directive (`#no_prelude`), by name.
-    DirectiveItem(String),
 
     // ---- expressions ----
     Int(i64),
@@ -318,8 +351,7 @@ impl Node {
             | Node::PUnit
             | Node::TVar(_)
             | Node::TUnit
-            | Node::ImportItem(_)
-            | Node::DirectiveItem(_) => {}
+            | Node::ImportItem(_) => {}
         }
         out
     }
@@ -332,7 +364,6 @@ impl Node {
                 | Node::ExprItem(_)
                 | Node::TextItem(_)
                 | Node::ImportItem(_)
-                | Node::DirectiveItem(_)
         )
     }
 }

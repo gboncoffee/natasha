@@ -1,21 +1,18 @@
-```
-#no_prelude
-```
-Render backends. A document shows in the window when it is evaluated; a backend renders the same content into a text format instead. A backend is a function from the document's content (List<Content>: paragraphs of rich text as Rich trees, outputs and errors) to text, and export(path, backend) is the action that writes what it returns:
+Render backends. A document shows in the window when it is evaluated; a backend renders the same content into a text format instead. A backend is a function from the document's content (List&lt;Content&gt;: paragraphs of rich text as Rich trees, outputs and errors) to text, and export(path, backend) is the action that writes what it returns:
 
   button("Export", export("doc.html", render.html));
 
-From the command line: sw export std\/hypertext\/render.html doc.sw doc.html. Any function of that type is a backend, in any module.
+From the command line: sw export std/hypertext/render.html doc.sw doc.html. Any function of that type is a backend, in any module.
 
 In the text of a paragraph, a line break is an explicit line break, and a blank line (two or more line breaks) starts a new paragraph. Titles (Heading) and list items (Item) are blocks of their own.
-```
+<pre>
 let builtin = import "builtin";
 let list = import "std/list";
 let text = import "std/text";
 let hypertext = import "std/hypertext";
-```
+</pre>
 Text of rich text, without its attributes.
-```
+<pre>
 let rec plain_text = fn(xs)
   text.concat(
     list.map(
@@ -29,9 +26,9 @@ let rec plain_text = fn(xs)
     )
   )
 end;
-```
+</pre>
 Adds a paragraph piece to the pieces found so far (in reverse order): its first part continues the current paragraph, the others start new ones.
-```
+<pre>
 let merge_pieces = fn(acc, pieces)
   match (acc, pieces) with
   | (Cons(current, done), Cons(first, rest)) =>
@@ -45,9 +42,9 @@ let merge_pieces = fn(acc, pieces)
   | _ => acc
   end
 end;
-```
+</pre>
 Rich text split at blank lines (a style that spans a blank line is kept on both sides).
-```
+<pre>
 let rec split_paragraphs = fn(xs)
   let pieces = fn(x)
     match x with
@@ -83,9 +80,9 @@ let rec split_paragraphs = fn(xs)
     )
   )
 end;
-```
+</pre>
 Rich text without the white space at its start.
-```
+<pre>
 let rec trim_start = fn(xs)
   match xs with
   | [] => []
@@ -103,9 +100,9 @@ let rec trim_start = fn(xs)
       Cons(Styled(a, ys2), rest)
   end
 end;
-```
+</pre>
 Rich text without the white space at its end.
-```
+<pre>
 let rec trim_end = fn(xs)
   match list.reverse(xs) with
   | [] => []
@@ -123,9 +120,9 @@ let rec trim_end = fn(xs)
       list.reverse(Cons(Styled(a, ys2), before))
   end
 end;
-```
+</pre>
 The paragraphs of rich text: split at blank lines, white space trimmed at their edges, empty ones dropped. The line breaks left are explicit line breaks.
-```
+<pre>
 let paragraphs = fn(xs)
   list.filter(
     fn(p)
@@ -139,9 +136,9 @@ let paragraphs = fn(xs)
     )
   )
 end;
-```
+</pre>
 The parts of a backend: how a title, a list item (its level of indentation and its marker: -, 1., [ ] or [X]), a paragraph, an output and an error look. Renders the content as blocks.
-```
+<pre>
 let blocks = fn(title, item, para, output, error, content)
   list.concat_map(
     fn(c)
@@ -157,9 +154,9 @@ let blocks = fn(title, item, para, output, error, content)
     content
   )
 end;
-```
+</pre>
 Spaces around text stay outside of markup put around it (Markdown emphasis cannot start or end with a space).
-```
+<pre>
 let around = fn(before, after, s)
   let core = text.trim(s) in
   if text.is_empty(core) then
@@ -173,9 +170,9 @@ let around = fn(before, after, s)
     ) in
     lead ++ before ++ core ++ after ++ trail
 end;
-```
+</pre>
 Text escaped for Markdown: punctuation that is markup gets a backslash.
-```
+<pre>
 let escape_markdown = fn(t)
   list.fold_left(
     fn(acc, c)
@@ -185,18 +182,18 @@ let escape_markdown = fn(t)
     ["\\", "`", "*", "_", "[", "]", "<", ">", "#", "~", "|"]
   )
 end;
-```
+</pre>
 Text of a code span: as it is, between enough backticks.
-```
+<pre>
 let code_span = fn(t)
   if text.contains(t, "`") then
     "`` " ++ t ++ " ``"
   else
     "`" ++ t ++ "`"
 end;
-```
+</pre>
 Rich text as Markdown. Bold, italic and strikethrough are Markdown's; underline is HTML; text in the monospace family is code; sizes, colors and other fonts have no Markdown and are left out. A line break is a hard line break.
-```
+<pre>
 let rec markdown_rich = fn(xs)
   text.concat(
     list.map(
@@ -219,9 +216,9 @@ let rec markdown_rich = fn(xs)
     )
   )
 end;
-```
+</pre>
 The Markdown backend.
-```
+<pre>
 let markdown = fn(content)
   let title = fn(level, body)
     text.repeat("#", level) ++ " "
@@ -247,9 +244,9 @@ let markdown = fn(content)
   text.join("\n\n", blocks(title, item, markdown_rich, output, error, content))
     ++ "\n"
 end;
-```
+</pre>
 Text escaped for HTML (also inside attribute values).
-```
+<pre>
 let escape_html = fn(t)
   text.replace(
     text.replace(
@@ -264,9 +261,9 @@ end;
 let span = fn(css, s)
   "<span style=\"" ++ escape_html(css) ++ "\">" ++ s ++ "</span>"
 end;
-```
-Rich text as HTML, every attribute kept. A line break is a <br>.
-```
+</pre>
+Rich text as HTML, every attribute kept. A line break is a &lt;br&gt;.
+<pre>
 let rec html_rich = fn(xs)
   text.concat(
     list.map(
@@ -295,9 +292,9 @@ let rec html_rich = fn(xs)
     )
   )
 end;
-```
+</pre>
 The text of the first title of the content.
-```
+<pre>
 let first_title = fn(content)
   let titles = list.concat_map(
     fn(c)
@@ -313,9 +310,9 @@ let first_title = fn(content)
   | [] => None
   end
 end;
-```
+</pre>
 The HTML backend: a whole page.
-```
+<pre>
 let html = fn(content)
   let title = fn(level, body)
     let h = "h" ++ text.from_int(level) in
@@ -371,4 +368,4 @@ let html = fn(content)
     ]
   )
 end;
-```
+</pre>

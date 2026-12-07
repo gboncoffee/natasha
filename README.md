@@ -2,7 +2,7 @@
 
 A spiritual successor of Emacs: not a text editor, not a Lisp interpreter, but an
 editor/interpreter of *live hypertext documents*. A document is text with
-markup, like Org or Markdown, where code lives in blocks and inside the text
+markup, written like HTML, where code lives in blocks and inside the text
 (literate programming); the code computes content, defines key bindings and
 buttons, and can manipulate code itself. The document is evaluated continuously
 while it is edited, recomputing only what an edit affects.
@@ -11,15 +11,15 @@ This repository contains the language core and a first WYSIWYG window.
 
 ## Example
 
-````
-# O Software
+```html
+<h1>O Software</h1>
 
-O /software/ quer automatizar tudo, como `show_inline(2 + 2)` coisas.
-```
+O <i>software</i> quer automatizar tudo, como <code>show_inline(2 + 2)</code> coisas.
+<pre>
 key("F5", command("echo hello world", ""));
 button("Say hello world", command("echo hello world", ""));
+</pre>
 ```
-````
 
 renders as
 
@@ -32,10 +32,70 @@ O *software* quer automatizar tudo, como 4 coisas.
 with key `F5` and a button "Say hello world" bound to running `echo hello world`.
 
 ```bash
-cargo run -p sw-gui -- examples/editor.sw    # the WYSIWYG editor
+cargo run -p sw-gui                           # the WYSIWYG editor, at ~/first.sw
 cargo run -p sw-cli -- render examples/hello.sw
 cargo run -p sw-cli -- repl examples/hello.sw
 ```
+
+## Your documents
+
+The window always opens **`~/first.sw`**, the first of your documents (a new
+one, until it is saved). The others live in **`~/sw`** and are reached from
+it by [links](#links) (`$SW_HOME` stands for the home directory when set):
+
+* `new_document()` (`Ctrl+T`) starts an **anonymous** document, named after
+  the time it was created (`~/sw/20261206-143005.sw`, written there when
+  saved), and enters it; `return()` (`Alt+Left`) comes back.
+* `rename(name)` gives the document a **name**: `prompt("Name: ", rename)`
+  (`Ctrl+R`) asks for it in the status bar, and `ideas` makes it
+  `~/sw/ideas.sw` (saved there, its old file in `~/sw` removed). A name that
+  is taken is refused, and `first` keeps its name. A path (`./x`, `/a/b.sw`,
+  `mem:x`) names a document anywhere.
+* Every document records when it was created and last changed, as the
+  metadata tag of the first line of its file:
+
+  ```html
+  <meta creation="2026-12-06T14:30:05-03:00" modification="2026-12-06T15:02:11-03:00"/>
+  ```
+
+  It is not part of its text or code: not shown in it, not editable; the
+  status bar shows the times. `creation` is set when the document is
+  created, and `modification` when it is saved with its text changed.
+
+`prompt(question, f)` asks for a line of text in the status bar: while it is
+asked, `insert`, `paste`, `delete_backward`, `delete_forward` and the
+horizontal motions edit it; `submit()` runs `f` with it (and the action it
+gives), `cancel()` drops it. Neither applies when nothing is asked, so
+`std/editor` binds `Enter` to `either(submit(), insert("\n"))` and `Escape`
+to `either(cancel(), single_cursor())`.
+
+### Links
+
+A link goes to a place of a document. In the text, `<a href="target">text</a>`
+is a link (its text is underlined; clicking it follows it); in code, `goto(target)`
+is the action of following one (`ui.link(label, target)` is a button for it).
+Targets:
+
+| Target | Place |
+|---|---|
+| `notes` | the start of `~/sw/notes.sw` (`first`: `~/first.sw`) |
+| `notes#ideas` | the anchor `ideas` of `notes` |
+| `notes@3` | its cell 3 (counting from 0: the text between blocks of code is one cell, each item of a block another) |
+| `notes@3.120` | character 120 of the text of its cell 3 |
+| `#ideas`, `@3.5` | a place of the document of the link |
+
+`anchor(name)` (`Text -> Inline`, shown as nothing) marks a place of the
+text (`` `anchor("ideas")` ``) or a cell of code: anchors stay where they are
+as the document changes, while `@` places count cells and characters.
+Following a link to another document enters it, as visiting it does;
+following one to the same document moves the cursor there. Either way
+`return()` goes back to where the cursor was.
+
+`link_here()` (`Ctrl+Shift+L`) copies the target of the main cursor's place
+(`notes@2.14`), and `make_link(target)` makes the selected text a link to it
+(without a selection, inserts the target as a link to itself):
+`prompt("Link to: ", make_link)` (`Ctrl+K`), then `Ctrl+V`, links to the
+place copied.
 
 ## The editor has no built-in keys or mouse behavior
 
@@ -55,8 +115,7 @@ the mouse, and every document being edited gets it, as if it imported it
 before anything else: an empty file (or one that does not exist yet) can be
 opened and typed into right away. A document's own keys take precedence over
 the editor's, and its own event handlers come before the editor's mouse
-handler; the editor's names are not in scope. A document that starts with
-the `#no_editor` directive gets none of it, and binds everything itself.
+handler; the editor's names are not in scope.
 [`examples/editor.sw`](examples/editor.sw) explains itself. In the window:
 
 * text is edited in place, as in a plain text editor with a proportional
@@ -67,8 +126,12 @@ the `#no_editor` directive gets none of it, and binds everything itself.
   text;
 * formatted text shows formatted, its markup hidden: titles larger, bold and
   italic text as such, list items with a bullet, their number or a box. The
-  markers (`*`, `/`, `# `, `- `…) show only while the cursor is on them (inside
-  a span or right next to it, anywhere on a formatted line), and deleting one
+  markers (`*` around bold text, `/` around italic text, `[`…`](target)`
+  around a link, `#1`… before a title, `1. ` before a numbered item) show
+  only while the cursor is on them (inside a span or right next to it,
+  anywhere on a formatted line; a bullet item always shows its dot, a
+  checklist item its box, and clicking the box checks or unchecks it), and
+  deleting one
   (Backspace right after it, Delete right before it) removes the formatting
   (see [Formatting text](#formatting-text));
 * the code of blocks shows open by default: each cell's code, and below it
@@ -205,35 +268,45 @@ parent), `Alt+Enter` (add an element) and `Ctrl+U` (unwrap).
 ### Formatting text
 
 The text is formatted by markup, the same in the window as in the file (see
-[Documents](#documents)), but typing a marker does not format anything by
-itself: the document's `markup(marker, kind)` items offer it as an expansion
-where it can apply, and `expand()` (`Tab`) accepts it. `std/editor` offers:
+[Documents](#documents)), and its markers show while the cursor is on them.
+But typing a marker is only typing it (`*` is a star): formatting is started
+by its name after a
+backslash, like the prose expansions. The document's `markup(name, kind)`
+items offer `\name` (or a prefix of it, `\bo`) where the kind applies,
+before the prose expansions, and `expand()` (`Tab`) accepts it.
+`std/editor` offers:
 
 | Typed | Where | Tab gives |
 |---|---|---|
-| `*`, `/` | anywhere in the text (not inside a span of the same kind) | an empty bold or italic span, the cursor inside |
-| `` ` `` | anywhere in the text | code there (a hole) |
-| ```` ``` ```` | alone at the start of a line | code there, as a block |
-| `#`… `######` | alone at the start of a line | the line becomes a title of that level |
-| `-`, `1.`, `[` (or `- [`) | alone at the start of a line (indented by two spaces per level) | the line becomes a list item, numbered item or checklist item |
+| `\bold`, `\italic` | anywhere in the text (not inside a span of the same kind) | an empty bold or italic span, the cursor inside |
+| `\link` | anywhere in the text (not inside a link) | asks for a target (`Link to:`) and inserts a link to it, whose text is the target (edit it as any text) |
+| `\code` | anywhere in the text | code there (a hole) |
+| `\block` | alone at the start of a line | code there, as a block |
+| `\title`, `\h1`… `\h6` | alone at the start of a line | the line becomes a title (of that level) |
+| `\item`, `\numbered`, `\check` | alone at the start of a line (indented by two spaces per level) | the line becomes a list item, numbered item or checklist item |
 
-The kinds are `bold`, `italic`, `code`, `block`, `heading`, `bullet`,
-`numbered` and `check`. Not expanded, a marker is plain text (escaped in the
-file: `\*`, `\/`). Deleting a marker removes its
+The kinds are `bold`, `italic`, `link`, `code`, `block`, `heading` (or
+`heading1`… `heading6`), `bullet`, `numbered` and `check`. Deleting a marker removes its
 formatting, keeping the text: Backspace right after an opening marker or a
 closing one, Delete right before them, Backspace at the start of a formatted
 line. `Enter` in a list item starts the next one (numbered one more, its box
 empty), and in an empty item ends the list; in a title it goes on in plain
 text, and in a span it closes the span and opens it again on the new line.
-`toggle_source()` on text opens it with its markup (`*bold*`, `# Title`),
-reparsed as it is typed.
+`toggle_source()` on text opens it with its markup (`<b>bold</b>`,
+`<h1>Title</h1>`), reparsed as it is typed.
 
 Formatting is not made of pieces of text but of ranges over one text, so
 where a span starts or ends there are several places for the cursor: `a |*b*`
 is outside the span and `a *|b*` inside it, the same character of the text.
 Moving right from inside a span, the cursor stops before its closing marker
 and then after it; moving left from after it, the other way around. Text
-typed before a closing marker goes in the span, after it outside.
+typed before a closing marker goes in the span, after it outside. A title
+or a list item has a place before its marker too, outside of it (its marker
+shows there): text typed there is a plain line of its own before it (`Enter`
+there only adds an empty line); `Backspace` there deletes what is before the
+line (an empty line, all of it), the cursor staying before it, and `Delete` is
+as at the start of the line. So text can always be written before a title, even at the start of
+the document.
 
 Code is colored by what each piece is: keywords, names being defined, names
 used, constructors and types, constants, strings, prose, operators and holes.
@@ -350,41 +423,53 @@ Errors are local: a broken cell only blocks the cells that depend on it.
 
 ### Documents
 
-A document (a `.sw` file) is text with markup, like Org or Markdown:
+A document (a `.sw` file) is text with markup, written like HTML:
 
-````
-# A title
+```html
+<h1>A title</h1>
 
-Text with *bold*, /italic/ and /nested *bold*/ spans, and code inside the
-text: the factorial of 5 is `show_inline(fact(5))`.
-
-- an item
-  1. a numbered item, indented
-- [ ] a checklist item
-- [X] a done one
-```
-let rec fact = fn(n) if n == 0 then 1 else n * fact(n - 1) end;
+Text with <b>bold</b>, <i>italic</i> and <i>nested <b>bold</b></i> spans, a
+<a href="notes#ideas">link</a>, and code inside the text: the factorial of 5
+is <code>show_inline(fact(5))</code>.
+<ul>
+<li>an item
+  <ol>
+  <li>a numbered item, nested</li>
+  </ol>
+</li>
+<li><input type="checkbox"/> a checklist item</li>
+<li><input type="checkbox" checked/> a done one</li>
+</ul>
+<pre>
+let rec fact = fn(n) if n < 1 then 1 else n * fact(n - 1) end;
 key("F5", command("date", ""));
+</pre>
 ```
-````
 
-* Lines starting with `#` to `######` and a space are titles; lines starting
-  with `- `, `n. `, `- [ ] ` or `- [X] ` (after two spaces per level of
-  indentation) are list items. A formatted line ends at its line break.
-* `*` and `/` are always markup: each one opens a bold or italic span,
-  anywhere (in the middle of a word too: `pala*vra*`), closed by the next same
-  marker on its line. In text they are always escaped (`std\/editor.sw`,
-  `2 \* 3`); a marker that does not close its span on its line is read as
+* Everything outside a tag is text, kept as written: spaces and line breaks
+  too (there are no paragraphs, only lines). Only `<` and `>` are escaped, as
+  `&lt;` and `&gt;` (`&amp;` stands for `&` where it would read as one of
+  them, `&quot;` for `"` in an attribute). A tag that is none of these is
   text.
-* Code is between backquotes inside the text (an expression, computed there,
+* `<b>`, `<i>` and `<a href="target">` (a [link](#links), with no link inside
+  it) are spans inside a line, nestable, closed on their line (a span not
+  closed there is text).
+* `<h1>` to `<h6>` make a line a title. `<ul>` and `<ol>` (`start="3"`) hold
+  `<li>` items, one line each (`value="7"` renumbers one), with the lists
+  nested in an item after its text; an item starting with
+  `<input type="checkbox"/>` (`checked` when done) is a checklist item.
+  Spaces and line breaks between the tags of a list are not text.
+* `<code>…</code>` is code inside the text (an expression, computed there,
   even inside a title, a list item or a span, and shown as `show_inline`
   shows its value: rich text as it is, text as its characters, anything else
-  as it is written: `` `1 + 1` `` shows `2`; the keys, buttons and other
-  items it makes are the document's, as from a block) and in blocks between lines of
-  three backquotes (any items: definitions, keys, expressions shown as blocks).
-* `\` makes the next character plain text (`\*`, `` \` ``, `\\`).
-* Everything else is prose, kept as written. The line breaks before and
-  after a block of code are the block's.
+  as it is written: `<code>1 + 1</code>` shows `2`; the keys, buttons and
+  other items it makes are the document's, as from a block). `<pre>` and
+  `</pre>`, each alone on a line, hold a block of code (any items:
+  definitions, keys, expressions shown as blocks). Code is written as it is,
+  `<` included, up to its closing tag.
+* The line breaks before and after a block of code are the block's.
+* The first line can be the document's metadata, a `<meta …/>` tag (see
+  [Your documents](#your-documents)).
 
 The document is made of cells (the top-level items): the text between two
 blocks of code is one cell (`TextItem`: a string, its formatting as ranges
@@ -392,7 +477,7 @@ over it, and the code inside it, see `sw_graph::text`), and each item of a
 block of code is a cell. Each piece of code inside the text is evaluated on
 its own: typing in the text does not evaluate it again, and an error in it
 shows there, leaving the text around it as it is. `sw fmt` prints the
-canonical text, escaping only what would be read as markup.
+canonical text, escaping only `<` and `>`.
 
 ### Lexical structure (code)
 
@@ -404,7 +489,6 @@ canonical text, escaping only what would be read as markup.
   Text is a sequence of characters (Unicode scalar values, stored as UTF-32):
   lengths and indices count characters.
 * `a.b` (no spaces) is a qualified name: `b` defined by the module bound to `a`.
-* `#name` is a directive: `#no_prelude` and `#no_editor`.
 * `?` is a hole: an expression, pattern, type or binder name still to be
   given (`let ? = if ? then 1 else ?;`).
 * Items are separated by optional `;`.
@@ -473,7 +557,14 @@ actions when the user presses the key or button.
 | `key`, `button` | `(Text, Action) -> Item` |
 | `command` | `(Text, Text) -> Action` (run a shell command, writing its output to the file as it comes: a cell reading the file follows it live; `""`: the last line of the output shows in the status bar) |
 | `open_window` | `Doc -> Action` (edit a document in a new window) |
-| `rename` | `Text -> Action` (give the document another name, see [Names and backends](#names-and-backends)) |
+| `rename` | `Text -> Action` (give the document another name, see [Your documents](#your-documents)) |
+| `goto` | `Text -> Action` (follow a link to a target, see [Links](#links)) |
+| `anchor` | `Text -> Inline` (a place links can go to, shown as nothing) |
+| `new_document`, `link_here` | `() -> Action` (see [Your documents](#your-documents) and [Links](#links)) |
+| `make_link` | `Text -> Action` (make the selected text a link to a target) |
+| `toggle_check` | `() -> Action` (check or uncheck the checklist item at the cursor; clicking an item's box does it too) |
+| `prompt` | `(Text, Text -> Action) -> Action` (ask for a line in the status bar) |
+| `submit`, `cancel` | `() -> Action` (submit or drop the line asked for; they do not apply when nothing is asked) |
 | `inline_button` | `(Text, Action) -> Inline` (a button inside the text) |
 | `copy`, `cut`, `paste` | `() -> Action` |
 | `export` | `(Text, List<Content> -> Text) -> Action` (render the document with a backend into a file) |
@@ -485,14 +576,14 @@ actions when the user presses the key or button.
 | `single_cursor`, `no_cursor`, `pass` | `() -> Action` |
 | `on_event` | `(s, (s, Event) -> (s, Action)) -> Item` |
 | `undo`, `redo`, `save`, `quit` | `() -> Action` |
-| `return` | `() -> Action` (leave the visited document; from the first one, quit) |
+| `return` | `() -> Action` (back from the last link followed in this document, or leave the visited document; from the first one, quit) |
 | `load` | `Text -> Doc` (see [Loading documents](#loading-documents)) |
 | `toggle_source`, `toggle_code`, `new_code_cell`, `next_hole`, `prev_hole` | `() -> Action` |
 | `expand`, `next_suggestion`, `prev_suggestion` | `() -> Action` |
 | `select_parent`, `unwrap`, `add_sibling` | `() -> Action` |
 | `either` | `(Action, Action) -> Action` (the second when the first does not apply) |
 | `expansion`, `prose_expansion` | `(Text, Text) -> Item` (name, template with `?` holes) |
-| `markup` | `(Text, Text) -> Item` (a marker typed in the text, and the kind of markup it offers: see [Formatting text](#formatting-text)) |
+| `markup` | `(Text, Text) -> Item` (a name typed after `\` in the text, and the kind of markup it starts: see [Formatting text](#formatting-text)) |
 | `int_to_text` | `Int -> Text` |
 | `chars` | `Text -> List<Text>` |
 | `show` | `a -> Text` (any value, as source-like text) |
@@ -528,7 +619,7 @@ a file on disk:
 Everything that reads, writes, saves, imports, loads or visits uses the
 name, so naming something `mem:foo` is all it takes for it to have no
 counterpart on disk. Names with a protocol are absolute: in a document named
-`mem:a/doc.sw`, `./x` is `mem:a/x`. `rename(name)` gives the document being
+`mem:a/doc.sw`, `./x` is `mem:a/x`. `rename(path)` gives the document being
 edited another name: it is saved there from then on, and its relative names
 are found next to it (`rename("mem:scratch")` detaches a document from its
 file). Backends for other protocols are added from Rust with
@@ -610,13 +701,13 @@ let builtin = import "builtin";        // builtin.title, …: the builtin functi
   the import.
 * Imports cannot form cycles. A module file changed on disk is loaded
   again, and only what depends on it is recomputed.
-* Every module implicitly imports `std/prelude` unqualified, unless it
-  starts with the `#no_prelude` directive (only prose may come before it).
-  Without the prelude, builtin functions are reached through
-  `let builtin = import "builtin";`; types and constructors of the language
-  are always in scope.
+* Every module implicitly imports `std/prelude` unqualified, except the
+  prelude itself and the modules it is built from (those of the standard
+  library it imports, directly or not), which reach the builtin functions
+  through `let builtin = import "builtin";`. Types and constructors of the
+  language are always in scope.
 * The document being edited (not the modules it imports or loads) also gets
-  the items of `std/editor`, unless it starts with `#no_editor` (see
+  the items of `std/editor` (see
   [above](#the-editor-has-no-built-in-keys-or-mouse-behavior)).
 
 ### Loading documents
@@ -667,8 +758,8 @@ One module per feature; each imports only what it builds on.
 | `std/hypertext` | rich text: the typographic builtins (`font`, `size`, `italic`, `bold`, `underline`, `strike`, `color`, `background`, `text`, `cat`, `paragraph`), the meaning of text (`title`, `title_size`, `code`, `emph`, `strong`), the `sans`/`mono` families and the palette (`foreground`, `orange`, `surface`…), `rich`, and `from_text`, `from_lines`, `join`, `show` |
 | `std/hypertext/render` | render backends: `markdown`, `html`, and their parts for writing others (`paragraphs`, `heading`, `heading_level`, `blocks`, `plain_text`, `escape_markdown`, `escape_html`) |
 | `std/fs` | `read`, `write`, `read_or(path, default)` |
-| `std/ui` | interface elements in the text: `button(label, action)`, `link(label, path)` (visits), `window(label, path)` (a new window), and `run(cmd)`, the action of running a command and showing its output live in a new window |
-| `std/editor` | the editor: `typing`, `keys`, `mouse`, `code_expansions` and `prose_expansions`, given to every document being edited (unless `#no_editor`) |
+| `std/ui` | interface elements in the text: `button(label, action)`, `link(label, target)` (follows a [link](#links)), `window(label, path)` (a new window), and `run(cmd)`, the action of running a command and showing its output live in a new window |
+| `std/editor` | the editor: `typing`, `keys`, `mouse`, `code_expansions` and `prose_expansions`, given to every document being edited |
 
 ### Code as a first-class value (macros)
 
@@ -702,7 +793,9 @@ prelude and a standard library (the editor itself is one), whole-file reading
 (tracked as an input) and writing, structural editing of code with holes and
 document-defined expansions (in prose too).
 
-Several windows can be open (`open_window`), each editing a document.
+Several windows can be open (`open_window`), each editing a document. The
+documents are the user's own, from `~/first.sw`, with links to places of
+them and their creation and modification times.
 
 Next: hover events, wrapping a
 prose selection with an expansion, typed holes (expected types shown and used

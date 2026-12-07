@@ -38,7 +38,9 @@ Second */ bold(/*line*/) /*.*/
 #[test]
 fn markup_is_formatted_text() {
     let e = sw_core::Engine::load(
-        "# Title *bold*\nSome /italic *both*/ and `show_inline(1 + 1)`.\n- one\n  2. two\n- [X] done\n```\nlet x = 1;\n```\n",
+        "<h1>Title <b>bold</b></h1>\nSome <i>italic <b>both</b></i> and <code>show_inline(1 + 1)</code>.\n\
+         <ul>\n<li>one\n  <ol start=\"2\">\n  <li>two</li>\n  </ol>\n</li>\n<li><input type=\"checkbox\" checked/> done</li>\n</ul>\n\
+         <pre>\nlet x = 1;\n</pre>\n",
     )
     .unwrap();
     assert!(e.diagnostics().is_empty(), "{:?}", e.diagnostics());
@@ -132,31 +134,31 @@ fn editing_actions_are_values() {
 
 #[test]
 fn bindings_survive_errors_in_their_cell() {
-    let mut e = ok("#no_editor\nkey(\"a\", insert(\"a\"));");
-    e.set_item(1, r#"key("a", insert(1));"#).unwrap();
+    let mut e = ok("key(\"F7\", insert(\"a\"));");
+    e.set_item(0, r#"key("F7", insert(1));"#).unwrap();
     e.update();
     assert!(!e.diagnostics().is_empty());
-    assert_eq!(e.document().key("a"), Some(&Action::Insert("a".into())));
+    assert_eq!(e.document().key("F7"), Some(&Action::Insert("a".into())));
     // Removing the cell removes its bindings.
-    e.remove_item(1).unwrap();
+    e.remove_item(0).unwrap();
     e.update();
-    assert_eq!(e.document().key("a"), None);
+    assert_eq!(e.document().key("F7"), None);
 }
 
 #[test]
 fn event_handlers_are_items_with_state() {
-    let e = ok(r#"#no_editor
-        on_event(0, fn(n, ev) match ev with
+    let e = ok(r#"on_event(0, fn(n, ev) match ev with
           | Key("a") => (n + 1, insert("a"))
           | Click(b, 2, p) => (n, add_cursor(To(p)))
           | _ => (n, pass())
         end end);
         move(DocEnd);
     "#);
-    assert_eq!(ty(&e, 1), "Item");
-    assert_eq!(ty(&e, 2), "Action");
+    assert_eq!(ty(&e, 0), "Item");
+    assert_eq!(ty(&e, 1), "Action");
     let doc = e.document();
-    assert_eq!(doc.handlers.len(), 1);
+    // The document's own handler comes before the editor's.
+    assert_eq!(doc.handlers.len(), 2);
     let h = doc.handlers[0].clone();
     let key = |k: &str| sw_core::Value::Data(std::rc::Rc::new(sw_core::value::Data {
         ctor: sw_core::ir::CtorRef::builtin("Key").unwrap(),
@@ -177,14 +179,13 @@ fn motions_are_typed() {
 
 #[test]
 fn expansions_are_items() {
-    let e = ok(r#"#no_editor
-        [expansion("if", "if ? then ? else ?"), prose_expansion("it", "italic(/**/)")];
+    let e = ok(r#"[expansion("if", "if ? then ? else ?"), prose_expansion("it", "italic(/**/)")];
         key("Tab", either(expand(), insert("  ")));
     "#);
-    assert_eq!(ty(&e, 1), "List<Item>");
+    assert_eq!(ty(&e, 0), "List<Item>");
     let doc = e.document();
     let names: Vec<(String, bool)> = doc.expansions.iter().map(|x| (x.name.to_string(), x.prose)).collect();
-    assert_eq!(names, [("if".to_string(), false), ("it".to_string(), true)]);
+    assert!(names.contains(&("if".to_string(), false)) && names.contains(&("it".to_string(), true)), "{names:?}");
     assert_eq!(doc.key("Tab").unwrap().to_string(), r#"either(expand(), insert("  "))"#);
 }
 

@@ -1,8 +1,5 @@
-```
-#no_prelude
-```
 Lists: the functions every other module builds on.
-```
+<pre>
 let rec map = fn(f, xs)
   match xs with
   | [] => []
@@ -19,18 +16,18 @@ let rec filter = fn(keep, xs)
       filter(keep, rest)
   end
 end;
-```
+</pre>
 fold_left(f, acc, [a, b]) is f(f(acc, a), b).
-```
+<pre>
 let rec fold_left = fn(f, acc, xs)
   match xs with
   | [] => acc
   | Cons(x, rest) => fold_left(f, f(acc, x), rest)
   end
 end;
-```
+</pre>
 fold_right(f, [a, b], acc) is f(a, f(b, acc)).
-```
+<pre>
 let rec fold_right = fn(f, xs, acc)
   match xs with
   | [] => acc
@@ -94,9 +91,9 @@ let rec find = fn(p, xs)
       find(p, rest)
   end
 end;
-```
+</pre>
 The element at an index (from 0).
-```
+<pre>
 let rec nth = fn(xs, i)
   match xs with
   | [] => None
@@ -107,9 +104,9 @@ let rec nth = fn(xs, i)
       nth(rest, i - 1)
   end
 end;
-```
+</pre>
 The integers from start to end, end excluded.
-```
+<pre>
 let rec range = fn(start, end_)
   if start < end_ then
     Cons(start, range(start + 1, end_))
@@ -122,4 +119,4 @@ let is_empty = fn(xs)
   | _ => false
   end
 end;
-```
+</pre>

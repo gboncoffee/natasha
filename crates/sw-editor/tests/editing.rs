@@ -95,7 +95,7 @@ fn code(e: &Editor) -> String {
 
 /// Code as the text of a document: in a block of code.
 fn fenced(src: &str) -> String {
-    format!("```\n{src}\n```\n")
+    format!("<pre>\n{src}\n</pre>\n")
 }
 
 fn editor(doc: &str) -> Editor {
@@ -144,11 +144,11 @@ fn text_blocks(e: &Editor) -> Vec<String> {
 
 #[test]
 fn nothing_is_built_in() {
-    let mut e = Editor::new(Engine::load(&as_document("#no_editor\n/*text*/")).unwrap(), None);
-    assert!(!e.key("a", &NoLayout));
-    assert!(!e.key("Ctrl+Z", &NoLayout));
-    assert!(!e.key("Left", &NoLayout));
-    assert_eq!(code(&e), "#no_editor\n/*text*/\n");
+    // Keys the document (with the editor it gets) does not bind do nothing.
+    let mut e = Editor::new(Engine::load(&as_document("/*text*/")).unwrap(), None);
+    assert!(!e.key("F9", &NoLayout));
+    assert!(!e.key("Ctrl+Alt+F9", &NoLayout));
+    assert_eq!(code(&e), "/*text*/\n");
 }
 
 #[test]
@@ -380,7 +380,17 @@ fn quit_and_save_are_actions() {
     keys(&mut e, &["Ctrl+S"]);
     // Saved as text with markup: the prose as it is, the code in a block.
     let saved = std::fs::read_to_string(&path).unwrap();
-    assert!(saved.starts_with("ab\n```\n"), "{saved}");
+    let (meta, body, _) = sw_syntax::split_metadata(&saved);
+    assert!(body.starts_with("ab\n<pre>\n"), "{saved}");
+    // With the times it was created and changed, not part of its text.
+    let keys_of: Vec<&str> = meta.iter().map(|(k, _)| k.as_str()).collect();
+    assert_eq!(keys_of, ["creation", "modification"]);
+    assert_eq!(e.engine.body(), body);
+    // Saved again unchanged: the modification time stays.
+    let modified = e.engine.meta("modification").unwrap().to_string();
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    keys(&mut e, &["Ctrl+S"]);
+    assert_eq!(e.engine.meta("modification"), Some(&*modified));
     keys(&mut e, &["Ctrl+Q"]);
     assert!(e.quit);
     std::fs::remove_dir_all(&dir).unwrap();
@@ -408,7 +418,7 @@ fn example_editor_document() {
     // After the last cell (code) there is a gap to write in.
     keys(&mut e, &["Ctrl+End"]);
     typing(&mut e, "Olá, ação! \"x\" \\ 1+1=2");
-    assert!(code(&e).ends_with("button(\"Export HTML\", export(\"editor.html\", render.html));\n/*Olá, ação! \"x\" \\\\\\\\ 1+1=2*/\n"), "{}", code(&e));
+    assert!(code(&e).ends_with("button(\"Export HTML\", export(\"editor.html\", render.html));\n/*Olá, ação! \"x\" \\\\ 1+1=2*/\n"), "{}", code(&e));
     assert!(e.view().plain().contains("The factorial of 10 is 3628800."));
 }
 
@@ -465,8 +475,6 @@ fn clicks_are_events_for_the_document() {
     assert_eq!(e.selected_ranges(), vec![(0, 6, 11)]);
     // Unhandled clicks do nothing: there is no built-in mouse behavior.
     assert!(!e.pointer("Right", 1, 0, 0, &NoLayout));
-    let mut bare = Editor::new(Engine::load(&as_document("#no_editor\n/*text*/")).unwrap(), None);
-    assert!(!bare.pointer("Left", 1, 0, 2, &NoLayout));
 }
 
 #[test]
@@ -797,15 +805,15 @@ fn code_starts_where_the_cursor_is_in_the_text() {
     typing(&mut e, "42");
     keys(&mut e, &["Enter"]);
     assert!(code(&e).starts_with("/*a*/\nlet x = 42;\n/*b*/\n"), "{}", code(&e));
-    // A backquote: any code.
+    // \code: any code.
     let mut e = std_editor("/*ab*/");
     keys(&mut e, &["End"]);
-    typing(&mut e, "`");
+    typing(&mut e, "\\code");
     keys(&mut e, &["Tab"]);
     typing(&mut e, "show(3)");
     keys(&mut e, &["Enter"]);
     // Code in the text.
-    assert!(code(&e).starts_with("/*ab`show(3)`*/\n"), "{}", code(&e));
+    assert!(code(&e).starts_with("/*ab<code>show(3)</code>*/\n"), "{}", code(&e));
 }
 
 #[test]
@@ -829,10 +837,6 @@ fn every_document_gets_the_editor() {
     assert!(!code(&e).contains("/*xa"), "{}", code(&e));
     let d = Engine::load(&as_document("typing;")).unwrap().diagnostics();
     assert!(d.iter().any(|m| m.contains("unbound name `typing`")), "{d:?}");
-    // #no_editor: nothing.
-    let mut e = Editor::new(Engine::load(&as_document("#no_editor\n")).unwrap(), None);
-    assert!(!e.key("a", &NoLayout));
-    assert!(e.engine.document().keys.is_empty());
 }
 
 // ------------------------------------------------------- structural editing
@@ -936,7 +940,9 @@ fn prose_expansions_split_the_text() {
     let mut e = editor("/*ab*/");
     keys(&mut e, &["End"]);
     typing(&mut e, "\\i");
-    assert_eq!(e.suggestions().iter().map(|x| x.name.to_string()).collect::<Vec<_>>(), ["it"]);
+    // The markup that applies there comes first.
+    assert_eq!(e.suggestions().iter().map(|x| x.name.to_string()).collect::<Vec<_>>(), ["italic", "it"]);
+    keys(&mut e, &["Ctrl+N"]);
     keys(&mut e, &["Tab"]);
     typing(&mut e, "cd");
     assert_eq!(first_line(&e), "abcd");
@@ -947,7 +953,7 @@ fn prose_expansions_split_the_text() {
     keys(&mut e, &["End"]);
     typing(&mut e, "\\zz");
     keys(&mut e, &["Tab"]);
-    assert!(code(&e).starts_with("/*xy\\\\\\\\zz  */"), "{}", code(&e));
+    assert!(code(&e).starts_with("/*xy\\\\zz  */"), "{}", code(&e));
 }
 
 #[test]
@@ -1376,7 +1382,7 @@ fn text_editor(src: &str) -> Editor {
 
 #[test]
 fn markers_show_only_around_the_cursor() {
-    let mut e = text_editor("a *b* c\n");
+    let mut e = text_editor("a <b>b</b> c\n");
     assert_eq!(e.view().plain(), "a b c\n");
     // Right before the span, its markers show; inside it too.
     keys(&mut e, &["Right", "Right"]);
@@ -1386,118 +1392,151 @@ fn markers_show_only_around_the_cursor() {
     // Past it, they hide again.
     keys(&mut e, &["Right", "Right", "Right"]);
     assert_eq!(e.view().plain(), "a b c\n");
-    // Lines show their marker while the cursor is on them, else a glyph.
-    let mut e = text_editor("# T\n- x\n- [X] y\n");
-    assert_eq!(e.view().plain(), "# T\n\u{2022} x\n\u{2611} y\n");
+    // Lines show their marker while the cursor is on them, else a glyph: a
+    // title its level; a bullet item its dot and a checklist item its box always.
+    let mut e = text_editor("<h1>T</h1>\n<ul>\n<li>x</li>\n<li><input type=\"checkbox\" checked/> y</li>\n</ul>\n");
+    assert_eq!(e.view().plain(), "#1 T\n\u{2022} x\n\u{2611} y\n");
     assert!(matches!(e.view().blocks[0].kind, BlockKind::Line(sw_editor::Markup::Heading(1), true)));
-    keys(&mut e, &["Right", "Right"]);
-    assert_eq!(e.view().plain(), "T\n- x\n\u{2611} y\n");
+    keys(&mut e, &["Right", "Right", "Right"]);
+    assert_eq!(e.view().plain(), "T\n\u{2022} x\n\u{2611} y\n");
+    // A bullet item keeps its dot with the cursor on it.
+    keys(&mut e, &["Down"]);
+    assert_eq!(e.view().plain(), "T\n\u{2022} x\n\u{2611} y\n");
 }
 
 #[test]
 fn backspace_on_a_marker_removes_the_formatting() {
     // After the opening marker.
-    let mut e = text_editor("a *b* c\n");
+    let mut e = text_editor("a <b>b</b> c\n");
     keys(&mut e, &["Right", "Right", "Right", "Backspace"]);
     assert_eq!(e.engine.source(), "a b c\n");
     // After the closing one.
-    let mut e = text_editor("a /b/ c\n");
+    let mut e = text_editor("a <i>b</i> c\n");
     keys(&mut e, &["Right", "Right", "Right", "Right", "Right", "Backspace"]);
     assert_eq!(e.engine.source(), "a b c\n");
     // Delete before the opening one.
-    let mut e = text_editor("a *b* c\n");
+    let mut e = text_editor("a <b>b</b> c\n");
     keys(&mut e, &["Right", "Right", "Delete"]);
     assert_eq!(e.engine.source(), "a b c\n");
-    // At the start of a title.
-    let mut e = text_editor("x\n# Title\ny\n");
-    keys(&mut e, &["Down", "Home", "Backspace"]);
+    // At the start of a title (after its marker).
+    let mut e = text_editor("x\n<h1>Title</h1>\ny\n");
+    keys(&mut e, &["Down", "Home", "Right", "Backspace"]);
     assert_eq!(e.engine.source(), "x\nTitle\ny\n");
     // Ctrl+U too.
-    let mut e = text_editor("- item\n");
+    let mut e = text_editor("<ul>\n<li>item</li>\n</ul>\n");
     keys(&mut e, &["Right", "Ctrl+U"]);
     assert_eq!(e.engine.source(), "item\n");
     keys(&mut e, &["Ctrl+Z"]);
-    assert_eq!(e.engine.source(), "- item\n");
+    assert_eq!(e.engine.source(), "<ul>\n<li>item</li>\n</ul>\n");
 }
 
 #[test]
-fn typed_markers_are_offered_as_expansions() {
+fn markup_is_started_by_its_name() {
     let mut e = Editor::new(Engine::load("").unwrap(), None);
-    // A marker is text until it is expanded.
-    typing(&mut e, "x *");
-    assert_eq!(e.suggestions().iter().map(|s| s.template.to_string()).collect::<Vec<_>>(), ["bold"]);
+    // A marker typed is text: escaped in the file, offering nothing.
+    typing(&mut e, "2 * 3 ");
+    assert!(e.suggestions().iter().all(|s| !s.markup));
+    assert_eq!(e.engine.source(), "2 * 3 ");
+    // \bold (or a prefix of it), then Tab: a span right there.
+    typing(&mut e, "\\bo");
+    assert_eq!(e.suggestions().first().map(|s| s.template.to_string()).as_deref(), Some("bold"));
     keys(&mut e, &["Tab"]);
-    typing(&mut e, "bold");
-    assert_eq!(e.engine.source(), "x *bold*");
+    typing(&mut e, "big");
+    assert_eq!(e.engine.source(), "2 * 3 <b>big</b>");
     // In the middle of a word too (after leaving the span: Right goes past its marker).
     keys(&mut e, &["Right"]);
-    typing(&mut e, " pala*");
+    typing(&mut e, " pala\\italic");
     keys(&mut e, &["Tab"]);
     typing(&mut e, "vra");
-    assert_eq!(e.engine.source(), "x *bold* pala*vra*");
+    assert_eq!(e.engine.source(), "2 * 3 <b>big</b> pala<i>vra</i>");
+    // Lines: only alone at the start of a line.
     let mut e = Editor::new(Engine::load("").unwrap(), None);
-    // Typed and not expanded, a marker is text: escaped in the file.
-    typing(&mut e, "2 * 3");
-    assert_eq!(e.engine.source(), "2 \\* 3");
-    // Lines: a title, a list going on with Enter, ending with an empty item.
+    typing(&mut e, "a \\h2");
+    assert!(e.suggestions().iter().all(|s| !s.markup));
     let mut e = Editor::new(Engine::load("").unwrap(), None);
-    typing(&mut e, "##");
+    typing(&mut e, "\\h2");
     keys(&mut e, &["Tab"]);
-    typing(&mut e, "Section\nText\n-");
+    typing(&mut e, "Section\nText\n\\item");
     keys(&mut e, &["Tab"]);
     // (Enter in an empty item ends the list: the line is plain again.)
-    typing(&mut e, "one\ntwo\n\n1.");
+    typing(&mut e, "one\ntwo\n\n\\numbered");
     keys(&mut e, &["Tab"]);
-    typing(&mut e, "a\nb\n\n[");
+    typing(&mut e, "a\nb\n\n\\check");
     keys(&mut e, &["Tab"]);
-    typing(&mut e, "todo");
-    assert_eq!(e.engine.source(), "## Section\nText\n- one\n- two\n1. a\n2. b\n- [ ] todo");
-    // Code between backquotes.
+    typing(&mut e, "todo\n\n\\title");
+    keys(&mut e, &["Tab"]);
+    typing(&mut e, "Top");
+    assert_eq!(
+        e.engine.source(),
+        "<h2>Section</h2>\nText\n<ul>\n<li>one</li>\n<li>two</li>\n</ul>\n<ol>\n<li>a</li>\n<li>b</li>\n</ol>\n\
+         <ul>\n<li><input type=\"checkbox\"/> todo</li>\n</ul>\n<h1>Top</h1>"
+    );
+    // \code: code in the text.
     let mut e = Editor::new(Engine::load("").unwrap(), None);
-    typing(&mut e, "is `");
+    typing(&mut e, "is \\code");
     keys(&mut e, &["Tab"]);
     typing(&mut e, "show_inline(1 + 1)");
     keys(&mut e, &["Enter"]);
-    assert_eq!(e.engine.source(), "is `show_inline(1 + 1)`");
+    assert_eq!(e.engine.source(), "is <code>show_inline(1 + 1)</code>");
     keys(&mut e, &["Ctrl+Home"]);
     assert_eq!(e.view().plain(), "is 2");
 }
 
 #[test]
+fn links_are_started_by_their_name() {
+    // \link asks for a target and inserts a link to it, its text the target.
+    let mut e = Editor::new(Engine::load("").unwrap(), None);
+    typing(&mut e, "see \\link");
+    keys(&mut e, &["Tab"]);
+    assert_eq!(e.prompt.as_ref().map(|p| &*p.question), Some("Link to: "));
+    typing(&mut e, "notes#ideas");
+    keys(&mut e, &["Enter"]);
+    assert_eq!(e.engine.source(), "see <a href=\"notes#ideas\">notes#ideas</a>");
+    // Its text is edited as text: the markers show around the cursor.
+    keys(&mut e, &["Left", "Backspace", "Backspace", "Backspace", "Backspace", "Backspace", "Backspace"]);
+    assert_eq!(e.engine.source(), "see <a href=\"notes#ideas\">notes</a>");
+    // \check and \link do not get in each other's way.
+    let mut e = Editor::new(Engine::load("").unwrap(), None);
+    typing(&mut e, "\\c");
+    let names: Vec<String> = e.suggestions().iter().filter(|s| s.markup).map(|s| s.name.to_string()).collect();
+    assert_eq!(names, ["code", "check"]);
+}
+
+#[test]
 fn enter_splits_formatted_text() {
-    let mut e = text_editor("*ab*\n");
+    let mut e = text_editor("<b>ab</b>\n");
     keys(&mut e, &["Right", "Right", "Enter"]);
-    assert_eq!(e.engine.source(), "*a*\n*b*\n");
-    let mut e = text_editor("# Tit le\n");
-    keys(&mut e, &["Right", "Right", "Right", "Enter"]);
-    assert_eq!(e.engine.source(), "# Tit\n le\n");
-    let mut e = text_editor("3. ab\n");
-    keys(&mut e, &["Right", "Enter"]);
-    assert_eq!(e.engine.source(), "3. a\n4. b\n");
+    assert_eq!(e.engine.source(), "<b>a</b>\n<b>b</b>\n");
+    let mut e = text_editor("<h1>Tit le</h1>\n");
+    keys(&mut e, &["Right", "Right", "Right", "Right", "Enter"]);
+    assert_eq!(e.engine.source(), "<h1>Tit</h1>\n le\n");
+    let mut e = text_editor("<ol start=\"3\">\n<li>ab</li>\n</ol>\n");
+    keys(&mut e, &["Right", "Right", "Enter"]);
+    assert_eq!(e.engine.source(), "<ol start=\"3\">\n<li>a</li>\n<li>b</li>\n</ol>\n");
 }
 
 #[test]
 fn line_breaks_around_blocks_are_not_empty_lines() {
     // The text before a block ends its line there; the text after a block
     // of code starts on the next line.
-    let e = text_editor("a\n```\nlet x = 1;\n```\nb\n\n# T\nc\n");
+    let e = text_editor("a\n<pre>\nlet x = 1;\n</pre>\nb\n\n<h1>T</h1>\nc\n");
     assert_eq!(e.view().plain(), "a\nlet x = 1;\nb\n\nT\nc\n");
 }
 
 #[test]
 fn the_source_of_formatted_text_is_its_markup() {
-    let mut e = text_editor("a *bc* d\n");
+    let mut e = text_editor("a <b>bc</b> d\n");
     keys(&mut e, &["Right", "Right", "Right", "Ctrl+E"]);
     let src = e.source.as_ref().unwrap();
-    // The whole text, the cursor where it was (after the marker).
-    assert_eq!((src.buffer.as_str(), src.markup), ("a *bc* d\n", true));
+    // The whole text, the cursor where it was (before the tag).
+    assert_eq!((src.buffer.as_str(), src.markup), ("a <b>bc</b> d\n", true));
     assert_eq!(e.cursor(), Some(Pos::Source(2)));
     // Edits take effect as they are typed.
-    keys(&mut e, &["Delete"]);
-    typing(&mut e, "/");
-    keys(&mut e, &["Right", "Right", "Delete"]);
-    typing(&mut e, "/");
-    assert_eq!(e.engine.source(), "a /bc/ d\n");
+    keys(&mut e, &["Right", "Delete"]);
+    typing(&mut e, "i");
+    keys(&mut e, &["Right", "Right", "Right", "Right", "Right", "Delete"]);
+    typing(&mut e, "i");
+    assert_eq!(e.engine.source(), "a <i>bc</i> d\n");
     keys(&mut e, &["Ctrl+E"]);
     assert!(e.source.is_none());
 }
@@ -1505,45 +1544,45 @@ fn the_source_of_formatted_text_is_its_markup() {
 #[test]
 fn text_edits_like_a_plain_text_editor() {
     // Selecting across bold text, a title and a list item, and deleting it.
-    let mut e = text_editor("ab *cd* ef\n# Title\n- item\nend\n");
+    let mut e = text_editor("ab <b>cd</b> ef\n<h1>Title</h1>\n<ul>\n<li>item</li>\n</ul>\nend\n");
     keys(&mut e, &["Right", "Shift+Down", "Shift+Down", "Shift+End"]);
     typing(&mut e, "X");
     assert_eq!(e.engine.source(), "aX\nend\n");
     // One node: the cursor moves through formatting without extra stops in hidden markers.
-    let mut e = text_editor("x *bold* y\n");
+    let mut e = text_editor("x <b>bold</b> y\n");
     keys(&mut e, &["End", "Ctrl+Backspace"]);
-    assert_eq!(e.engine.source(), "x *bold* \n");
+    assert_eq!(e.engine.source(), "x <b>bold</b> \n");
     keys(&mut e, &["Ctrl+Backspace"]);
     assert_eq!(e.engine.source(), "x \n");
     keys(&mut e, &["Ctrl+Z"]);
-    assert_eq!(e.engine.source(), "x *bold* \n");
+    assert_eq!(e.engine.source(), "x <b>bold</b> \n");
     // Several cursors type together on formatted lines.
-    let mut e = text_editor("- a\n- b\n");
+    let mut e = text_editor("<ul>\n<li>a</li>\n<li>b</li>\n</ul>\n");
     keys(&mut e, &["End", "Alt+Down"]);
     typing(&mut e, "!");
-    assert_eq!(e.engine.source(), "- a!\n- b!\n");
+    assert_eq!(e.engine.source(), "<ul>\n<li>a!</li>\n<li>b!</li>\n</ul>\n");
     keys(&mut e, &["Ctrl+Z"]);
-    assert_eq!(e.engine.source(), "- a\n- b\n");
+    assert_eq!(e.engine.source(), "<ul>\n<li>a</li>\n<li>b</li>\n</ul>\n");
 }
 
 #[test]
 fn moving_left_onto_a_span_lands_after_its_marker() {
     // From the text after a span, Left stops right after its closing marker
     // (outside of it), then before it (inside).
-    let mut e = text_editor("a *b* c\n");
+    let mut e = text_editor("a <b>b</b> c\n");
     keys(&mut e, &["End", "Left", "Left"]);
     let node = e.engine.items()[0];
     assert_eq!(e.cursor(), Some(Pos::Text { node, at: sw_graph::text::At::new(3, 1) }));
     typing(&mut e, "x");
-    assert_eq!(e.engine.source(), "a *b*x c\n");
+    assert_eq!(e.engine.source(), "a <b>b</b>x c\n");
     keys(&mut e, &["Left", "Left"]);
     typing(&mut e, "y");
-    assert_eq!(e.engine.source(), "a *by*x c\n");
+    assert_eq!(e.engine.source(), "a <b>by</b>x c\n");
 }
 
 #[test]
 fn code_in_text_is_its_own_unit() {
-    let mut e = Editor::new(Engine::load("n is `show_inline(1 + 1)` and `undefined_name` here\n").unwrap(), None);
+    let mut e = Editor::new(Engine::load("n is <code>show_inline(1 + 1)</code> and <code>undefined_name</code> here\n").unwrap(), None);
     e.run(&Action::Move(Motion::DocStart), &NoLayout);
     // An error in code in the text stays there: the text shows.
     let plain = e.view().plain();
@@ -1555,12 +1594,12 @@ fn code_in_text_is_its_own_unit() {
     typing(&mut e, "!");
     let embeds = e.engine.text_cell(e.engine.items()[0]).unwrap().embeds.clone();
     assert!(!e.engine.stats.evaluated.iter().any(|c| embeds.contains(c)), "{:?}", e.engine.stats);
-    assert_eq!(e.engine.source(), "n is `show_inline(1 + 1)` and `undefined_name` here!\n");
+    assert_eq!(e.engine.source(), "n is <code>show_inline(1 + 1)</code> and <code>undefined_name</code> here!\n");
 }
 
 #[test]
 fn code_in_text_shows_its_value_as_show_inline() {
-    let e = Editor::new(Engine::load("a `1 + 1`, `\"text\"`, `[1, 2]`, `show_inline(3)`.\n").unwrap(), None);
+    let e = Editor::new(Engine::load("a <code>1 + 1</code>, <code>\"text\"</code>, <code>[1, 2]</code>, <code>show_inline(3)</code>.\n").unwrap(), None);
     assert!(e.engine.diagnostics().is_empty(), "{:?}", e.engine.diagnostics());
     assert_eq!(first_line(&e), "a 2, text, [1, 2], 3.");
     assert!(e.engine.document().to_markdown().starts_with("a 2, text, "));
@@ -1568,10 +1607,75 @@ fn code_in_text_shows_its_value_as_show_inline() {
 
 #[test]
 fn items_made_by_code_in_text_are_the_documents() {
-    let mut e = Editor::new(Engine::load("Press F2: `key(\"F2\", insert(\"!\"))`, or `button(\"B\", insert(\"?\"))`.\n").unwrap(), None);
+    let mut e = Editor::new(Engine::load("Press F2: <code>key(\"F2\", insert(\"!\"))</code>, or <code>button(\"B\", insert(\"?\"))</code>.\n").unwrap(), None);
     assert!(e.engine.diagnostics().is_empty(), "{:?}", e.engine.diagnostics());
     assert!(e.engine.document().button("B").is_some());
     e.run(&Action::Move(Motion::DocStart), &NoLayout);
     assert!(e.key("F2", &NoLayout));
     assert!(e.engine.source().starts_with("!Press F2"), "{}", e.engine.source());
+}
+
+#[test]
+fn clicking_a_checkbox_checks_it() {
+    let mut e = text_editor("<ul>\n<li><input type=\"checkbox\"/> todo</li>\n<li>plain</li>\n</ul>\n");
+    let block = e.view().blocks.iter().position(|b| b.text().contains("todo")).unwrap();
+    assert!(e.view().blocks[block].text().starts_with('\u{2610}'));
+    assert!(e.pointer("Left", 1, block, 0, &NoLayout));
+    assert_eq!(e.engine.source(), "<ul>\n<li><input type=\"checkbox\" checked/> todo</li>\n<li>plain</li>\n</ul>\n");
+    let block = e.view().blocks.iter().position(|b| b.text().contains("todo")).unwrap();
+    assert!(e.view().blocks[block].text().starts_with('\u{2611}'));
+    // Again: unchecked; and it undoes.
+    assert!(e.pointer("Left", 1, block, 0, &NoLayout));
+    assert!(e.engine.source().contains("<input type=\"checkbox\"/> todo"));
+    keys(&mut e, &["Ctrl+Z"]);
+    assert!(e.engine.source().contains("checked/> todo"));
+    // toggle_check() works at the cursor; not on other lines.
+    e.run(&Action::Move(Motion::DocStart), &NoLayout);
+    e.run(&Action::ToggleCheck(None), &NoLayout);
+    assert!(e.engine.source().contains("<input type=\"checkbox\"/> todo"));
+    keys(&mut e, &["Down"]);
+    e.run(&Action::ToggleCheck(None), &NoLayout);
+    assert!(e.engine.source().contains("<li>plain</li>"));
+}
+
+
+#[test]
+fn text_starts_before_titles_and_items() {
+    // At the start of the document, before the title (its marker shows).
+    let mut e = text_editor("<h1>Title</h1>\n<ul>\n<li>item</li>\n</ul>\n");
+    let node = e.engine.items()[0];
+    assert_eq!(e.cursor(), Some(Pos::Before { node, offset: 0 }));
+    assert!(e.view().plain().starts_with("#1 Title"));
+    typing(&mut e, "intro");
+    assert_eq!(e.engine.source(), "intro\n<h1>Title</h1>\n<ul>\n<li>item</li>\n</ul>\n");
+    // Right goes into the title, Left back before it.
+    keys(&mut e, &["Down"]);
+    keys(&mut e, &["Home"]);
+    assert!(matches!(e.cursor(), Some(Pos::Before { .. })), "{:?}", e.cursor());
+    keys(&mut e, &["Right"]);
+    assert!(matches!(e.cursor(), Some(Pos::Text { .. })), "{:?}", e.cursor());
+    keys(&mut e, &["Left"]);
+    assert!(matches!(e.cursor(), Some(Pos::Before { .. })), "{:?}", e.cursor());
+    // Before a list item; Enter there adds an empty plain line and stays before it.
+    keys(&mut e, &["Down", "Home"]);
+    assert!(matches!(e.cursor(), Some(Pos::Before { .. })), "{:?}", e.cursor());
+    keys(&mut e, &["Enter"]);
+    typing(&mut e, "x");
+    assert_eq!(e.engine.source(), "intro\n<h1>Title</h1>\n\nx\n<ul>\n<li>item</li>\n</ul>\n");
+    keys(&mut e, &["Ctrl+Z"]);
+    assert_eq!(e.engine.source(), "intro\n<h1>Title</h1>\n\n<ul>\n<li>item</li>\n</ul>\n");
+    // Backspace before a formatted line deletes what is before it (an empty
+    // line, all of it), the cursor staying before the line.
+    let mut e = text_editor("ab\n\n<h1>T</h1>\n");
+    keys(&mut e, &["Down", "Down", "Home"]);
+    assert!(matches!(e.cursor(), Some(Pos::Before { .. })), "{:?}", e.cursor());
+    let steps = ["ab\n<h1>T</h1>\n", "a\n<h1>T</h1>\n", "\n<h1>T</h1>\n", "<h1>T</h1>\n", "<h1>T</h1>\n"];
+    for expected in steps {
+        keys(&mut e, &["Backspace"]);
+        assert_eq!(e.engine.source(), expected);
+        assert!(matches!(e.cursor(), Some(Pos::Before { .. })), "{:?}", e.cursor());
+    }
+    // Delete there acts on the line: at its start.
+    keys(&mut e, &["Delete"]);
+    assert_eq!(e.engine.source(), "<h1></h1>\n");
 }

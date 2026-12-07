@@ -1,21 +1,18 @@
-```
-#no_prelude
-```
 Text, made of characters (Unicode scalar values): lengths and indices count characters.
-```
+<pre>
 let builtin = import "builtin";
 let list = import "std/list";
 let length = builtin.text_length;
-```
+</pre>
 The characters from index start to end, end excluded (indices are clamped to the text).
-```
+<pre>
 let slice = builtin.text_slice;
 let chars = builtin.chars;
 let from_int = builtin.int_to_text;
 let to_int = builtin.text_to_int;
-```
+</pre>
 Every occurrence of a part replaced by another (from must not be empty).
-```
+<pre>
 let replace = builtin.text_replace;
 let char_at = fn(t, i)
   if i < 0 || i >= length(t) then
@@ -61,9 +58,9 @@ end;
 let ends_with = fn(t, suffix)
   slice(t, length(t) - length(suffix), length(t)) == suffix
 end;
-```
+</pre>
 Index of the first occurrence of part at or after from.
-```
+<pre>
 let rec index_from = fn(t, part, from)
   if from + length(part) > length(t) then
     None
@@ -82,9 +79,9 @@ let contains = fn(t, part)
   | None => false
   end
 end;
-```
+</pre>
 Pieces of t between occurrences of sep (sep must not be empty).
-```
+<pre>
 let rec split_from = fn(t, sep, from)
   match index_from(t, sep, from) with
   | Some(i) => Cons(slice(t, from, i), split_from(t, sep, i + length(sep)))
@@ -125,4 +122,4 @@ let trim = fn(t)
   let start = first_non_space(t, 0) in
   slice(t, start, last_non_space(t, length(t)))
 end;
-```
+</pre>

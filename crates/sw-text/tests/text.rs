@@ -215,3 +215,13 @@ fn families_are_chosen_by_name() {
     let f = fs.primary(FontStyle { family: serif, ..Default::default() });
     assert!(fs.family(f).contains("Serif"), "{}", fs.family(f));
 }
+
+#[test]
+fn fallback_glyphs_do_not_make_lines_taller() {
+    let mut fs = fs();
+    let plain = layout(&mut fs, "a box", 1000.0);
+    for t in ["\u{2610} a box", "\u{2611} done", "a 😀 b"] {
+        let l = layout(&mut fs, t, 1000.0);
+        assert_eq!(l.height, plain.height, "{t}");
+    }
+}

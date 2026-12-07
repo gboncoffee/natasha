@@ -1,8 +1,5 @@
-```
-#no_prelude
-```
 Results of operations that can fail: Ok(value) or Err(error).
-```
+<pre>
 let map = fn(f, r)
   match r with
   | Ok(x) => Ok(f(x))
@@ -39,4 +36,4 @@ let is_ok = fn(r)
   | Err(_) => false
   end
 end;
-```
+</pre>

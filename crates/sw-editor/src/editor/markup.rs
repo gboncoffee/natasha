@@ -15,6 +15,8 @@ use crate::structure::StructView;
 /// What a markup expansion does once its marker is taken out of the text.
 enum Make {
     Span(Markup),
+    /// A link: its target is asked for (`make_link`), then inserted there.
+    Link,
     Code,
     Block,
     Line(Markup),
@@ -35,6 +37,7 @@ impl Editor {
         let sh = shift.clone();
         self.map(|q| match q {
             Pos::Text { node: n, at } if n == node => Pos::Text { node, at: sh.map(at) },
+            Pos::Before { node: n, offset } if n == node => Pos::Before { node, offset: sh.map(At::new(offset, 0)).offset },
             q => q,
         });
         Some(shift)
@@ -96,68 +99,50 @@ impl Editor {
         true
     }
 
-    /// Whether the line of a place starts a line of the document (a text
-    /// cell always starts on a line of its own).
-    fn line_prefix<'t>(t: &'t RichText, at: At) -> &'t str {
-        &t.text[t.line_start(at.offset)..at.offset]
-    }
-
     /// What a markup expansion would do at the caret, and how many bytes of
-    /// the text before the caret its marker takes.
+    /// the text before the caret its trigger takes: `\name` typed there, a
+    /// prefix of the expansion's name (`\bo` for `bold`). Spans and code
+    /// apply anywhere in the text; the kinds of a line and blocks of code
+    /// only alone at the start of a line (after its indentation).
     fn markup_at(&self, e: &Expansion) -> Option<(Make, usize)> {
         let sel = self.selections.get(self.primary)?;
         let Pos::Text { node, at } = sel.head else { return None };
         if !sel.is_empty() {
             return None;
         }
+        let (word, true) = self.typed_word()? else { return None };
+        if !e.name.starts_with(&*word) {
+            return None;
+        }
         let t = self.engine.text_cell(node)?;
-        let before = &t.text[..at.offset];
-        let trigger = &*e.name;
-        // On a formatted line, its content does not start a line.
-        let prefix = (t.line_mark(at.offset).is_none()).then(|| Self::line_prefix(t, at));
-        let indent = |p: &str| ((p.len() - p.trim_start_matches(' ').len()) / 2).min(u8::MAX as usize) as u8;
+        let remove = word.len() + 1;
+        let start = at.offset - remove;
+        // What is before the trigger on its line, when it may start the line
+        // (on a formatted line, its content does not start a line).
+        let prefix = t.line_mark(start).is_none().then(|| &t.text[t.line_start(start)..start]);
+        let alone = prefix.filter(|p| p.chars().all(|c| c == ' '));
+        let indent = |p: &str| (p.len() / 2).min(u8::MAX as usize) as u8;
+        let span = |m: Markup| {
+            // Not inside a span of the same kind (nor a link in a link).
+            let same = |k: Markup| std::mem::discriminant(&k) == std::mem::discriminant(&m);
+            (!t.spans_at(At::new(start, 0)).iter().any(|&i| same(t.marks[i].kind))).then_some((Make::Span(m), remove))
+        };
         match &*e.template {
-            "bold" | "italic" => {
-                let c = trigger.chars().next()?;
-                if trigger.chars().count() != 1 || !before.ends_with(c) || at.depth != 0 {
-                    return None;
-                }
-                let o = at.offset - c.len_utf8();
-                let m = if &*e.template == "bold" { Markup::Bold } else { Markup::Italic };
-                // Not inside a span of the same kind.
-                if t.spans_at(At::new(o, 0)).iter().any(|&i| t.marks[i].kind == m) {
-                    return None;
-                }
-                // Anywhere else, in the middle of a word too.
-                Some((Make::Span(m), c.len_utf8()))
+            "bold" => span(Markup::Bold),
+            "italic" => span(Markup::Italic),
+            "link" => span(Markup::Link(sw_graph::LinkTarget::new("?"))).map(|_| (Make::Link, remove)),
+            "code" => Some((Make::Code, remove)),
+            "block" => (alone? == "").then_some((Make::Block, remove)),
+            "bullet" => Some((Make::Line(Markup::Bullet { indent: indent(alone?) }), remove + alone?.len())),
+            "numbered" => Some((Make::Line(Markup::Numbered { indent: indent(alone?), n: 1 }), remove + alone?.len())),
+            "check" => Some((Make::Line(Markup::Check { indent: indent(alone?), done: false }), remove + alone?.len())),
+            kind => {
+                let level = match kind.strip_prefix("heading")? {
+                    "" => 1,
+                    l => l.parse().ok().filter(|l| (1..=6).contains(l))?,
+                };
+                (alone? == "").then_some((Make::Line(Markup::Heading(level)), remove))
             }
-            "code" => before.ends_with(trigger).then_some((Make::Code, trigger.len())),
-            "block" => (prefix? == trigger).then_some((Make::Block, trigger.len())),
-            "heading" => {
-                let p = prefix?;
-                let c = trigger.chars().next()?;
-                (!p.is_empty() && p.chars().all(|x| x == c) && p.chars().count() <= 6)
-                    .then(|| (Make::Line(Markup::Heading(p.chars().count() as u8)), p.len()))
-            }
-            "bullet" => {
-                let p = prefix?;
-                (p.trim_start_matches(' ') == trigger).then(|| (Make::Line(Markup::Bullet { indent: indent(p) }), p.len()))
-            }
-            "numbered" => {
-                let p = prefix?;
-                let s = p.trim_start_matches(' ');
-                let end = trigger.chars().next_back()?;
-                let digits = s.strip_suffix(end)?;
-                let n = digits.parse().ok().filter(|_| digits.bytes().all(|b| b.is_ascii_digit()))?;
-                Some((Make::Line(Markup::Numbered { indent: indent(p), n }), p.len()))
-            }
-            "check" => {
-                let p = prefix?;
-                let s = p.trim_start_matches(' ');
-                (s == trigger || s.strip_prefix("- ") == Some(trigger))
-                    .then(|| (Make::Line(Markup::Check { indent: indent(p), done: false }), p.len()))
-            }
-            _ => None,
         }
     }
 
@@ -191,6 +176,11 @@ impl Editor {
                     sh
                 });
                 self.set_caret(Pos::Text { node, at: inside });
+            }
+            Make::Link => {
+                self.set_caret(Pos::Text { node, at: start });
+                let callback = sw_core::value::Callback(sw_core::Value::Builtin(sw_core::builtins::Builtin::MakeLink));
+                self.prompt = Some(super::Prompt { question: "Link to: ".into(), text: String::new(), cursor: 0, callback: Rc::new(callback) });
             }
             Make::Code => {
                 let hole = self.engine.detached(|g| g.add(Node::Hole));

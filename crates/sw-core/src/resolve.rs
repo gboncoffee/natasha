@@ -274,7 +274,7 @@ pub fn resolve_cell(g: &Graph, table: &GlobalTable, cell: CellId) -> Resolved {
         }
         Node::ExprItem(e) => CellIr::Expr(r.expr(*e)),
         // Handled by the engine when it loads modules.
-        Node::ImportItem(_) | Node::DirectiveItem(_) => CellIr::Expr(Expr::Lit(Lit::Unit, Some(cell))),
+        Node::ImportItem(_) => CellIr::Expr(Expr::Lit(Lit::Unit, Some(cell))),
         // Code embedded in text: an expression.
         other if !other.is_item() => CellIr::Expr(r.expr(cell)),
         other => panic!("not code: {other:?}"),

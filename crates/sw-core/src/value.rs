@@ -48,6 +48,8 @@ pub enum Inline {
     Seq(Vec<Inline>),
     /// A button in the text: its label, and the action run when it is clicked.
     Button(Rc<str>, Rc<Action>),
+    /// An anchor (`anchor("name")`): a place links can go to, shown as nothing.
+    Anchor(Rc<str>),
 }
 
 #[derive(Clone, Debug, PartialEq, Hash)]
@@ -63,6 +65,7 @@ impl Inline {
     pub fn markup_attr(m: Markup) -> Attr {
         match m {
             Markup::Italic => Attr::Italic,
+            Markup::Link(_) => Attr::Underline,
             _ => Attr::Bold,
         }
     }
@@ -76,6 +79,10 @@ pub enum Pos {
     Prose { node: NodeId, offset: usize },
     /// In the text of the document (a text cell), at a place.
     Text { node: NodeId, at: sw_graph::text::At },
+    /// Right before a formatted line (a title, a list item) of a text cell,
+    /// outside of it, at the byte offset where the line starts: typing
+    /// there starts a plain line before it.
+    Before { node: NodeId, offset: usize },
     /// On a cell as a whole (code, computed content).
     Cell(NodeId),
     /// Inside the open source buffer, at a byte offset.
@@ -208,9 +215,27 @@ pub enum Action {
     /// Run the first action; when it does not apply (nothing to expand, no
     /// enclosing node…), run the second one instead.
     Either(Box<Action>, Box<Action>),
-    /// Edit another document (the file, absolute): the editor enters it, and
-    /// `Return` comes back.
-    Visit(Rc<std::path::Path>),
+    /// Go to a place of a document (`goto`): of another one (its file,
+    /// absolute), which the editor enters (`Return` comes back), or of the
+    /// one being edited (`None`).
+    Goto(Option<Rc<std::path::Path>>, crate::docs::Location),
+    /// Ask for a line of text in the status bar (`prompt`): the function
+    /// (`Text -> Action`) makes the action run with it when it is submitted.
+    Prompt(Rc<str>, Rc<Callback>),
+    /// Submit (or cancel) the line asked for by `Prompt`; they do not apply
+    /// when nothing is asked.
+    Submit,
+    Cancel,
+    /// Start a new anonymous document (`~/sw/<time>.sw`), entering it.
+    NewDocument,
+    /// Copy the link target of the place of the main cursor to the clipboard.
+    LinkHere,
+    /// Check or uncheck the checklist item at a place of the text (the main
+    /// cursor's, when `None`): clicking an item's box does it.
+    ToggleCheck(Option<Pos>),
+    /// Make the selected text a link to a target (or, without a selection,
+    /// insert the target as a link to itself).
+    MakeLink(Rc<str>),
     /// Leave the document being edited for the one it was visited from (or
     /// quit, from the first one).
     Return,
@@ -242,7 +267,10 @@ pub struct Expansion {
 }
 
 /// The kinds of markup `markup(marker, kind)` offers.
-pub const MARKUP_KINDS: &[&str] = &["bold", "italic", "code", "block", "heading", "bullet", "numbered", "check"];
+pub const MARKUP_KINDS: &[&str] = &[
+    "bold", "italic", "link", "code", "block", "heading", "heading1", "heading2", "heading3", "heading4", "heading5", "heading6",
+    "bullet", "numbered", "check",
+];
 
 /// Interface bindings declared by a document.
 #[derive(Clone, Debug, PartialEq, Hash)]
@@ -276,6 +304,31 @@ impl PartialEq for Backend {
 impl Hash for Backend {
     fn hash<H: Hasher>(&self, h: &mut H) {
         std::ptr::hash(self, h)
+    }
+}
+
+/// A function kept by an action, to be called when it runs (`prompt`'s).
+#[derive(Debug)]
+pub struct Callback(pub Value);
+
+/// Callbacks are the same function: the same builtin, or the same closure.
+impl PartialEq for Callback {
+    fn eq(&self, other: &Self) -> bool {
+        match (&self.0, &other.0) {
+            (Value::Builtin(a), Value::Builtin(b)) => a == b,
+            (Value::Closure(a), Value::Closure(b)) => Rc::ptr_eq(a, b),
+            _ => std::ptr::eq(self, other),
+        }
+    }
+}
+
+impl Hash for Callback {
+    fn hash<H: Hasher>(&self, h: &mut H) {
+        match &self.0 {
+            Value::Builtin(b) => b.hash(h),
+            Value::Closure(c) => Rc::as_ptr(c).hash(h),
+            _ => std::ptr::hash(self, h),
+        }
     }
 }
 
@@ -567,6 +620,7 @@ impl Inline {
             }
             Inline::Seq(xs) => xs.iter().for_each(|x| x.push_rich(out)),
             Inline::Button(label, _) => out.push(Value::data("Plain", vec![Value::text(&format!("[{label}]"))])),
+            Inline::Anchor(_) => {}
         }
     }
 }
@@ -584,6 +638,7 @@ impl fmt::Display for Inline {
             }
             Inline::Seq(xs) => seq(f, xs),
             Inline::Button(label, _) => write!(f, "[{label}]"),
+            Inline::Anchor(name) => write!(f, "anchor({})", sw_syntax::escape_str(name)),
         }
     }
 }
@@ -634,7 +689,17 @@ impl fmt::Display for Action {
             Action::Unwrap => "unwrap",
             Action::AddSibling => "add_sibling",
             Action::Either(a, b) => return write!(f, "either({a}, {b})"),
-            Action::Visit(p) => return write!(f, "visit({})", sw_syntax::escape_str(&p.to_string_lossy())),
+            Action::Goto(doc, loc) => {
+                let target = crate::docs::Target { doc: doc.as_ref().map(|p| p.to_string_lossy().into_owned()), loc: loc.clone() };
+                return write!(f, "goto({})", sw_syntax::escape_str(&target.to_string()));
+            }
+            Action::Prompt(q, k) => return write!(f, "prompt({}, {})", sw_syntax::escape_str(q), k.0),
+            Action::Submit => "submit",
+            Action::Cancel => "cancel",
+            Action::NewDocument => "new_document",
+            Action::LinkHere => "link_here",
+            Action::ToggleCheck(_) => "toggle_check",
+            Action::MakeLink(t) => return write!(f, "make_link({})", sw_syntax::escape_str(t)),
             Action::Return => "return",
             Action::Rename(p) => return write!(f, "rename({})", sw_syntax::escape_str(&p.to_string_lossy())),
             Action::Copy => "copy",

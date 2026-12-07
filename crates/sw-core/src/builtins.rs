@@ -55,6 +55,15 @@ builtins! {
     Command => "command",
     OpenWindow => "open_window",
     Rename => "rename",
+    Goto => "goto",
+    Prompt => "prompt",
+    Submit => "submit",
+    Cancel => "cancel",
+    NewDocument => "new_document",
+    LinkHere => "link_here",
+    ToggleCheck => "toggle_check",
+    MakeLink => "make_link",
+    Anchor => "anchor",
     InlineButton => "inline_button",
     Copy => "copy",
     Cut => "cut",
@@ -142,6 +151,11 @@ impl Builtin {
             Builtin::SelectParent => Action::SelectParent,
             Builtin::Unwrap => Action::Unwrap,
             Builtin::AddSibling => Action::AddSibling,
+            Builtin::Submit => Action::Submit,
+            Builtin::Cancel => Action::Cancel,
+            Builtin::NewDocument => Action::NewDocument,
+            Builtin::LinkHere => Action::LinkHere,
+            Builtin::ToggleCheck => Action::ToggleCheck(None),
             _ => return None,
         })
     }
@@ -181,7 +195,9 @@ impl Builtin {
             Builtin::Insert => f(vec![c(Text)], c(Action)),
             Builtin::Command => f(vec![c(Text), c(Text)], c(Action)),
             Builtin::OpenWindow => f(vec![c(Doc)], c(Action)),
-            Builtin::Rename => f(vec![c(Text)], c(Action)),
+            Builtin::Rename | Builtin::Goto | Builtin::MakeLink => f(vec![c(Text)], c(Action)),
+            Builtin::Prompt => f(vec![c(Text), f(vec![c(Text)], c(Action))], c(Action)),
+            Builtin::Anchor => f(vec![c(Text)], c(Inline)),
             Builtin::InlineButton => f(vec![c(Text), c(Action)], c(Inline)),
             Builtin::Seq => f(vec![list(c(Action))], c(Action)),
             Builtin::Move | Builtin::Extend | Builtin::AddCursor => f(vec![c(Motion)], c(Action)),
@@ -290,6 +306,19 @@ impl Builtin {
                 Err(_) => Value::none(),
             },
             (Builtin::OpenWindow, [Value::Doc(p)]) => Value::Action(Rc::new(Action::OpenWindow(p.clone()))),
+            (Builtin::MakeLink, [t]) => {
+                let t = text(t)?;
+                crate::docs::Target::parse(&t)?;
+                Value::Action(Rc::new(Action::MakeLink(t)))
+            }
+            (Builtin::Prompt, [q, k]) => Value::Action(Rc::new(Action::Prompt(text(q)?, Rc::new(crate::value::Callback(k.clone()))))),
+            (Builtin::Anchor, [name]) => {
+                let name = text(name)?;
+                if name.trim().is_empty() || name.contains(['#', '@']) || name.chars().any(char::is_whitespace) {
+                    return Err(format!("bad anchor name {name:?}: no spaces, `#` or `@`"));
+                }
+                Value::Inline(Rc::new(Inline::Anchor(name)))
+            }
             (Builtin::InlineButton, [l, a]) => Value::Inline(Rc::new(Inline::Button(text(l)?, Rc::new(action(a)?)))),
             (Builtin::Insert, [t]) => Value::Action(Rc::new(Action::Insert(text(t)?))),
             (Builtin::Move | Builtin::Extend | Builtin::AddCursor, [m]) => {

@@ -50,7 +50,6 @@ impl<'s, 'g> Parser<'s, 'g> {
             Tok::Prose(_) => "prose literal".into(),
             Tok::Lower(s) | Tok::Upper(s) => format!("`{s}`"),
             Tok::Kw(k) => format!("keyword `{}`", format!("{k:?}").to_lowercase()),
-            Tok::Directive(d) => format!("directive `#{d}`"),
             Tok::Sym(s) => format!("`{s}`"),
             Tok::Eof => "end of input".into(),
         }
@@ -175,10 +174,6 @@ impl<'s, 'g> Parser<'s, 'g> {
     }
 
     pub fn item(&mut self) -> PResult<NodeId> {
-        if let Tok::Directive(d) = self.peek().clone() {
-            self.bump();
-            return Ok(self.add(Node::DirectiveItem(d)));
-        }
         if self.eat_kw(Kw::Import) {
             return self.import_item(None);
         }

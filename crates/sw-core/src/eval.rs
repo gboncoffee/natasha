@@ -774,7 +774,16 @@ impl<'a> Machine<'a> {
                 },
                 _ => fail(span, "bad arguments to `load`"),
             },
-            Value::Doc(path) if args.is_empty() => Ok(Value::Action(Rc::new(crate::value::Action::Visit(path)))),
+            Value::Doc(path) if args.is_empty() => {
+                Ok(Value::Action(Rc::new(crate::value::Action::Goto(Some(path), crate::docs::Location::Start))))
+            }
+            Value::Builtin(Builtin::Goto) => match args.as_slice() {
+                [Value::Text(t)] => match crate::docs::goto(&t.to_string(), self.base_dir.as_deref()) {
+                    Ok(a) => Ok(Value::Action(Rc::new(a))),
+                    Err(e) => fail(span, e),
+                },
+                _ => fail(span, "bad arguments to `goto`"),
+            },
             Value::Builtin(Builtin::WriteFile) => match args.as_slice() {
                 [Value::Text(p), Value::Text(t)] => {
                     let path = crate::files::resolve(self.base_dir.as_deref(), &p.to_string());
@@ -785,7 +794,7 @@ impl<'a> Machine<'a> {
             },
             Value::Builtin(Builtin::Rename) => match args.as_slice() {
                 [Value::Text(p)] if !p.is_empty() => {
-                    let path = crate::files::resolve(self.base_dir.as_deref(), &p.to_string());
+                    let path = crate::docs::doc_path(&p.to_string(), self.base_dir.as_deref());
                     Ok(Value::Action(Rc::new(crate::value::Action::Rename(path.into()))))
                 }
                 _ => fail(span, "`rename` needs a name"),

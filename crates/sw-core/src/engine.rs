@@ -137,6 +137,9 @@ pub struct Engine {
     /// Edits are being collected into the last undo group.
     grouping: bool,
     document: Document,
+    /// The document's metadata (`#creation:…` lines, see
+    /// [`sw_syntax::split_metadata`]): not part of its text or code.
+    meta: sw_syntax::Metadata,
     pub limits: Limits,
     pub stats: Stats,
 }
@@ -224,6 +227,7 @@ impl Engine {
             redo: vec![],
             grouping: false,
             document: Document::default(),
+            meta: vec![],
             limits: Limits::default(),
             stats: Stats::default(),
         };
@@ -238,9 +242,7 @@ impl Engine {
 
     /// Parses `src` as a document and evaluates it.
     pub fn load(src: &str) -> Result<Engine, ParseError> {
-        let mut graph = Graph::new();
-        let doc = sw_syntax::parse_document(&mut graph, src)?;
-        Ok(Engine::with_graph(graph, doc))
+        Engine::load_in(src, None)
     }
 
     /// Evaluates items written as code (a document made of one block of code).
@@ -260,7 +262,9 @@ impl Engine {
     pub fn load_in(src: &str, base_dir: Option<PathBuf>) -> Result<Engine, ParseError> {
         let mut graph = Graph::new();
         let doc = sw_syntax::parse_document(&mut graph, src)?;
-        Ok(Engine::with_graph_in(graph, doc, base_dir))
+        let mut e = Engine::with_graph_in(graph, doc, base_dir);
+        e.meta = sw_syntax::split_metadata(src).0;
+        Ok(e)
     }
 
     /// Reads, parses and evaluates the document in the file `path`.
@@ -304,8 +308,35 @@ impl Engine {
         self.graph.items(self.doc)
     }
 
+    /// The document's source: its metadata and its text.
     pub fn source(&self) -> String {
+        sw_syntax::with_metadata(&self.meta, &self.body())
+    }
+
+    /// The document's text, without its metadata.
+    pub fn body(&self) -> String {
         sw_syntax::print_document(&self.graph, self.doc)
+    }
+
+    pub fn metadata(&self) -> &sw_syntax::Metadata {
+        &self.meta
+    }
+
+    /// The value of a metadata key.
+    pub fn meta(&self, key: &str) -> Option<&str> {
+        self.meta.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
+    }
+
+    pub fn remove_meta(&mut self, key: &str) {
+        self.meta.retain(|(k, _)| k != key);
+    }
+
+    /// Sets a metadata key (added after the others if new).
+    pub fn set_meta(&mut self, key: &str, value: &str) {
+        match self.meta.iter_mut().find(|(k, _)| k == key) {
+            Some(e) => e.1 = value.to_string(),
+            None => self.meta.push((key.to_string(), value.to_string())),
+        }
     }
 
     pub fn document(&self) -> &Document {
@@ -338,6 +369,41 @@ impl Engine {
                 _ => cur = p,
             }
         }
+    }
+
+    /// The anchors of the document (`anchor("name")`), each with the unit
+    /// whose value has it, in order.
+    pub fn anchors(&self) -> Vec<(Rc<str>, CellId)> {
+        fn walk_inline(i: &crate::value::Inline, out: &mut Vec<Rc<str>>) {
+            use crate::value::Inline;
+            match i {
+                Inline::Anchor(n) => out.push(n.clone()),
+                Inline::Styled(_, xs) | Inline::Seq(xs) => xs.iter().for_each(|x| walk_inline(x, out)),
+                Inline::Text(..) | Inline::Button(..) => {}
+            }
+        }
+        fn walk(v: &Value, out: &mut Vec<Rc<str>>) {
+            match v {
+                Value::Inline(i) => walk_inline(i, out),
+                Value::Block(b) => match &**b {
+                    crate::value::Block::Paragraph(i) | crate::value::Block::Line(_, _, i) => walk_inline(i, out),
+                },
+                _ => {
+                    if let Some(xs) = v.as_list() {
+                        xs.iter().for_each(|x| walk(x, out));
+                    }
+                }
+            }
+        }
+        let mut out = vec![];
+        for unit in self.units(self.items()) {
+            let mut names = vec![];
+            if let Some(v) = self.values.get(&unit) {
+                walk(v, &mut names);
+            }
+            out.extend(names.into_iter().map(|n| (n, unit)));
+        }
+        out
     }
 
     /// The item holding a unit (itself, or the text it is embedded in).
@@ -529,7 +595,7 @@ impl Engine {
             .rsplit_once('.')
             .map(|(m, n)| (&path[..dir_len + m.len()], n))
             .ok_or_else(|| format!("`{path}` is not a module path and a name"))?;
-        let src = format!("```\nlet backend_module = import {};\nbackend_module.{name};\n```\n", sw_syntax::escape_str(module));
+        let src = format!("<pre>\nlet backend_module = import {};\nbackend_module.{name};\n</pre>\n", sw_syntax::escape_str(module));
         let backend = Engine::load_in(&src, self.base_dir.clone()).map_err(|e| format!("`{path}`: {e}"))?;
         let errors = backend.diagnostics();
         if !errors.is_empty() {
@@ -1171,7 +1237,8 @@ impl Engine {
             .flat_map(|st| st.doc_reads.iter().map(|r| ModKey::File(r.doc.to_path_buf())))
             .chain(self.requested.iter().cloned())
             .collect();
-        let mut queue = vec![ModKey::Root];
+        // The prelude and the editor are imported implicitly: load them too.
+        let mut queue = vec![ModKey::Root, module::prelude(), module::editor()];
         queue.extend(loaded.iter().cloned());
         let mut seen: FxHashSet<ModKey> = queue.iter().cloned().collect();
         while let Some(key) = queue.pop() {
@@ -1181,59 +1248,16 @@ impl Engine {
             let Some(doc) = self.module_doc(&key) else { continue };
             let base = self.module_base_dir(&key);
             let mut imports = vec![];
-            let mut no_prelude = false;
-            let mut no_editor = false;
-            let mut code_seen = false;
             for &cell in self.graph.items(doc) {
-                if let Node::TextItem(_) = self.graph.get(cell) {
+                let Node::ImportItem(i) = self.graph.get(cell) else { continue };
+                let name = i.name.clone().filter(|n| !n.is_empty());
+                if let Some(n) = &name
+                    && imports.iter().any(|m: &ModImport| m.qualifier.as_ref() == Some(n))
+                {
+                    self.meta_errors.entry(cell).or_default().push(format!("`{n}` already names a module"));
                     continue;
                 }
-                match self.graph.get(cell) {
-                    Node::DirectiveItem(d) => {
-                        let err = if d != "no_prelude" && d != "no_editor" {
-                            Some(format!("unknown directive `#{d}`"))
-                        } else if code_seen {
-                            Some(format!("`#{d}` must come before any code"))
-                        } else {
-                            if d == "no_prelude" {
-                                no_prelude = true;
-                            } else {
-                                no_editor = true;
-                            }
-                            None
-                        };
-                        if let Some(e) = err {
-                            self.meta_errors.entry(cell).or_default().push(e);
-                        }
-                    }
-                    Node::ImportItem(i) => {
-                        code_seen = true;
-                        let name = i.name.clone().filter(|n| !n.is_empty());
-                        if let Some(n) = &name
-                            && imports.iter().any(|m: &ModImport| m.qualifier.as_ref() == Some(n))
-                        {
-                            self.meta_errors.entry(cell).or_default().push(format!("`{n}` already names a module"));
-                            continue;
-                        }
-                        imports.push(ModImport {
-                            cell: Some(cell),
-                            key: module::key_of(&i.path, base.as_deref()),
-                            qualifier: name,
-                            editor: false,
-                        });
-                    }
-                    Node::ExprItem(e) if matches!(self.graph.get(*e), Node::Prose(_)) => {}
-                    _ => code_seen = true,
-                }
-            }
-            if !no_prelude {
-                let prelude = ModImport { cell: None, key: module::prelude(), qualifier: None, editor: false };
-                imports.insert(0, prelude);
-            }
-            // The document being edited gets the editor's keys and handlers.
-            if key == ModKey::Root && !no_editor {
-                let at = usize::from(!no_prelude);
-                imports.insert(at, ModImport { cell: None, key: module::editor(), qualifier: None, editor: true });
+                imports.push(ModImport { cell: Some(cell), key: module::key_of(&i.path, base.as_deref()), qualifier: name, editor: false });
             }
             for i in &imports {
                 if seen.insert(i.key.clone()) {
@@ -1241,6 +1265,24 @@ impl Engine {
                 }
             }
             self.imports.insert(key, imports);
+        }
+        // Every module sees the prelude, except the prelude itself and the
+        // modules it is built from (which import `builtin` themselves).
+        let mut base: FxHashSet<ModKey> = FxHashSet::default();
+        let mut stack = vec![module::prelude()];
+        while let Some(k) = stack.pop() {
+            if base.insert(k.clone()) {
+                stack.extend(self.imports.get(&k).into_iter().flatten().map(|i| i.key.clone()));
+            }
+        }
+        for (key, imports) in self.imports.iter_mut() {
+            if *key == ModKey::Root {
+                // The document being edited gets the editor's keys and handlers.
+                imports.insert(0, ModImport { cell: None, key: module::editor(), qualifier: None, editor: true });
+            }
+            if !base.contains(key) {
+                imports.insert(0, ModImport { cell: None, key: module::prelude(), qualifier: None, editor: false });
+            }
         }
         self.modules.retain(|k, _| seen.contains(k));
 

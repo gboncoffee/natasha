@@ -3,6 +3,7 @@
 //! being edited.
 
 pub mod builtins;
+pub mod docs;
 pub mod document;
 pub mod engine;
 pub mod eval;

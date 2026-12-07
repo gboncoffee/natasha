@@ -40,6 +40,8 @@ pub struct Style {
     pub syntax: Option<Highlight>,
     /// A button in the text: the index of its action in [`View::actions`].
     pub button: Option<usize>,
+    /// Text of a link (`[...](target)`; clicking it follows it, as a button).
+    pub link: bool,
     /// A marker of markup (`*`, `/`, `# `, `- `…), shown while the cursor
     /// is on its text.
     pub marker: bool,
@@ -215,6 +217,7 @@ impl View {
                 .max_by_key(|(_, o)| *o)
                 .map(|(i, _)| i),
             Pos::Cell(c) => self.stops.iter().position(|s| s.cell == c),
+            Pos::Before { node, offset } => self.locate(Pos::Text { node, at: At::new(offset, 0) }),
             Pos::Gap(_) => None,
             Pos::Token(offset) => self
                 .stops
@@ -297,6 +300,14 @@ fn list_glyph(m: Markup) -> Option<String> {
 pub fn revealed_marks(engine: &Engine, positions: &[Pos]) -> Vec<(NodeId, usize)> {
     let mut out = vec![];
     for p in positions {
+        // Before a formatted line, its marker shows (the cursor before it).
+        if let Pos::Before { node, offset } = *p
+            && let Some(t) = engine.text_cell(node)
+            && let Some(i) = t.marks.iter().position(|m| m.is_line() && m.start == offset)
+            && !out.contains(&(node, i))
+        {
+            out.push((node, i));
+        }
         let Pos::Text { node, at } = *p else { continue };
         let Some(t) = engine.text_cell(node) else { continue };
         for (i, m) in t.marks.iter().enumerate() {
@@ -318,7 +329,7 @@ fn shape(engine: &Engine, cell: CellId, source: Option<&SourceView>, open: Optio
         return Shape::Block;
     }
     match engine.graph().get(cell) {
-        Node::LetItem(_) | Node::TypeItem(_) | Node::ImportItem(_) | Node::DirectiveItem(_) => Shape::Chip,
+        Node::LetItem(_) | Node::TypeItem(_) | Node::ImportItem(_) => Shape::Chip,
         _ => match engine.cell_value(cell) {
             Some(Value::Unit | Value::Item(_)) => Shape::Chip,
             Some(Value::Inline(_)) => Shape::Inline,
@@ -349,6 +360,8 @@ struct Builder {
     para: Vec<Piece>,
     /// Marks of text cells whose markers are shown.
     reveal: Vec<(NodeId, usize)>,
+    /// The directory of the document, where the documents its links name are.
+    base: Option<std::path::PathBuf>,
 }
 
 /// Builds the view of the engine's document. If `source` is open, that cell
@@ -363,7 +376,7 @@ pub fn build(
     hidden: &[CellId],
     reveal: &[(NodeId, usize)],
 ) -> View {
-    let mut b = Builder { reveal: reveal.to_vec(), ..Builder::default() };
+    let mut b = Builder { reveal: reveal.to_vec(), base: engine.base_dir().map(Into::into), ..Builder::default() };
     // Between two cells that are not text (and at the ends of the document)
     // the cursor can stop, to start new text there.
     let mut prev: Option<CellId> = None;
@@ -415,7 +428,7 @@ pub fn build(
         }
         match engine.graph().get(cell) {
             // The code says what the chip would.
-            Node::LetItem(_) | Node::TypeItem(_) | Node::ImportItem(_) | Node::DirectiveItem(_) if code => {}
+            Node::LetItem(_) | Node::TypeItem(_) | Node::ImportItem(_) if code => {}
             Node::LetItem(binding) => b.chip(format!("let {}", binding.name), cell),
             Node::TypeItem(d) => b.chip(format!("type {}", d.name), cell),
             Node::ImportItem(i) => b.chip(
@@ -425,7 +438,6 @@ pub fn build(
                 },
                 cell,
             ),
-            Node::DirectiveItem(d) => b.chip(format!("#{d}"), cell),
             Node::ExprItem(_) => {
                 let Some(v) = engine.cell_value(cell) else { continue };
                 if !b.content(cell, v) {
@@ -594,6 +606,7 @@ impl Builder {
                 let style = Style { computed: true, button: Some(self.view.actions.len() - 1), ..style };
                 self.push(Piece::Text { text: format!("\u{2009}{label}\u{2009}").into(), origin: None, style, cell });
             }
+            Inline::Anchor(_) => {}
         }
     }
 
@@ -609,12 +622,24 @@ impl Builder {
             match t.marks.iter().position(|m| m.is_line() && m.start == pos) {
                 Some(li) => {
                     self.flush(BlockKind::Paragraph);
+                    // A place before the line (its marker), outside of it.
+                    self.para.push(Piece::Stop(Pos::Before { node: cell, offset: pos }, cell));
                     let m = t.marks[li];
                     let shown = self.reveal.contains(&(cell, li));
-                    if shown {
-                        self.marker(m.kind.marker(), cell, Style::default());
-                    } else if let Some(glyph) = list_glyph(m.kind) {
-                        self.marker(glyph, cell, Style::default());
+                    // A title's marker is its level; a bullet item keeps
+                    // its dot and a checklist item its box, the cursor on
+                    // it or not.
+                    let marker = match m.kind {
+                        Markup::Heading(l) if shown => Some(format!("#{l} ")),
+                        Markup::Check { .. } | Markup::Bullet { .. } => list_glyph(m.kind),
+                        _ if shown => Some(m.kind.marker()),
+                        _ => list_glyph(m.kind),
+                    };
+                    if let Some(marker) = marker {
+                        // Clicking a checklist item's box checks or unchecks it.
+                        let button = matches!(m.kind, Markup::Check { .. })
+                            .then(|| self.action(Action::ToggleCheck(Some(Pos::Text { node: cell, at: At::new(pos, 0) }))));
+                        self.marker(marker, cell, Style { button, ..Style::default() });
                     }
                     let base = Style { bold: matches!(m.kind, Markup::Heading(_)), ..Style::default() };
                     self.line(engine, cell, t, pos, end, &base, source, open, selected);
@@ -661,8 +686,9 @@ impl Builder {
                 if let Some(k) = seq.get(d)
                     && self.reveal.contains(&(cell, k.mark))
                 {
-                    let c = if t.marks[k.mark].kind == Markup::Italic { "/" } else { "*" };
-                    self.marker(c.into(), cell, base.clone());
+                    let kind = t.marks[k.mark].kind;
+                    let c = if k.open { kind.marker() } else { kind.close_marker() };
+                    self.marker(c, cell, base.clone());
                 }
             }
             if o >= to {
@@ -672,6 +698,13 @@ impl Builder {
             for m in t.marks.iter().filter(|m| !m.is_line() && m.start <= o && o < m.end) {
                 match m.kind {
                     Markup::Italic => style.italic = true,
+                    Markup::Link(target) => {
+                        style.link = true;
+                        style.underline = true;
+                        if let Ok(a) = sw_core::docs::goto(&target.target(), self.base.as_deref()) {
+                            style.button = Some(self.action(a));
+                        }
+                    }
                     _ => style.bold = true,
                 }
             }
@@ -722,6 +755,17 @@ impl Builder {
         // Its value, as `show_inline` shows it.
         let Some(v) = engine.cell_value(unit) else { return };
         self.inline(&sw_core::value::show_inline(v), unit, style);
+    }
+
+    /// The index of an action of the view (one per different action).
+    fn action(&mut self, a: Action) -> usize {
+        match self.view.actions.iter().position(|x| *x == a) {
+            Some(i) => i,
+            None => {
+                self.view.actions.push(a);
+                self.view.actions.len() - 1
+            }
+        }
     }
 
     /// A marker of markup: shown, but not a place for the cursor.

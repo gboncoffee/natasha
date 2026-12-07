@@ -62,8 +62,6 @@ pub enum Tok {
     /// Identifier starting with an uppercase letter.
     Upper(String),
     Kw(Kw),
-    /// `#name`.
-    Directive(String),
     Sym(&'static str),
     Eof,
 }
@@ -155,14 +153,6 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, ParseError> {
                 .parse::<i64>()
                 .map_err(|_| ParseError::at(src, start, "integer literal too large"))?;
             out.push(Token { tok: Tok::Int(n), pos: start, end: i });
-            continue;
-        }
-        if c == b'#' && bytes.get(i + 1).is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_') {
-            i += 1;
-            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
-                i += 1;
-            }
-            out.push(Token { tok: Tok::Directive(src[start + 1..i].to_string()), pos: start, end: i });
             continue;
         }
         if c.is_ascii_alphabetic() || c == b'_' {

@@ -285,8 +285,13 @@ impl TextLayout {
                 gi += 1;
             }
             let base_style = span_of.get(s).or(span_of.last()).map_or(default_style, |&i| spans[i].style);
+            // A line is as tall as the fonts of its spans: glyphs from
+            // fallback fonts (symbols, emoji) do not make it taller.
             let mut faces: Vec<(FaceId, f32)> = vec![(fs.primary(base_style.font), base_style.size)];
-            faces.extend(glyphs[first..gi].iter().map(|(_, g)| (g.face, g.size)));
+            for &(i, ref g) in &glyphs[first..gi] {
+                let style = span_of.get(i).map_or(default_style, |&k| spans[k].style);
+                faces.push((fs.primary(style.font), g.size));
+            }
             faces.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
             faces.dedup();
             let (mut ascent, mut descent, mut gap) = (0.0f32, 0.0f32, 0.0f32);

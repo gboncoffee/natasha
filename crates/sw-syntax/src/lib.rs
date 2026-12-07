@@ -46,9 +46,40 @@ impl fmt::Display for ParseError {
 impl std::error::Error for ParseError {}
 
 /// Parses a whole document into `g`, returning the new [`Node::Doc`] root.
+/// Its metadata (see [`split_metadata`]) is skipped.
 pub fn parse_document(g: &mut Graph, src: &str) -> Result<NodeId, ParseError> {
-    let items = markup::parse_document_items(g, src)?;
+    let (_, body, lines) = split_metadata(src);
+    let items = markup::parse_document_items(g, body).map_err(|mut e| {
+        e.line += lines;
+        e.offset += src.len() - body.len();
+        e
+    })?;
     Ok(g.add(Node::Doc(items)))
+}
+
+/// The metadata of a document: the attributes of a `<meta/>` tag alone on
+/// its first line (like `<meta creation="2026-12-06T14:30:05-03:00"/>`).
+/// They are not part of the document's text or code.
+pub type Metadata = Vec<(String, String)>;
+
+/// Splits a document's source into its metadata, the rest of the source,
+/// and how many lines the metadata takes.
+pub fn split_metadata(src: &str) -> (Metadata, &str, usize) {
+    match markup::split_meta(src) {
+        Some((meta, len)) => (meta, &src[len..], 1),
+        None => (vec![], src, 0),
+    }
+}
+
+/// The metadata line of a document (with its line break), or nothing.
+pub fn print_metadata(meta: &Metadata) -> String {
+    markup::print_meta(meta)
+}
+
+/// A document's source: its metadata, then its body (printed text: a
+/// `<meta/>` tag in it is escaped, so it is never read as metadata).
+pub fn with_metadata(meta: &Metadata, body: &str) -> String {
+    format!("{}{body}", print_metadata(meta))
 }
 
 /// Parses a sequence of items written as code (detached from any document).
@@ -87,7 +118,7 @@ pub fn highlight_text(src: &str) -> Vec<HighlightSpan> {
     for t in &toks {
         let kind = match &t.tok {
             Tok::Kw(Kw::True | Kw::False) | Tok::Int(_) => Some(Highlight::Constant),
-            Tok::Kw(_) | Tok::Directive(_) => Some(Highlight::Keyword),
+            Tok::Kw(_) => Some(Highlight::Keyword),
             Tok::Str(_) => Some(Highlight::String),
             Tok::Prose(_) => Some(Highlight::Prose),
             Tok::Lower(_) if matches!(prev, Some(Tok::Kw(Kw::Let | Kw::Rec))) => Some(Highlight::Definition),
@@ -185,8 +216,10 @@ button("Say hello world", command("echo hello world", ""));
             .collect()
     }
 
-    const DOCUMENT: &str = "# O Software\n\nO /software/ quer *automatizar `x + 1` tudo*.\n\
-        - um\n  2. dois\n- [ ] três\n- [X] quatro\n```\nlet x = 1;\nkey(\"F5\", insert(\"a\"));\n```\nFim: `show(x)`\n";
+    const DOCUMENT: &str = "<h1>O Software</h1>\n\nO <i>software</i> quer <b>automatizar <code>x + 1</code> tudo</b>.\n\
+        <ul>\n<li>um\n  <ol start=\"2\">\n  <li>dois</li>\n  </ol>\n</li>\n<li><input type=\"checkbox\"/> três</li>\n\
+        <li><input type=\"checkbox\" checked/> quatro</li>\n</ul>\n<pre>\nlet x = 1;\nkey(\"F5\", insert(\"a\"));\n</pre>\n\
+        Fim: <code>show(x)</code>\n";
 
     #[test]
     fn documents_are_text_with_markup() {
@@ -206,56 +239,69 @@ button("Say hello world", command("echo hello world", ""));
     }
 
     #[test]
-    fn markers_are_markup_anywhere_and_escaped_in_text() {
-        // Not escaped, a marker is markup anywhere, in the middle of a word too.
-        assert_eq!(cells("pala*vra* e ita/li/co"), ["\"palavra e italico\" [Bold 4..7] [Italic 13..15]"]);
-        assert_eq!(cells("2 * 3 * 4"), ["\"2  3  4\" [Bold 2..5]"]);
-        assert_eq!(cells("*a /b/ c*"), ["\"a b c\" [Bold 0..5] [Italic 2..3]"]);
-        // Unclosed on its line, or empty, it is text.
-        for src in ["a *b\nc d", "* item", "**", "#hashtag", "-dash", "1.5 m"] {
+    fn lists_nest_and_number() {
+        // Spaces and line breaks between the tags of a list are not text.
+        let src = "<ul><li>a<ul><li>b</li></ul></li>   <li>c</li></ul>\n<ol start=\"3\"><li>x</li><li value=\"7\">y</li><li>z</li></ol>\nafter";
+        assert_eq!(
+            cells(src),
+            ["\"a\\nb\\nc\\nx\\ny\\nz\\nafter\" [Bullet { indent: 0 } 0..1] [Bullet { indent: 1 } 2..3] [Bullet { indent: 0 } 4..5] \
+              [Numbered { indent: 0, n: 3 } 6..7] [Numbered { indent: 0, n: 7 } 8..9] [Numbered { indent: 0, n: 8 } 10..11]"]
+        );
+        let printed = doc_roundtrip(src);
+        assert_eq!(
+            printed,
+            "<ul>\n<li>a\n  <ul>\n  <li>b</li>\n  </ul>\n</li>\n<li>c</li>\n</ul>\n<ol start=\"3\">\n<li>x</li>\n<li value=\"7\">y</li>\n<li>z</li>\n</ol>\nafter"
+        );
+        // An item deeper than the one before it, a numbered list after a bullet one.
+        // (Two lists in a row are one: the lines of a text are one after the other.)
+        let src = "<ul>\n  <ul>\n  <li>deep</li>\n  </ul>\n</ul>\n<ul>\n<li>a</li>\n</ul>\n<ol>\n<li>b</li>\n</ol>";
+        assert_eq!(doc_roundtrip(src), "<ul>\n  <ul>\n  <li>deep</li>\n  </ul>\n<li>a</li>\n</ul>\n<ol>\n<li>b</li>\n</ol>");
+        let mut g = Graph::new();
+        assert!(parse_document(&mut g, "<ul>\n<li>a</li>\n").is_err());
+        assert!(parse_document(&mut g, "<ul>\ntext\n</ul>").is_err());
+    }
+
+    #[test]
+    fn spans_are_tags_closed_on_their_line() {
+        assert_eq!(cells("pala<b>vra</b> e ita<i>li</i>co"), ["\"palavra e italico\" [Bold 4..7] [Italic 13..15]"]);
+        assert_eq!(cells("<b>a <i>b</i> c</b>"), ["\"a b c\" [Bold 0..5] [Italic 2..3]"]);
+        // Unclosed on its line, empty, or not one of the tags: text.
+        for (src, text) in [("a <b>b\nc d", "a <b>b\nc d"), ("<b></b>", "<b></b>"), ("<x>y</x>", "<x>y</x>"), ("a < b > c", "a < b > c")] {
+            assert_eq!(cells(src), [format!("{text:?}")], "{src}");
+        }
+        // Everything else is text as it is: markdown, backslashes, backquotes.
+        for src in ["*not bold* /not italic/", "# not a title", "- not an item", "a `b` \\ c", "[x](y)", "```"] {
             assert_eq!(cells(src), [format!("{src:?}")], "{src}");
-        }
-        // In text, markers are always escaped: printing and reading give it back.
-        for t in ["see std/editor.sw", "2 * 3 * 4", "a/b/c", "*", "x*y*z"] {
-            let printed = markup::print_rich(&Graph::new(), &sw_graph::text::RichText::plain(t));
-            assert_eq!(printed, t.replace('*', "\\*").replace('/', "\\/"));
-            assert_eq!(cells(&printed), [format!("{t:?}")], "{printed}");
-        }
-        // Spans in the middle of words, or with spaces at their ends, read back.
-        for src in ["pala*vra*", "*ne*gri*to*", "a* b *c", "x/y/z"] {
             assert_eq!(doc_roundtrip(src), src);
         }
     }
 
     #[test]
-    fn text_that_looks_like_markup_is_escaped() {
-        let texts = ["*not bold*", "/not italic/", "# not a title", "  - not an item", "3. not numbered", "```", "a `b` \\ c", "x\n- [ ] y"];
+    fn only_angle_brackets_are_escaped() {
+        let texts = ["a < b", "<b>not bold</b>", "x > y && z", "&lt; is written &amp;lt;", "<pre>", "&", "a &b"];
         for t in texts {
             let printed = markup::print_rich(&Graph::new(), &sw_graph::text::RichText::plain(t));
+            assert!(!printed.contains('<') && !printed.contains('>'), "{printed}");
             assert_eq!(cells(&printed), [format!("{t:?}")], "{printed}");
         }
-        // Inside a span, its closing marker is escaped.
-        let t = sw_graph::text::RichText {
-            text: "a* b".into(),
-            marks: vec![sw_graph::text::Mark::span(0, 4, sw_graph::Markup::Bold)],
-            embeds: vec![],
-        };
-        assert_eq!(markup::print_rich(&Graph::new(), &t), "*a\\* b*");
+        assert_eq!(markup::print_rich(&Graph::new(), &sw_graph::text::RichText::plain("a & b < c")), "a & b &lt; c");
     }
 
     #[test]
     fn code_inside_text_and_blocks() {
         // The line breaks around a block of code are the block's.
-        let src = "a\n```\nlet x = 1;\n1 + 1;\n```\n`f(1)` b\n\n```\n2;\n```\nc\n";
+        let src = "a\n<pre>\nlet x = 1;\n1 < 2;\n</pre>\n<code>f(1)</code> b\n\n<pre>\n2;\n</pre>\nc\n";
         assert_eq!(doc_roundtrip(src), src);
-        assert_eq!(cells(src), ["\"a\"", "`let x = 1;`", "`1 + 1;`", "\"@ b\\n\" `f(1)`", "`2;`", "\"c\\n\""]);
-        assert_eq!(cells("```\n1;\n```\n"), ["`1;`"]);
-        assert_eq!(cells("```\n1;\n```\n# T\n"), ["`1;`", "\"T\\n\" [Heading(1) 0..1]"]);
+        assert_eq!(cells(src), ["\"a\"", "`let x = 1;`", "`1 < 2;`", "\"@ b\\n\" `f(1)`", "`2;`", "\"c\\n\""]);
+        assert_eq!(cells("<pre>\n1;\n</pre>\n"), ["`1;`"]);
+        assert_eq!(cells("<pre>\n1;\n</pre>\n<h1>T</h1>\n"), ["`1;`", "\"T\\n\" [Heading(1) 0..1]"]);
+        // Code in the text is as it is written (`<` too), up to `</code>`.
+        assert_eq!(cells("<code>\"</code>\" ++ \"x\"</code>"), ["\"@\" `\"</code>\" ++ \"x\"`"]);
         let mut g = Graph::new();
-        assert!(parse_document(&mut g, "```\nlet x = 1;\n").is_err());
-        let err = parse_document(&mut g, "a\n```\nlet x = ;\n```\n").unwrap_err();
+        assert!(parse_document(&mut g, "<pre>\nlet x = 1;\n").is_err());
+        let err = parse_document(&mut g, "a\n<pre>\nlet x = ;\n</pre>\n").unwrap_err();
         assert_eq!((err.line, err.column), (3, 9));
-        let err = parse_document(&mut g, "text `1 +` more").unwrap_err();
+        let err = parse_document(&mut g, "text <code>1 +</code> more").unwrap_err();
         assert_eq!(err.line, 1);
     }
 
@@ -279,13 +325,64 @@ button("Say hello world", command("echo hello world", ""));
     }
 
     #[test]
+    fn links_are_markup() {
+        let src = "See <a href=\"notes#ideas\">the <b>notes</b></a> and <a href=\"@2.5\">here</a>, not [this](x).\n";
+        let mut g = Graph::new();
+        let doc = parse_document(&mut g, src).unwrap();
+        let Node::TextItem(t) = g.get(g.items(doc)[0]) else { panic!() };
+        assert_eq!(t.text, "See the notes and here, not [this](x).\n");
+        let links: Vec<(String, String)> = t
+            .marks
+            .iter()
+            .filter_map(|m| match m.kind {
+                sw_graph::Markup::Link(l) => Some((t.text[m.start..m.end].to_string(), l.target().to_string())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(links, [("the notes".into(), "notes#ideas".into()), ("here".into(), "@2.5".into())]);
+        assert_eq!(doc_roundtrip(src), src);
+        // Without a target, empty, or in a link: text.
+        for text in ["<a>a</a>", "<a href=\"b\"></a>", "<a href=\"\">a</a>", "<a href=\"x\">a <a href=\"y\">b</a></a>"] {
+            let mut g = Graph::new();
+            let doc = parse_document(&mut g, text).unwrap();
+            let links: usize = g
+                .items(doc)
+                .iter()
+                .map(|&i| match g.get(i) {
+                    Node::TextItem(t) => t.marks.iter().filter(|m| matches!(m.kind, sw_graph::Markup::Link(_))).count(),
+                    _ => 0,
+                })
+                .sum();
+            assert!(links <= usize::from(text.starts_with("<a href=\"x\"")), "{text}");
+        }
+        // Quotes in a target are escaped.
+        assert_eq!(doc_roundtrip("<a href=\"a&quot;b\">x</a>"), "<a href=\"a&quot;b\">x</a>");
+    }
+
+    #[test]
+    fn metadata_is_split_from_the_document() {
+        let src = "<meta creation=\"2026-12-06T14:30:05-03:00\" modification=\"x\"/>\n<h1>Title</h1>\n";
+        let (meta, body, lines) = split_metadata(src);
+        assert_eq!(meta, [("creation".to_string(), "2026-12-06T14:30:05-03:00".to_string()), ("modification".into(), "x".into())]);
+        assert_eq!((body, lines), ("<h1>Title</h1>\n", 1));
+        assert_eq!(with_metadata(&meta, body), src);
+        let mut g = Graph::new();
+        let doc = parse_document(&mut g, src).unwrap();
+        assert_eq!(print_document(&g, doc), "<h1>Title</h1>\n");
+        // Only on the first line; text that looks like it stays text.
+        assert!(split_metadata("a\n<meta x=\"1\"/>\n").0.is_empty());
+        let t = sw_graph::text::RichText::plain("<meta x=\"1\"/>");
+        assert!(split_metadata(&markup::print_rich(&Graph::new(), &t)).0.is_empty());
+    }
+
+    #[test]
     fn modules_roundtrip() {
         let printed = roundtrip(
-            "#no_prelude\nlet list = import \"std/list\";import \"./a/b\";\nlet ? = import \"/x\";\n\
+            "let list = import \"std/list\";import \"./a/b\";\nlet ? = import \"/x\";\n\
              let x: list.Option<Int> = list.Some(1);\nmatch x with | list.Some(v) => v | _ => 0 end;",
         );
         assert!(printed.starts_with(
-            "#no_prelude\nlet list = import \"std/list\";\nimport \"./a/b\";\nlet ? = import \"/x\";\nlet x: list.Option<Int> = list.Some(1);\n"
+            "let list = import \"std/list\";\nimport \"./a/b\";\nlet ? = import \"/x\";\nlet x: list.Option<Int> = list.Some(1);\n"
         ), "{printed}");
         let mut g = Graph::new();
         let items = parse_items(&mut g, "let l = import \"std/list\";").unwrap();

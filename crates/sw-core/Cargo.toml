@@ -10,3 +10,4 @@ sw-graph.workspace = true
 sw-syntax.workspace = true
 rustc-hash.workspace = true
 stacker.workspace = true
+chrono.workspace = true

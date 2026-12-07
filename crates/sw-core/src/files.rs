@@ -50,6 +50,10 @@ pub trait Backend: Send + Sync {
     fn append(&self, path: &Path, bytes: &[u8]) -> io::Result<()>;
     /// `None` when the file does not exist.
     fn stamp(&self, path: &Path) -> Option<Stamp>;
+    /// Removes a file (by default, files of the backend cannot be removed).
+    fn remove(&self, _path: &Path) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
 }
 
 /// Files on disk (`file:` names, and names without a protocol).
@@ -65,7 +69,15 @@ impl Backend for Disk {
     }
 
     fn write(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
-        std::fs::write(on_disk(path), bytes)
+        let path = on_disk(path);
+        if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(path, bytes)
+    }
+
+    fn remove(&self, path: &Path) -> io::Result<()> {
+        std::fs::remove_file(on_disk(path))
     }
 
     fn append(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -109,6 +121,11 @@ impl Backend for Memory {
         let m = self.0.lock().unwrap();
         let (bytes, version) = m.get(path)?;
         Some(Stamp { len: bytes.len() as u64, modified: None, version: *version })
+    }
+
+    fn remove(&self, path: &Path) -> io::Result<()> {
+        let mut m = self.0.lock().unwrap();
+        m.remove(path).map(|_| ()).ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
     }
 }
 
@@ -184,6 +201,12 @@ pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
 pub fn append(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let (b, p) = backend(path);
     b.append(&p, bytes)
+}
+
+/// Removes a file.
+pub fn remove(path: &Path) -> io::Result<()> {
+    let (b, p) = backend(path);
+    b.remove(&p)
 }
 
 /// Reads a whole file.

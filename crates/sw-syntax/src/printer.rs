@@ -417,7 +417,6 @@ impl Printer<'_> {
                 parts.extend([kw("import"), text(" "), path, text(";")]);
                 cat(parts)
             }
-            Node::DirectiveItem(d) => kw(&format!("#{d}")),
             // Text is not code: written as code, it is a prose literal of its markup.
             Node::TextItem(_) => hl(Highlight::Prose, format!("/*{}*/", escape_prose(&crate::markup::markup_text(self.g, id)))),
             other => panic!("not an item: {other:?}"),

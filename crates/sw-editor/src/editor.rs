@@ -20,6 +20,16 @@ use crate::view::{Pos, View, build};
 
 mod markup;
 
+/// A line of text asked for in the status bar (`prompt`).
+#[derive(Clone, Debug)]
+pub struct Prompt {
+    pub question: Rc<str>,
+    pub text: String,
+    /// The cursor in `text` (a byte offset).
+    pub cursor: usize,
+    callback: Rc<sw_core::value::Callback>,
+}
+
 /// The source of a cell opened for editing as text.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SourceView {
@@ -142,6 +152,14 @@ pub struct Editor {
     pub hidden_code: Vec<CellId>,
     /// Marks of text whose markers are shown (the cursors are on them).
     reveal: Vec<(NodeId, usize)>,
+    /// The line asked for in the status bar, while it is.
+    pub prompt: Option<Prompt>,
+    /// Where the cursors were before each jump inside this document (`goto`):
+    /// `return()` goes back to them first.
+    jumps: Vec<(Vec<Selection>, usize)>,
+    /// The document's text when it was opened or last saved: saving it
+    /// changed updates its `#modification` time.
+    saved: String,
 }
 
 /// What word motions cross between two places at the same spot.
@@ -181,7 +199,11 @@ impl Editor {
             new_windows: vec![],
             hidden_code: vec![],
             reveal: vec![],
+            prompt: None,
+            jumps: vec![],
+            saved: String::new(),
         };
+        e.saved = e.engine.body();
         // No cursor until the document places one (a click, a key); but an
         // empty document has nothing to click: it can be typed into at once.
         e.refresh();
@@ -194,11 +216,18 @@ impl Editor {
 
     /// Opens a document; a file that does not exist yet is a new, empty one.
     pub fn open_or_new(path: &Path) -> Result<Editor, String> {
+        Ok(Editor::new(Editor::engine_for(path)?, Some(path.to_path_buf())))
+    }
+
+    /// The engine of the document in a file; a file that does not exist yet
+    /// is a new, empty document, created now.
+    fn engine_for(path: &Path) -> Result<Engine, String> {
         if sw_core::files::exists(path) {
-            return Editor::open(path);
+            return Engine::open(path);
         }
-        let engine = Engine::load_in("", path.parent().map(Path::to_path_buf)).map_err(|e| e.to_string())?;
-        Ok(Editor::new(engine, Some(path.to_path_buf())))
+        let mut engine = Engine::load_in("", sw_core::files::dir_of(path)).map_err(|e| e.to_string())?;
+        engine.set_meta("creation", &sw_core::docs::now());
+        Ok(engine)
     }
 
     pub fn open(path: impl Into<PathBuf>) -> Result<Editor, String> {
@@ -311,20 +340,18 @@ impl Editor {
     /// scope is an expansion too, after the document's own: a function
     /// expands to a call with a hole for each argument (`factorial(?)`).
     pub fn suggestions(&self) -> Vec<Rc<Expansion>> {
-        let markup = self.markup_suggestions();
-        if !markup.is_empty() {
-            return markup;
-        }
         let Some((word, prose)) = self.typed_word() else { return vec![] };
-        let mut seen: Vec<Rc<str>> = vec![];
-        let mut out: Vec<Rc<Expansion>> = vec![];
+        // In text, `\word` offers the markup that applies there first.
+        let mut out: Vec<Rc<Expansion>> = if prose { self.markup_suggestions() } else { vec![] };
+        let mut seen: Vec<Rc<str>> = out.iter().map(|e| e.name.clone()).collect();
+        let markup = out.len();
         for e in self.engine.document().expansions.iter().rev() {
             if !e.markup && e.prose == prose && e.name.starts_with(&*word) && !seen.contains(&e.name) {
                 seen.push(e.name.clone());
                 out.push(e.clone());
             }
         }
-        out.reverse();
+        out[markup..].reverse();
         let expression = self.structure.as_ref().and_then(|s| s.token.as_ref()).is_some_and(|t| {
             matches!(structure::family(self.engine.graph(), t.origin), Family::Expr | Family::CellExpr | Family::Item)
         });
@@ -434,7 +461,7 @@ impl Editor {
             Pos::Slot(_) | Pos::Token(_) => self.structure.as_ref().map(|s| s.cell),
             Pos::Cell(c) => Some(c),
             Pos::Prose { node, .. } => self.engine.unit_of(node),
-            Pos::Text { node, .. } => Some(node),
+            Pos::Text { node, .. } | Pos::Before { node, .. } => Some(node),
             Pos::Gap(_) => None,
         }
     }
@@ -656,6 +683,12 @@ impl Editor {
     /// Runs an action; returns false when it did not apply (nothing to
     /// expand, no enclosing node…), for [`Action::Either`].
     fn exec(&mut self, action: &Action, layout: &dyn Layout) -> bool {
+        // While a line is asked for, editing actions edit it.
+        if self.prompt.is_some()
+            && let Some(applied) = self.prompt_edit(action)
+        {
+            return applied;
+        }
         match action {
             Action::Seq(xs) => xs.iter().for_each(|a| {
                 self.exec(a, layout);
@@ -728,7 +761,23 @@ impl Editor {
             }
             Action::Save => self.save(),
             Action::Quit => self.quit = true,
-            Action::Visit(path) => self.visit(path),
+            Action::Goto(doc, loc) => return self.goto(doc.as_deref(), loc, layout),
+            Action::Prompt(question, callback) => {
+                self.prompt = Some(Prompt { question: question.clone(), text: String::new(), cursor: 0, callback: callback.clone() });
+            }
+            Action::Submit => {
+                let Some(p) = self.prompt.take() else { return false };
+                match self.engine.call_loading(&p.callback.0, vec![Value::text(&p.text)]) {
+                    Ok(Value::Action(a)) => return self.exec(&a, layout),
+                    Ok(other) => self.status = format!("prompt gave {other} instead of an action"),
+                    Err(e) => self.status = format!("prompt failed: {e}"),
+                }
+            }
+            Action::Cancel => return self.prompt.take().is_some(),
+            Action::NewDocument => self.visit(&sw_core::docs::anonymous_name()),
+            Action::LinkHere => return self.link_here(),
+            Action::MakeLink(target) => return self.make_link(target),
+            Action::ToggleCheck(at) => return self.toggle_check(*at),
             Action::OpenWindow(path) => self.new_windows.push(path.to_path_buf()),
             Action::Rename(name) => self.rename(name),
             Action::Copy | Action::Cut => {
@@ -749,7 +798,7 @@ impl Editor {
                 let t = self.clipboard.clone();
                 self.insert(&t);
             }
-            Action::Return => self.go_back(),
+            Action::Return => self.go_back(layout),
             Action::ToggleSource => {
                 if self.source.is_some() {
                     self.close_source();
@@ -1051,6 +1100,9 @@ impl Editor {
                 Some(Node::Prose(t)) => offset <= t.len() && e.order(p).is_some(),
                 _ => false,
             },
+            Pos::Before { node, offset } => {
+                e.engine.text_cell(node).is_some_and(|t| t.marks.iter().any(|m| m.is_line() && m.start == offset)) && e.order(p).is_some()
+            }
             Pos::Text { node, at } => {
                 e.engine.text_cell(node).is_some_and(|t| at.offset <= t.text.len() && t.text.is_char_boundary(at.offset))
                     && e.order(p).is_some()
@@ -1217,6 +1269,20 @@ impl Editor {
                     self.map(|q| if q == here { Pos::Text { node, at: after } } else { q });
                 }
             }
+            Pos::Before { node, offset } => {
+                // A plain line before the formatted one; a line break only
+                // makes it, the cursor staying before the formatted line.
+                if self.edit_text(node, |rt| rt.line_before(offset)).is_none() {
+                    return;
+                }
+                if t == "\n" {
+                    return;
+                }
+                let start = Pos::Text { node, at: sw_graph::text::At::new(offset, 0) };
+                let moved = Pos::Before { node, offset: offset + 1 };
+                self.map(|q| if q == moved { start } else { q });
+                self.insert_at(start, t);
+            }
             Pos::Gap(after) => {
                 // Text started between cells is a new text cell there.
                 let index = match after {
@@ -1360,6 +1426,15 @@ impl Editor {
             self.status = "this is code: open its source to edit it".into();
             return;
         }
+        // Before a formatted line, deleting forward is as at its start;
+        // backward, it deletes what is before the line, the cursor staying
+        // before it.
+        if !backward {
+            self.map(|q| match q {
+                Pos::Before { node, offset } => Pos::Text { node, at: sw_graph::text::At::new(offset, 0) },
+                q => q,
+            });
+        }
         for i in 0..self.selections.len() {
             let s = self.selections[i];
             if !s.is_empty() {
@@ -1382,6 +1457,12 @@ impl Editor {
                     self.text_delete_at(node, at, backward);
                     None
                 }
+                Pos::Before { node, offset } => {
+                    if let Some(p) = self.delete_before_line(node, offset) {
+                        self.selections[i] = Selection::caret(p);
+                    }
+                    None
+                }
                 Pos::Cell(_) | Pos::Gap(_) | Pos::Slot(_) | Pos::Token(_) => None,
             };
             if let Some(o) = other {
@@ -1390,6 +1471,27 @@ impl Editor {
         }
         self.refresh();
         self.normalize();
+    }
+
+    /// Backspace before the formatted line at `offset` of a text: deletes
+    /// the end of the line before it (an empty line, all of it), the cursor
+    /// staying before the formatted line.
+    fn delete_before_line(&mut self, node: NodeId, offset: usize) -> Option<Pos> {
+        use sw_graph::text::At;
+        let t = self.engine.text_cell(node)?;
+        if offset == 0 {
+            return None;
+        }
+        let len = t.text.len();
+        let bytes = t.text.as_bytes();
+        let empty = offset == 1 || bytes[offset - 2] == b'\n';
+        if empty {
+            self.text_delete(node, At::new(offset - 1, 0), offset);
+        } else {
+            self.text_delete_at(node, At::new(offset - 1, 0), true);
+        }
+        let removed = len - self.engine.text_cell(node).map_or(len, |t| t.text.len());
+        Some(Pos::Before { node, offset: offset - removed })
     }
 
     // ------------------------------------------------------------ source
@@ -2375,12 +2477,7 @@ impl Editor {
     /// Enters another document (a file that does not exist yet is a new,
     /// empty document); this one is kept as it is until `return()`.
     fn visit(&mut self, path: &Path) {
-        let engine = if sw_core::files::exists(path) {
-            Engine::open(path)
-        } else {
-            Ok(Engine::load_in("", path.parent().map(Path::to_path_buf)).expect("an empty document parses"))
-        };
-        let engine = match engine {
+        let engine = match Editor::engine_for(path) {
             Ok(e) => e,
             Err(e) => {
                 self.status = format!("cannot visit {}: {e}", path.display());
@@ -2394,12 +2491,237 @@ impl Editor {
         std::mem::swap(&mut child.messages, &mut self.messages);
         let parent = std::mem::replace(self, child);
         self.parent = Some(Box::new(parent));
-        self.status = format!("visiting {}", path.display());
+        self.status = format!("visiting {}", sw_core::docs::short_name(path));
+    }
+
+    /// Whether `path` names the document being edited.
+    fn is_this(&self, path: &Path) -> bool {
+        let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        self.name.as_deref().is_some_and(|n| n == path || canon(n) == canon(path))
+    }
+
+    /// Goes to a place of a document: of another one, entering it (like
+    /// `visit`), or of this one, remembering where the cursors were.
+    fn goto(&mut self, doc: Option<&Path>, loc: &sw_core::docs::Location, layout: &dyn Layout) -> bool {
+        match doc {
+            Some(path) if !self.is_this(path) => {
+                let depth = self.depth();
+                self.visit(path);
+                if self.depth() == depth {
+                    return false;
+                }
+            }
+            _ => {
+                self.jumps.push((self.selections.clone(), self.primary));
+            }
+        }
+        match self.place_of(loc) {
+            Some(p) => {
+                self.motion(Motion::To(p), MotionKind::Move, layout);
+                true
+            }
+            None => {
+                self.status = format!("no place {} in {}", sw_core::docs::Target { doc: None, loc: loc.clone() }, self.short_name());
+                true
+            }
+        }
+    }
+
+    /// The document's name, as links name it.
+    pub fn short_name(&self) -> String {
+        self.name.as_deref().map_or("(no file)".into(), sw_core::docs::short_name)
+    }
+
+    /// Where a place of this document is.
+    fn place_of(&self, loc: &sw_core::docs::Location) -> Option<Pos> {
+        use sw_core::docs::Location;
+        let text_at = |cell: CellId, chars: usize| {
+            let t = self.engine.text_cell(cell)?;
+            let offset = t.text.char_indices().nth(chars).map_or(t.text.len(), |(i, _)| i);
+            Some(Pos::Text { node: cell, at: sw_graph::text::At::new(offset, 0) })
+        };
+        let cell_at = |index: usize, chars: Option<usize>| {
+            let cell = *self.engine.items().get(index)?;
+            match self.engine.text_cell(cell) {
+                Some(_) => text_at(cell, chars.unwrap_or(0)),
+                None => Some(Pos::Cell(cell)),
+            }
+        };
+        match loc {
+            Location::Start if self.engine.items().is_empty() => Some(Pos::Gap(None)),
+            Location::Start => cell_at(0, None),
+            Location::Cell(i, chars) => cell_at(*i, *chars),
+            Location::Anchor(name) => {
+                let unit = self.engine.anchors().into_iter().find(|(n, _)| &**n == name)?.1;
+                let item = self.engine.item_of_unit(unit);
+                if item == unit {
+                    return Some(Pos::Cell(unit));
+                }
+                // Code in the text: where it is in the text.
+                let t = self.engine.text_cell(item)?;
+                let k = t.embeds.iter().position(|&e| e == unit)?;
+                let (offset, _) = t.text.match_indices(sw_graph::text::EMBED).nth(k)?;
+                Some(Pos::Text { node: item, at: sw_graph::text::At::new(offset, 0) })
+            }
+        }
+    }
+
+    /// The link target of the main cursor's place (`notes@2.14`).
+    fn here(&self) -> Option<sw_core::docs::Target> {
+        use sw_core::docs::{Location, Target};
+        let cell_loc = |cell: CellId| -> Option<Location> {
+            let item = self.engine.item_of_unit(cell);
+            let index = self.engine.cell_index(item)?;
+            if item == cell {
+                return Some(Location::Cell(index, None));
+            }
+            let t = self.engine.text_cell(item)?;
+            let k = t.embeds.iter().position(|&e| e == cell)?;
+            let (offset, _) = t.text.match_indices(sw_graph::text::EMBED).nth(k)?;
+            Some(Location::Cell(index, Some(t.text[..offset].chars().count())))
+        };
+        let loc = match self.cursor()? {
+            Pos::Before { node, offset } => {
+                let t = self.engine.text_cell(node)?;
+                Location::Cell(self.engine.cell_index(node)?, Some(t.text[..offset.min(t.text.len())].chars().count()))
+            }
+            Pos::Text { node, at } => {
+                let t = self.engine.text_cell(node)?;
+                Location::Cell(self.engine.cell_index(node)?, Some(t.text[..at.offset.min(t.text.len())].chars().count()))
+            }
+            Pos::Cell(c) => cell_loc(c)?,
+            Pos::Slot(_) | Pos::Token(_) | Pos::Source(_) => {
+                let cell = self.structure.as_ref().map(|s| s.cell).or(self.source.as_ref().map(|s| s.cell))?;
+                cell_loc(cell)?
+            }
+            Pos::Gap(Some(c)) => Location::Cell(self.engine.cell_index(c)? + 1, None),
+            Pos::Gap(None) | Pos::Prose { .. } => Location::Start,
+        };
+        Some(Target { doc: Some(self.short_name()), loc })
+    }
+
+    /// Makes the main selection's text a link to `target`; without a
+    /// selection, inserts the target as a link to itself.
+    fn make_link(&mut self, target: &str) -> bool {
+        let Some(sel) = self.selections.get(self.primary).copied() else { return false };
+        let (Pos::Text { node, at: a }, Pos::Text { node: n2, at: b }) = (sel.anchor, sel.head) else {
+            self.status = "a link is made of text".into();
+            return false;
+        };
+        if node != n2 {
+            return false;
+        }
+        let (mut start, mut end) = (a.offset.min(b.offset), a.offset.max(b.offset));
+        if start == end {
+            let Some(after) = self.text_insert(node, b, target) else { return false };
+            (start, end) = (b.offset, after.offset);
+        }
+        let kind = sw_graph::Markup::Link(sw_graph::LinkTarget::new(target));
+        let mut done = false;
+        self.edit_text(node, |t| {
+            done = t.wrap(start, end, kind);
+            sw_graph::text::Shift::None
+        });
+        if !done {
+            self.status = "a link is text of one line, in no other link".into();
+        }
+        self.refresh();
+        self.normalize();
+        done
+    }
+
+    /// Checks or unchecks the checklist item at a place of the text (the
+    /// main cursor's, when `None`).
+    fn toggle_check(&mut self, at: Option<Pos>) -> bool {
+        let (node, offset) = match at.or(self.cursor()) {
+            Some(Pos::Text { node, at }) => (node, at.offset),
+            Some(Pos::Before { node, offset }) => (node, offset),
+            _ => return false,
+        };
+        let Some(t) = self.engine.text_cell(node) else { return false };
+        let Some(i) = t.line_mark(offset.min(t.text.len())) else { return false };
+        let sw_graph::Markup::Check { indent, done } = t.marks[i].kind else { return false };
+        let start = t.marks[i].start;
+        self.edit_text(node, |t| {
+            t.set_line(start, sw_graph::Markup::Check { indent, done: !done });
+            sw_graph::text::Shift::None
+        });
+        self.refresh();
+        true
+    }
+
+    /// Copies the link target of the main cursor's place (`notes@2.14`).
+    fn link_here(&mut self) -> bool {
+        let Some(target) = self.here() else { return false };
+        self.clipboard = target.to_string();
+        self.copied = true;
+        self.status = format!("copied a link to {target}");
+        true
+    }
+
+    /// Edits the line asked for by a prompt, when the action is one that
+    /// edits text: `None` for the others.
+    fn prompt_edit(&mut self, action: &Action) -> Option<bool> {
+        let p = self.prompt.as_mut()?;
+        let prev = |s: &str, i: usize| s[..i].char_indices().next_back().map(|(j, _)| j);
+        let next = |s: &str, i: usize| s[i..].chars().next().map(|c| i + c.len_utf8());
+        match action {
+            Action::Insert(t) if !t.contains('\n') => {
+                p.text.insert_str(p.cursor, t);
+                p.cursor += t.len();
+            }
+            Action::Paste => {
+                let t = self.clipboard.replace('\n', " ");
+                let p = self.prompt.as_mut()?;
+                p.text.insert_str(p.cursor, &t);
+                p.cursor += t.len();
+            }
+            Action::DeleteBackward => match prev(&p.text, p.cursor) {
+                Some(j) => {
+                    p.text.replace_range(j..p.cursor, "");
+                    p.cursor = j;
+                }
+                None => return Some(false),
+            },
+            Action::DeleteForward => match next(&p.text, p.cursor) {
+                Some(j) => p.text.replace_range(p.cursor..j, ""),
+                None => return Some(false),
+            },
+            Action::Move(m) => {
+                p.cursor = match m {
+                    Motion::Left => prev(&p.text, p.cursor).unwrap_or(0),
+                    Motion::Right => next(&p.text, p.cursor).unwrap_or(p.text.len()),
+                    Motion::LineStart | Motion::DocStart => 0,
+                    Motion::LineEnd | Motion::DocEnd => p.text.len(),
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        }
+        Some(true)
     }
 
     /// Leaves this document for the one it was visited from, or quits from
     /// the first one. Unsaved changes of the document left are dropped.
-    fn go_back(&mut self) {
+    fn go_back(&mut self, layout: &dyn Layout) {
+        // Back from a jump inside this document first.
+        if let Some((selections, primary)) = self.jumps.pop() {
+            match selections.get(primary).map(|s| s.head) {
+                Some(p) => {
+                    self.motion(Motion::To(p), MotionKind::Move, layout);
+                    if self.cursor() == Some(p) {
+                        self.selections = selections;
+                        self.primary = primary;
+                        self.normalize();
+                    }
+                }
+                None => {
+                    self.selections.clear();
+                    self.settle(true);
+                }
+            }
+            return;
+        }
         let Some(parent) = self.parent.take() else {
             self.quit = true;
             return;
@@ -2407,11 +2729,9 @@ impl Editor {
         self.engine.end_group();
         let mut parent = *parent;
         std::mem::swap(&mut parent.messages, &mut self.messages);
-        let left = self.name.clone();
+        let left = self.short_name();
         *self = parent;
-        if let Some(p) = left {
-            self.status = format!("back from {}", p.display());
-        }
+        self.status = format!("back from {left}");
         // The document left may have been saved: what uses it follows.
         if self.engine.files_changed() {
             self.refresh();
@@ -2421,10 +2741,34 @@ impl Editor {
     /// Gives the document another name: it is saved there from now on (in
     /// memory, for a `mem:` name), and its relative names are found next to it.
     fn rename(&mut self, name: &Path) {
+        use sw_core::docs::{in_docs_dir, short_name};
+        let old = self.name.clone();
+        if old.as_deref().is_some_and(|o| short_name(o) == "first") {
+            self.status = "the first document keeps its name".into();
+            return;
+        }
+        if self.is_this(name) {
+            return;
+        }
+        if sw_core::files::exists(name) {
+            self.status = format!("cannot rename: {} already exists", short_name(name));
+            return;
+        }
         self.name = Some(name.to_path_buf());
         self.engine.set_base_dir(sw_core::files::dir_of(name));
         self.refresh();
-        self.status = format!("renamed to {}", name.display());
+        // Saved under its new name; its file in ~/sw under the old one goes.
+        self.save();
+        if !self.status.starts_with("saved") {
+            return;
+        }
+        if let Some(old) = old.filter(|o| in_docs_dir(o) && in_docs_dir(name) && sw_core::files::exists(o))
+            && let Err(e) = sw_core::files::remove(&old)
+        {
+            self.status = format!("cannot remove {}: {e}", old.display());
+            return;
+        }
+        self.status = format!("renamed to {}", short_name(name));
     }
 
     /// How many documents were visited to reach this one.
@@ -2437,9 +2781,30 @@ impl Editor {
             self.status = "no file to save to".into();
             return;
         };
-        self.status = match sw_core::files::write(path, self.engine.source().as_bytes()) {
-            Ok(()) => format!("saved {}", path.display()),
-            Err(e) => format!("cannot save {}: {e}", path.display()),
+        let path = path.clone();
+        let body = self.engine.body();
+        let now = sw_core::docs::now();
+        if self.engine.meta("creation").is_none() {
+            self.engine.set_meta("creation", &now);
+        }
+        let changed = body != self.saved;
+        let old = self.engine.meta("modification").map(str::to_string);
+        if changed {
+            self.engine.set_meta("modification", &now);
+        }
+        self.status = match sw_core::files::write(&path, self.engine.source().as_bytes()) {
+            Ok(()) => {
+                self.saved = body;
+                format!("saved {}", sw_core::docs::short_name(&path))
+            }
+            Err(e) => {
+                match old {
+                    Some(t) => self.engine.set_meta("modification", &t),
+                    None if changed => self.engine.remove_meta("modification"),
+                    None => {}
+                }
+                format!("cannot save {}: {e}", path.display())
+            }
         };
     }
 

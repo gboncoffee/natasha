@@ -1,11 +1,11 @@
-# Eu to impressionado
+<h1>Eu to impressionado</h1>
 
-## de verdade
-/essa porra é sensacional bicho/ *podemos automatizar TUDO*
+<h2>de verdade</h2>
+<i>essa porra é sensacional bicho</i> <b>podemos automatizar TUDO</b>
 
 nota que dá pra rodar coisas dinâmicas:
 
-```
+<pre>
 let rec factorial = fn(x)
   if x == 0 then
     1
@@ -13,4 +13,4 @@ let rec factorial = fn(x)
     x * factorial(x - 1)
 end;
 text(show(factorial(5)));
-```
+</pre>

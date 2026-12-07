@@ -421,6 +421,36 @@ impl RichText {
         (inside, Shift::Insert { at: At::new(at.offset, at.depth + 1), len: 0 })
     }
 
+    /// Starts a plain, empty line right before the line starting at
+    /// `offset` (which keeps its formatting, one line down).
+    pub fn line_before(&mut self, offset: usize) -> Shift {
+        for m in &mut self.marks {
+            if m.start >= offset {
+                m.start += 1;
+                m.end += 1;
+            }
+        }
+        self.text.insert(offset, '\n');
+        Shift::Insert { at: At::new(offset, 0), len: 1 }
+    }
+
+    /// Formats bytes `start..end` of a line as a span, when it nests with the
+    /// other spans (and, for a link, is in no other link): true when done.
+    pub fn wrap(&mut self, start: usize, end: usize, kind: Markup) -> bool {
+        if start >= end || end > self.text.len() || self.text[start..end].contains('\n') {
+            return false;
+        }
+        let spans = || self.marks.iter().filter(|m| !m.is_line() && m.start < m.end);
+        let crosses = spans().any(|m| (m.start < start && start < m.end && m.end < end) || (start < m.start && m.start < end && end < m.end));
+        let in_link = matches!(kind, Markup::Link(_)) && spans().any(|m| matches!(m.kind, Markup::Link(_)) && m.start < end && start < m.end);
+        if crosses || in_link {
+            return false;
+        }
+        self.marks.push(Mark::span(start, end, kind));
+        self.sort();
+        true
+    }
+
     /// Makes the line holding an offset a line of a kind (replacing its mark).
     pub fn set_line(&mut self, offset: usize, kind: Markup) {
         if let Some(i) = self.line_mark(offset) {

@@ -266,7 +266,9 @@ impl App {
                     style.color = rgba(palette::COMMENT);
                     style.background = Some(rgba(palette::CURRENT_LINE));
                 }
-                if s.button.is_some() {
+                if s.link {
+                    style.color = rgba(palette::AQUA);
+                } else if s.button.is_some() && !s.marker {
                     style.color = rgba(palette::AQUA);
                     style.background = Some(rgba(palette::SELECTION));
                 }
@@ -384,8 +386,14 @@ impl App {
             }
             // A gap line takes the place of the space between blocks.
             let next_is_gap = view.blocks.get(i + 1).is_some_and(|b| b.kind == BlockKind::Gap);
+            // The items of a list are on lines one after the other.
+            let is_item = |k: BlockKind| {
+                matches!(k, BlockKind::Line(Markup::Bullet { .. } | Markup::Numbered { .. } | Markup::Check { .. }, _))
+            };
+            let next_is_item = view.blocks.get(i + 1).is_some_and(|b| is_item(b.kind));
             ui.add_space(match block.kind {
                 _ if next_is_gap => 0.0,
+                k if is_item(k) && next_is_item => 0.0,
                 BlockKind::Gap => 0.0,
                 BlockKind::Chips => 6.0,
                 _ => 12.0,
@@ -444,7 +452,7 @@ impl App {
         egui::Area::new(egui::Id::unique("suggestions")).fixed_pos(at).order(egui::Order::Foreground).show(ctx, |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 for (i, e) in suggestions.iter().enumerate() {
-                    let prefix = if e.prose && !e.markup { "\\" } else { "" };
+                    let prefix = if e.prose { "\\" } else { "" };
                     let text = egui::RichText::new(format!("{prefix}{}   {}", e.name, e.template)).monospace();
                     let text = if i == selected { text.color(palette::FOREGROUND).background_color(palette::SELECTION) } else { text.color(palette::COMMENT) };
                     ui.label(text);
@@ -478,7 +486,7 @@ impl eframe::App for App {
         }
         let mut windows = std::mem::take(&mut self.windows);
         windows.retain_mut(|(id, pane)| {
-            let title = format!("The Software — {}", pane.editor.name.as_ref().map_or("(no file)".into(), |p| p.display().to_string()));
+            let title = format!("The Software — {}", pane.editor.short_name());
             let builder = egui::ViewportBuilder::default().with_inner_size([760.0, 640.0]).with_title(title);
             ctx.show_viewport_immediate(*id, builder, |ui, _| {
                 self.swap(pane);
@@ -514,10 +522,31 @@ impl App {
             });
         }
 
+        if let Some(p) = &self.editor.prompt {
+            // The line asked for, with its caret.
+            Panel::bottom("prompt").show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.colored_label(palette::YELLOW, &*p.question);
+                    let (before, after) = p.text.split_at(p.cursor);
+                    ui.colored_label(palette::FOREGROUND, egui::RichText::new(format!("{before}\u{258F}{after}")).monospace());
+                });
+            });
+        }
+
         Panel::bottom("status").show(ui, |ui| {
             ui.horizontal(|ui| {
-                let path = self.editor.name.as_ref().map_or("(no file)".into(), |p| p.display().to_string());
-                ui.colored_label(palette::COMMENT, path);
+                ui.colored_label(palette::FOREGROUND, self.editor.short_name());
+                let engine = &self.editor.engine;
+                let mut dates = vec![];
+                if let Some(t) = engine.meta("creation") {
+                    dates.push(format!("created {}", sw_core::docs::short_time(t)));
+                }
+                if let Some(t) = engine.meta("modification") {
+                    dates.push(format!("modified {}", sw_core::docs::short_time(t)));
+                }
+                if !dates.is_empty() {
+                    ui.colored_label(palette::COMMENT, dates.join(" · "));
+                }
                 let depth = self.editor.depth();
                 if depth > 0 {
                     ui.colored_label(palette::COMMENT, format!("(visited, {depth} to return to)"));
@@ -561,11 +590,14 @@ impl App {
 }
 
 fn main() -> eframe::Result {
-    let Some(path) = std::env::args().nth(1) else {
-        eprintln!("usage: sw-gui <file.sw>\n\nA file that does not exist yet is a new document. Every document gets the\nkeys and mouse of the standard library's editor (std/editor), unless it\nstarts with #no_editor.");
+    if std::env::args().len() > 1 {
+        eprintln!(
+            "usage: sw-gui\n\nOpens ~/first.sw (in $SW_HOME instead of $HOME, when set). Other documents\nlive in ~/sw, and are reached from it by links."
+        );
         std::process::exit(2);
-    };
-    let editor = match Editor::open_or_new(std::path::Path::new(&path)) {
+    }
+    let path = sw_core::docs::first();
+    let editor = match Editor::open_or_new(&path) {
         Ok(e) => e,
         Err(e) => {
             eprintln!("{e}");
@@ -573,7 +605,7 @@ fn main() -> eframe::Result {
         }
     };
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([900.0, 760.0]).with_title(format!("The Software — {path}")),
+        viewport: egui::ViewportBuilder::default().with_inner_size([900.0, 760.0]).with_title("The Software — first"),
         ..Default::default()
     };
     eframe::run_native(
