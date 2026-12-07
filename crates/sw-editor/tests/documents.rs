@@ -383,31 +383,44 @@ fn documents_are_deleted_once_confirmed() {
     typing(&mut e, "trash/old");
     keys(&mut e, &["Ctrl+Enter"]);
     assert_eq!(e.short_name(), "trash/old");
-    // Answered at once, it is no: nothing is deleted.
+    // A question of yes or no: no is chosen, and Enter answers it.
     delete(&mut e);
-    assert_eq!(e.prompt.as_ref().map(|p| p.question()), Some("Delete the document? "));
+    let p = e.prompt.as_ref().unwrap();
+    assert_eq!((p.question(), p.choice()), ("Delete the document? (y/n) ", Some("no")));
     keys(&mut e, &["Enter"]);
     assert_eq!((e.short_name().as_str(), e.status.as_str()), ("trash/old", "not deleted"));
-    assert!(path.exists());
-    // Yes: its file goes, and the document it was visited from is back.
+    // Typing answers at once: n, or anything but y, is no.
+    for typed in ["n", "x", "N"] {
+        delete(&mut e);
+        typing(&mut e, typed);
+        assert!(e.prompt.is_none(), "{typed}");
+        assert_eq!(e.status, "not deleted");
+    }
+    // The answers are chosen as other matches are; nothing edits the line.
     delete(&mut e);
-    typing(&mut e, "yes");
-    keys(&mut e, &["Enter"]);
+    keys(&mut e, &["Down"]);
+    assert_eq!(e.prompt.as_ref().unwrap().choice(), Some("yes"));
+    keys(&mut e, &["Ctrl+P", "Backspace", "Left", "Tab"]);
+    let p = e.prompt.as_ref().unwrap();
+    assert_eq!((p.choice(), p.text.as_str()), (Some("no"), ""));
+    keys(&mut e, &["Ctrl+N", "Escape"]);
+    assert!(e.prompt.is_none() && path.exists());
+    // y deletes at once: its file goes, and the document it was visited from is back.
+    delete(&mut e);
+    typing(&mut e, "y");
     assert!(!path.exists());
     assert_eq!(e.status, "deleted trash/old");
     assert_eq!(e.depth(), 0);
     assert!(e.view().plain().starts_with("start"));
-    // A document not saved yet has no file: it is only left.
+    // A document not saved yet has no file: it is only left. Yes, chosen, answers as well.
     keys(&mut e, &["Ctrl+T"]);
     typing(&mut e, "draft");
     delete(&mut e);
-    typing(&mut e, "y");
-    keys(&mut e, &["Enter"]);
+    keys(&mut e, &["Down", "Enter"]);
     assert!(e.status.starts_with("deleted ") && e.depth() == 0, "{}", e.status);
     // The first document is not deleted.
     let mut e = Editor::open_or_new(&docs::first()).unwrap();
     delete(&mut e);
-    typing(&mut e, "yes");
-    keys(&mut e, &["Enter"]);
+    typing(&mut e, "Y");
     assert_eq!((e.short_name().as_str(), e.status.as_str()), ("first", "the first document is not deleted"));
 }

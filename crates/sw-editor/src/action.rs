@@ -39,7 +39,8 @@ pub enum PromptKind {
     DefaultTangle,
     /// The directory the document's blocks of code are tangled in (`Tangle directory: `).
     TangleDir,
-    /// Whether to delete the document (`Delete the document? `): `yes` or `no`.
+    /// Whether to delete the document (`Delete the document? (y/n) `), a
+    /// question of yes or no (see [`PromptKind::is_yes_no`]).
     DeleteDocument,
 }
 
@@ -56,8 +57,15 @@ impl PromptKind {
             PromptKind::DefaultLanguage => "Default language: ",
             PromptKind::DefaultTangle => "Default tangle to: ",
             PromptKind::TangleDir => "Tangle directory: ",
-            PromptKind::DeleteDocument => "Delete the document? ",
+            PromptKind::DeleteDocument => "Delete the document? (y/n) ",
         }
+    }
+
+    /// Whether it asks a question of yes or no rather than a line of text:
+    /// its answers are `no` (chosen at first) and `yes`; `y` answers yes at
+    /// once, and `n` or anything else typed, no.
+    pub fn is_yes_no(self) -> bool {
+        matches!(self, PromptKind::DeleteDocument)
     }
 }
 

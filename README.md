@@ -113,10 +113,10 @@ for the home directory when set):
 * `Ctrl+R` asks for a **name**: `ideas` makes the document `~/sw/ideas.sw`
   (saved there, its old file in `~/sw` removed). A name that is taken is
   refused, and `first` keeps its name. A path names a document anywhere.
-* `delete-document` (File, Delete…) asks `Delete the document? `, `no`
-  chosen: answered `yes`, it deletes the document's file, for good, and goes
-  back to the document it was visited from (or `first`). A document not
-  saved yet has no file and is only left; `first` is not deleted.
+* `delete-document` (File, Delete…) asks `Delete the document? (y/n)`:
+  answered yes, it deletes the document's file, for good, and goes back to
+  the document it was visited from (or `first`). A document not saved yet
+  has no file and is only left; `first` is not deleted.
 * `creation` is set when a document is created, and `modification` when it
   is saved with its text or other metadata changed; the status bar shows them.
 
@@ -131,6 +131,11 @@ it); languages of code. `Up` and `Down` (or `Ctrl+N` and `Ctrl+P`) choose a
 match, `Tab` completes the line to it and `Enter` answers with it;
 `Ctrl+Enter` answers with the line as typed (a new document whose name
 matches others).
+
+A question of yes or no (`(y/n)`) has no line to type: `y` answers yes at
+once, and `n`, or anything else typed, no. Its answers are offered as
+matches are, no chosen at first: `Up` and `Down` choose and `Enter`
+answers.
 
 The menu bar at the top of the window (File, Edit, Format, Go, View) has
 the commands of the keys, each shown with its key.

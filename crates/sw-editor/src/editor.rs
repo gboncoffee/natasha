@@ -618,6 +618,10 @@ impl Editor {
     /// Runs an action; returns false when it did not apply (nothing to
     /// expand, nothing asked…), for [`Action::Either`].
     fn exec(&mut self, action: &Action, layout: &dyn Layout) -> bool {
+        // A question of yes or no is answered by what is typed.
+        if let Some(applied) = self.yes_no(action, layout) {
+            return applied;
+        }
         // While a line is asked for, editing actions edit it.
         if self.prompt.is_some()
             && let Some(applied) = self.prompt_edit(action)
@@ -661,8 +665,9 @@ impl Editor {
             Action::Prompt(kind) => self.ask(*kind),
             Action::Submit | Action::SubmitTyped => {
                 let Some(p) = self.prompt.take() else { return false };
+                // A question of yes or no is answered as chosen, however.
                 let text = match p.choice() {
-                    Some(c) if *action == Action::Submit => c.to_string(),
+                    Some(c) if *action == Action::Submit || p.kind.is_yes_no() => c.to_string(),
                     _ => p.text,
                 };
                 let a = match p.kind {
@@ -675,14 +680,11 @@ impl Editor {
                     PromptKind::DefaultLanguage => Action::SetDefaultLanguage(text),
                     PromptKind::DefaultTangle => Action::SetDefaultTangle(text),
                     PromptKind::TangleDir => Action::SetTangleDir(text),
-                    // Only an answer of yes deletes.
-                    PromptKind::DeleteDocument => match text.trim().to_lowercase().as_str() {
-                        "yes" | "y" => Action::DeleteDocument,
-                        _ => {
-                            self.status = "not deleted".into();
-                            return false;
-                        }
-                    },
+                    PromptKind::DeleteDocument if text == "yes" => Action::DeleteDocument,
+                    PromptKind::DeleteDocument => {
+                        self.status = "not deleted".into();
+                        return false;
+                    }
                     PromptKind::Command => match crate::keys::command(&text) {
                         Some(a) => a,
                         None => {
@@ -1153,7 +1155,7 @@ impl Editor {
             }
             // The directory it has.
             PromptKind::TangleDir => self.doc.meta(tangle::DIR).map(str::to_string).into_iter().collect(),
-            // No first: answering at once keeps the document.
+            // No first: chosen until another answer is.
             PromptKind::DeleteDocument => vec!["no".into(), "yes".into()],
             PromptKind::Rename | PromptKind::Anchor => vec![],
         }
@@ -1167,6 +1169,24 @@ impl Editor {
         let p = self.prompt.as_mut().unwrap();
         p.matches = matches;
         p.selected = 0;
+    }
+
+    /// What an action does while a question of yes or no is asked (`None`:
+    /// what it does otherwise, like choosing an answer or giving it): typing
+    /// answers it, `y` yes and anything else no; nothing edits it.
+    fn yes_no(&mut self, action: &Action, layout: &dyn Layout) -> Option<bool> {
+        let p = self.prompt.as_mut().filter(|p| p.kind.is_yes_no())?;
+        let answer = match action {
+            Action::Insert(t) if t.eq_ignore_ascii_case("y") => "yes",
+            Action::Insert(_) | Action::Paste => "no",
+            // Tab does nothing (rather than type spaces, which would answer it).
+            Action::Expand => return Some(true),
+            Action::DeleteBackward | Action::DeleteForward => return Some(false),
+            Action::Move(m) if !matches!(m, Motion::Up | Motion::Down) => return Some(false),
+            _ => return None,
+        };
+        p.selected = p.matches.iter().position(|m| m.text == answer).unwrap_or(0);
+        Some(self.exec(&Action::Submit, layout))
     }
 
     /// Edits the line asked for by a prompt, when the action is one that
