@@ -369,3 +369,45 @@ fn documents_are_tangled_by_command_and_on_save() {
     keys(&mut e, &["Ctrl+Shift+T"]);
     assert_eq!(e.status, "nothing to tangle");
 }
+
+#[test]
+fn documents_are_deleted_once_confirmed() {
+    let path = write_doc("trash/old", "old\n");
+    let mut e = first("start\n");
+    let delete = |e: &mut Editor| {
+        keys(e, &["Alt+X"]);
+        typing(e, "delete-document");
+        keys(e, &["Ctrl+Enter"]);
+    };
+    keys(&mut e, &["Ctrl+O"]);
+    typing(&mut e, "trash/old");
+    keys(&mut e, &["Ctrl+Enter"]);
+    assert_eq!(e.short_name(), "trash/old");
+    // Answered at once, it is no: nothing is deleted.
+    delete(&mut e);
+    assert_eq!(e.prompt.as_ref().map(|p| p.question()), Some("Delete the document? "));
+    keys(&mut e, &["Enter"]);
+    assert_eq!((e.short_name().as_str(), e.status.as_str()), ("trash/old", "not deleted"));
+    assert!(path.exists());
+    // Yes: its file goes, and the document it was visited from is back.
+    delete(&mut e);
+    typing(&mut e, "yes");
+    keys(&mut e, &["Enter"]);
+    assert!(!path.exists());
+    assert_eq!(e.status, "deleted trash/old");
+    assert_eq!(e.depth(), 0);
+    assert!(e.view().plain().starts_with("start"));
+    // A document not saved yet has no file: it is only left.
+    keys(&mut e, &["Ctrl+T"]);
+    typing(&mut e, "draft");
+    delete(&mut e);
+    typing(&mut e, "y");
+    keys(&mut e, &["Enter"]);
+    assert!(e.status.starts_with("deleted ") && e.depth() == 0, "{}", e.status);
+    // The first document is not deleted.
+    let mut e = Editor::open_or_new(&docs::first()).unwrap();
+    delete(&mut e);
+    typing(&mut e, "yes");
+    keys(&mut e, &["Enter"]);
+    assert_eq!((e.short_name().as_str(), e.status.as_str()), ("first", "the first document is not deleted"));
+}

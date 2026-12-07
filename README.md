@@ -113,6 +113,10 @@ for the home directory when set):
 * `Ctrl+R` asks for a **name**: `ideas` makes the document `~/sw/ideas.sw`
   (saved there, its old file in `~/sw` removed). A name that is taken is
   refused, and `first` keeps its name. A path names a document anywhere.
+* `delete-document` (File, Delete…) asks `Delete the document? `, `no`
+  chosen: answered `yes`, it deletes the document's file, for good, and goes
+  back to the document it was visited from (or `first`). A document not
+  saved yet has no file and is only left; `first` is not deleted.
 * `creation` is set when a document is created, and `modification` when it
   is saved with its text or other metadata changed; the status bar shows them.
 
@@ -134,7 +138,8 @@ the commands of the keys, each shown with its key.
 `Alt+X` asks `Command: ` and runs a command by its name, chosen the same way:
 what the keys do (`save`, `rename`, `toggle-panel`…, each shown with its key)
 and a few that have no key (`code-block`, `anchor`, `single-cursor`,
-`tangle-to`, `toggle-tangle-on-save`).
+`delete-document`, `tangle-to`, `default-language`, `default-tangle-to`,
+`tangle-dir`, `toggle-tangle-on-save`).
 
 ### Links
 
@@ -310,9 +315,14 @@ saved or not: the status bar says how many files were written. With
 whenever it is saved (`tangle-on-save="yes"` in its metadata); by default it
 is only by the command and by `sw tangle`. `tangle-to` (Format, Tangle Block
 To…) asks for the file of the block of the cursor (`no`: none; nothing,
-answered as typed with `Ctrl+Enter`: the document's), and the metadata is
-edited with `Ctrl+E`. A block of code shows
-its language and its file (`rust → src/main.rs`) at its top right.
+answered as typed with `Ctrl+Enter`: the document's). `default-language`,
+`default-tangle-to` and `tangle-dir` (Format, Default Language…, Default
+Tangle To… and Tangle Directory…) set the document's `lang`, `tangle` and
+`tangle-dir` (nothing, answered as typed: none); the rest of the metadata
+is edited with `Ctrl+E`. A block started with `\block`
+(or `code-block`) offers the document's language first, chosen unless
+another is typed. A block of code shows its language and its file
+(`rust → src/main.rs`) at its top right.
 
 ## Command line
 

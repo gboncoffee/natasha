@@ -452,6 +452,15 @@ impl Editor {
         self.content() != self.saved
     }
 
+    /// Sets a metadata of the document (empty: removes it).
+    fn set_meta(&mut self, key: &str, value: &str) {
+        if value.is_empty() {
+            self.doc.remove_meta(key);
+        } else {
+            self.doc.set_meta(key, value);
+        }
+    }
+
     /// What the document says, to tell whether it changed: its text and its
     /// metadata, but for the times it was created and changed.
     fn content(&self) -> String {
@@ -663,6 +672,17 @@ impl Editor {
                     PromptKind::Language => Action::MakeBlock(text),
                     PromptKind::Anchor => Action::AddAnchor(text),
                     PromptKind::Tangle => Action::SetTangle(text),
+                    PromptKind::DefaultLanguage => Action::SetDefaultLanguage(text),
+                    PromptKind::DefaultTangle => Action::SetDefaultTangle(text),
+                    PromptKind::TangleDir => Action::SetTangleDir(text),
+                    // Only an answer of yes deletes.
+                    PromptKind::DeleteDocument => match text.trim().to_lowercase().as_str() {
+                        "yes" | "y" => Action::DeleteDocument,
+                        _ => {
+                            self.status = "not deleted".into();
+                            return false;
+                        }
+                    },
                     PromptKind::Command => match crate::keys::command(&text) {
                         Some(a) => a,
                         None => {
@@ -698,6 +718,7 @@ impl Editor {
                 }
                 self.rename(&path);
             }
+            Action::DeleteDocument => return self.delete_document(),
             Action::MakeLink(target) => return self.make_link(target),
             Action::MakeBlock(lang) => return self.make_block(lang),
             Action::AddAnchor(name) => return self.add_anchor(name),
@@ -714,6 +735,30 @@ impl Editor {
                     self.doc.set_meta(tangle::ON_SAVE, "yes");
                 }
                 self.status = if on { "saving no longer tangles" } else { "saving tangles too" }.into();
+            }
+            Action::SetDefaultLanguage(lang) => {
+                let lang = lang.trim();
+                self.status = match lang {
+                    "" => "no default language".into(),
+                    l => format!("the default language is {l}"),
+                };
+                self.set_meta(tangle::LANG, lang);
+            }
+            Action::SetDefaultTangle(file) => {
+                let file = file.trim();
+                self.status = match file {
+                    "" | tangle::NO => "blocks of code are not tangled by default".into(),
+                    f => format!("blocks of code are tangled to {f} by default"),
+                };
+                self.set_meta(tangle::TANGLE, if file == tangle::NO { "" } else { file });
+            }
+            Action::SetTangleDir(dir) => {
+                let dir = dir.trim();
+                self.status = match dir {
+                    "" => "blocks of code are tangled next to the document".into(),
+                    d => format!("blocks of code are tangled in {d}"),
+                };
+                self.set_meta(tangle::DIR, dir);
             }
             Action::Copy | Action::Cut => {
                 let text = self.selected_text();
@@ -1085,8 +1130,8 @@ impl Editor {
                     None => p.names.iter().cloned().chain(places("")).collect(),
                 }
             }
-            PromptKind::Language => {
-                // The document's language first.
+            PromptKind::Language | PromptKind::DefaultLanguage => {
+                // The document's language first: chosen unless another is typed.
                 let mut langs: Vec<String> = self.doc.meta(tangle::LANG).map(str::to_string).into_iter().collect();
                 langs.extend(semantics::code_blocks(&self.doc.text).into_iter().map(|b| b.lang));
                 langs.retain(|l| !l.trim().is_empty());
@@ -1097,15 +1142,19 @@ impl Editor {
             }
             PromptKind::Command => crate::keys::COMMANDS.iter().map(|(name, _, _)| name.to_string()).collect(),
             // The document's file, those of its blocks, then none.
-            PromptKind::Tangle => {
+            PromptKind::Tangle | PromptKind::DefaultTangle => {
                 let mut files: Vec<String> = self.doc.meta(tangle::TANGLE).map(str::to_string).into_iter().collect();
-                files.extend(semantics::code_blocks(&self.doc.text).into_iter().map(|b| b.tangle));
+                files.extend(semantics::code_blocks(&self.doc.text).into_iter().map(|b| b.tangle).filter(|f| f != tangle::NO));
                 files.push(tangle::NO.to_string());
                 files.retain(|f| !f.trim().is_empty());
                 let mut seen = std::collections::HashSet::new();
                 files.retain(|f| seen.insert(f.clone()));
                 files
             }
+            // The directory it has.
+            PromptKind::TangleDir => self.doc.meta(tangle::DIR).map(str::to_string).into_iter().collect(),
+            // No first: answering at once keeps the document.
+            PromptKind::DeleteDocument => vec!["no".into(), "yes".into()],
             PromptKind::Rename | PromptKind::Anchor => vec![],
         }
     }
@@ -1240,6 +1289,38 @@ impl Editor {
             return;
         }
         self.status = format!("renamed to {}", short_name(name));
+    }
+
+    /// Deletes the document: its file goes (it has none until saved), and
+    /// the editor leaves it for the document it was visited from, or the
+    /// first one. The first document is not deleted.
+    fn delete_document(&mut self) -> bool {
+        let name = self.short_name();
+        if self.name.as_deref().is_some_and(|n| docs::short_name(n) == "first") {
+            self.status = "the first document is not deleted".into();
+            return false;
+        }
+        if let Some(path) = self.name.clone().filter(|p| files::exists(p))
+            && let Err(e) = files::remove(&path)
+        {
+            self.status = format!("cannot delete {name}: {e}");
+            return false;
+        }
+        let next = match self.parent.take() {
+            Some(parent) => *parent,
+            None => match Editor::open_or_new(&docs::first()) {
+                Ok(e) => e,
+                Err(e) => {
+                    self.status = format!("deleted {name}, but cannot open the first document: {e}");
+                    return true;
+                }
+            },
+        };
+        let clipboard = std::mem::take(&mut self.clipboard);
+        *self = next;
+        self.clipboard = clipboard;
+        self.status = format!("deleted {name}");
+        true
     }
 
     fn save(&mut self) {

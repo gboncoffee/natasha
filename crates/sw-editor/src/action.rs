@@ -33,6 +33,14 @@ pub enum PromptKind {
     Command,
     /// The file a block of code is tangled to (`Tangle to: `).
     Tangle,
+    /// The document's default language of blocks of code (`Default language: `).
+    DefaultLanguage,
+    /// The document's default file to tangle blocks of code to (`Default tangle to: `).
+    DefaultTangle,
+    /// The directory the document's blocks of code are tangled in (`Tangle directory: `).
+    TangleDir,
+    /// Whether to delete the document (`Delete the document? `): `yes` or `no`.
+    DeleteDocument,
 }
 
 impl PromptKind {
@@ -45,6 +53,10 @@ impl PromptKind {
             PromptKind::Anchor => "Anchor: ",
             PromptKind::Command => "Command: ",
             PromptKind::Tangle => "Tangle to: ",
+            PromptKind::DefaultLanguage => "Default language: ",
+            PromptKind::DefaultTangle => "Default tangle to: ",
+            PromptKind::TangleDir => "Tangle directory: ",
+            PromptKind::DeleteDocument => "Delete the document? ",
         }
     }
 }
@@ -92,6 +104,9 @@ pub enum Action {
     NewDocument,
     OpenDocument(String),
     Rename(String),
+    /// Delete the document (its file, when it has one) and leave it for the
+    /// one it was visited from, or the first one.
+    DeleteDocument,
     /// Make the selected text a link to a target (or insert the target as one).
     MakeLink(String),
     /// Make the line of the cursor a block of code in a language.
@@ -120,6 +135,14 @@ pub enum Action {
     SetTangle(String),
     /// Tangle the document whenever it is saved, or stop.
     ToggleTangleOnSave,
+    /// Set the document's default language of blocks of code (empty: none).
+    SetDefaultLanguage(String),
+    /// Set the document's default file to tangle blocks of code to (empty
+    /// or `no`: none).
+    SetDefaultTangle(String),
+    /// Set the directory the files the document's blocks of code are
+    /// tangled to are relative to (empty: the document's own).
+    SetTangleDir(String),
 }
 
 impl Action {
@@ -136,6 +159,7 @@ impl Action {
             | Action::LinkHere
             | Action::TogglePanel
             | Action::Tangle
+            | Action::DeleteDocument
             | Action::Prompt(_)
             | Action::Cancel
             | Action::Save

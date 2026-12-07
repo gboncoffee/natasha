@@ -329,6 +329,55 @@ fn blocks_of_code_are_tangled_to_the_file_they_name() {
 }
 
 #[test]
+fn documents_set_the_defaults_of_their_blocks_of_code() {
+    let mut e = editor("Intro\n");
+    let run = |e: &mut Editor, command: &str| {
+        keys(e, &["Alt+X"]);
+        typing(e, command);
+        keys(e, &["Ctrl+Enter"]);
+    };
+    run(&mut e, "default-language");
+    assert_eq!(e.prompt.as_ref().map(|p| p.question()), Some("Default language: "));
+    typing(&mut e, "rust");
+    keys(&mut e, &["Enter"]);
+    assert_eq!((e.doc.meta("lang"), e.status.as_str()), (Some("rust"), "the default language is rust"));
+    assert!(e.modified());
+    run(&mut e, "default-tangle-to");
+    assert_eq!(e.prompt.as_ref().map(|p| p.question()), Some("Default tangle to: "));
+    typing(&mut e, "src/main.rs");
+    keys(&mut e, &["Ctrl+Enter"]);
+    assert_eq!(e.doc.meta("tangle"), Some("src/main.rs"));
+    assert_eq!(e.status, "blocks of code are tangled to src/main.rs by default");
+    // A block started by name offers the default language, chosen.
+    keys(&mut e, &["Ctrl+End"]);
+    typing(&mut e, "\\block");
+    keys(&mut e, &["Tab"]);
+    assert_eq!(e.prompt.as_ref().and_then(|p| p.choice()), Some("rust"));
+    keys(&mut e, &["Enter"]);
+    assert_eq!(source(&e), "Intro\n<pre lang=\"rust\">\n\n</pre>\n");
+    // Offered first when setting it again; answered empty, as typed, there is none.
+    run(&mut e, "default-language");
+    assert_eq!(e.prompt.as_ref().and_then(|p| p.choice()), Some("rust"));
+    keys(&mut e, &["Ctrl+Enter"]);
+    assert_eq!((e.doc.meta("lang"), e.status.as_str()), (None, "no default language"));
+    run(&mut e, "default-tangle-to");
+    assert_eq!(e.prompt.as_ref().and_then(|p| p.choice()), Some("src/main.rs"));
+    typing(&mut e, "no");
+    keys(&mut e, &["Ctrl+Enter"]);
+    assert_eq!((e.doc.meta("tangle"), e.status.as_str()), (None, "blocks of code are not tangled by default"));
+    // The directory relative files are in.
+    run(&mut e, "tangle-dir");
+    assert_eq!(e.prompt.as_ref().map(|p| p.question()), Some("Tangle directory: "));
+    typing(&mut e, "~/src/calc");
+    keys(&mut e, &["Enter"]);
+    assert_eq!((e.doc.meta("tangle-dir"), e.status.as_str()), (Some("~/src/calc"), "blocks of code are tangled in ~/src/calc"));
+    run(&mut e, "tangle-dir");
+    assert_eq!(e.prompt.as_ref().and_then(|p| p.choice()), Some("~/src/calc"));
+    keys(&mut e, &["Ctrl+Enter"]);
+    assert_eq!((e.doc.meta("tangle-dir"), e.status.as_str()), (None, "blocks of code are tangled next to the document"));
+}
+
+#[test]
 fn the_source_shows_the_metadata() {
     let mut e = editor("<meta creation=\"2026\"/>\na <b>b</b>\n");
     assert!(!e.modified());
