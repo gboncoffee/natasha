@@ -230,8 +230,10 @@ impl LinkTarget {
 /// patterns (`P*`) and type expressions (`T*`).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Node {
-    /// Document root: an ordered list of items.
-    Doc(Vec<NodeId>),
+    /// Document root: an ordered list of items, and those of them whose code
+    /// is closed (only their result shows; written `<pre closed>`). The
+    /// closed ones are not children: they name items.
+    Doc { items: Vec<NodeId>, closed: Vec<NodeId> },
 
     // ---- items ----
     LetItem(Binding),
@@ -287,6 +289,11 @@ pub enum Node {
 }
 
 impl Node {
+    /// A document of `items`, with their code open.
+    pub fn doc(items: Vec<NodeId>) -> Node {
+        Node::Doc { items, closed: vec![] }
+    }
+
     /// Direct children, in source order.
     pub fn children(&self) -> Vec<NodeId> {
         let mut out = Vec::new();
@@ -295,7 +302,7 @@ impl Node {
             out.push(b.value);
         };
         match self {
-            Node::Doc(items) => out.extend(items),
+            Node::Doc { items, .. } => out.extend(items),
             Node::TextItem(t) => out.extend(&t.embeds),
             Node::LetItem(b) => binding(b, &mut out),
             Node::TypeItem(d) => {
@@ -447,9 +454,33 @@ impl Graph {
     /// Items of a document root.
     pub fn items(&self, doc: NodeId) -> &[NodeId] {
         match self.get(doc) {
-            Node::Doc(items) => items,
+            Node::Doc { items, .. } => items,
             other => panic!("node is not a document: {other:?}"),
         }
+    }
+
+    /// The items of the document whose code is closed.
+    pub fn closed(&self, doc: NodeId) -> &[NodeId] {
+        match self.get(doc) {
+            Node::Doc { closed, .. } => closed,
+            other => panic!("node is not a document: {other:?}"),
+        }
+    }
+
+    /// The document `doc` with other items, its closed ones kept (those
+    /// still in it).
+    pub fn with_items(&self, doc: NodeId, items: Vec<NodeId>) -> Node {
+        let closed = self.closed(doc).iter().copied().filter(|c| items.contains(c)).collect();
+        Node::Doc { items, closed }
+    }
+
+    /// Edit closing (or opening) the code of `item` of the document.
+    pub fn set_closed(&self, doc: NodeId, item: NodeId, closed: bool) -> Edit {
+        let mut now: Vec<NodeId> = self.closed(doc).iter().copied().filter(|c| *c != item).collect();
+        if closed {
+            now.push(item);
+        }
+        Edit::Replace { id: doc, node: Node::Doc { items: self.items(doc).to_vec(), closed: now } }
     }
 
     /// The top-level item (cell) containing `id`, if `id` is inside `doc`.
@@ -481,14 +512,14 @@ impl Graph {
     pub fn insert_item(&self, doc: NodeId, index: usize, item: NodeId) -> Edit {
         let mut items = self.items(doc).to_vec();
         items.insert(index.min(items.len()), item);
-        Edit::Replace { id: doc, node: Node::Doc(items) }
+        Edit::Replace { id: doc, node: self.with_items(doc, items) }
     }
 
     /// Edit removing the item at `index` from the document.
     pub fn remove_item(&self, doc: NodeId, index: usize) -> Edit {
         let mut items = self.items(doc).to_vec();
         items.remove(index);
-        Edit::Replace { id: doc, node: Node::Doc(items) }
+        Edit::Replace { id: doc, node: self.with_items(doc, items) }
     }
 
     /// Edit moving the content of the detached node `source` into `target`,
@@ -507,7 +538,7 @@ mod tests {
         let mut g = Graph::new();
         let one = g.add(Node::Int(1));
         let item = g.add(Node::ExprItem(one));
-        let doc = g.add(Node::Doc(vec![item]));
+        let doc = g.add(Node::doc(vec![item]));
         assert_eq!(g.cell_of(doc, one), Some(item));
 
         let two = g.add(Node::Int(2));
@@ -523,7 +554,7 @@ mod tests {
     #[test]
     fn insert_and_remove_items() {
         let mut g = Graph::new();
-        let doc = g.add(Node::Doc(vec![]));
+        let doc = g.add(Node::doc(vec![]));
         let u = g.add(Node::Unit);
         let item = g.add(Node::ExprItem(u));
         let e = g.insert_item(doc, 0, item);

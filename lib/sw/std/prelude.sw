@@ -52,6 +52,7 @@ let prompt = builtin.prompt;
 let submit = builtin.submit;
 let cancel = builtin.cancel;
 let new_document = builtin.new_document;
+let open_document = builtin.open_document;
 let link_here = builtin.link_here;
 let make_link = builtin.make_link;
 let toggle_check = builtin.toggle_check;

@@ -348,7 +348,7 @@ pub fn enclosing_call(g: &Graph, mut node: NodeId) -> Option<(NodeId, NodeId)> {
         let parent = g.parent(node)?;
         match g.get(parent) {
             Node::Call(f, _) if *f != node => return Some((parent, node)),
-            n if n.is_item() || matches!(n, Node::Doc(_)) => return None,
+            n if n.is_item() || matches!(n, Node::Doc { .. }) => return None,
             _ => node = parent,
         }
     }

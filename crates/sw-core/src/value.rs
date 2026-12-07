@@ -154,7 +154,7 @@ impl fmt::Display for Motion {
 pub enum Action {
     /// Run a shell command. Its output (standard output and error) is
     /// written to the file, if any, as it comes (path made absolute like
-    /// `WriteFile`'s; `mem:` files are anonymous, in memory); without one its
+    /// `WriteFile`'s); without one its
     /// last line shows in the status bar.
     Command(Rc<str>, Option<Rc<str>>),
     /// Render the document with a backend (a function `List<Content> ->
@@ -228,6 +228,10 @@ pub enum Action {
     Cancel,
     /// Start a new anonymous document (`~/sw/<time>.sw`), entering it.
     NewDocument,
+    /// Enter a document by its name (`open_document`): a path, or a name
+    /// looked for in `~/sw` and then in the library directory, found when the
+    /// action runs (see `docs::find_document`).
+    OpenDocument(Rc<str>),
     /// Copy the link target of the place of the main cursor to the clipboard.
     LinkHere,
     /// Check or uncheck the checklist item at a place of the text (the main
@@ -245,7 +249,7 @@ pub enum Action {
     Cut,
     Paste,
     /// Give the document being edited another name: where it is saved, and
-    /// where its relative names are found (absolute, or with a protocol).
+    /// where its relative names are found (absolute).
     Rename(Rc<std::path::Path>),
     /// Edit a document (a file, absolute) in a new window.
     OpenWindow(Rc<std::path::Path>),
@@ -697,6 +701,7 @@ impl fmt::Display for Action {
             Action::Submit => "submit",
             Action::Cancel => "cancel",
             Action::NewDocument => "new_document",
+            Action::OpenDocument(n) => return write!(f, "open_document({})", sw_syntax::escape_str(n)),
             Action::LinkHere => "link_here",
             Action::ToggleCheck(_) => "toggle_check",
             Action::MakeLink(t) => return write!(f, "make_link({})", sw_syntax::escape_str(t)),

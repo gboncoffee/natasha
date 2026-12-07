@@ -71,10 +71,10 @@ let output_document = fn(cmd, log)
   )
 end;
 </pre>
-The action of running a shell command and showing its output, live, in a new window: an anonymous document (in memory, never saved unless written somewhere), that can run the command again.
+The action of running a shell command and showing its output, live, in a new window: a document in a temporary directory (builtin.temp_dir()), that can run the command again.
 <pre>
 let run = fn(cmd)
-  let base = "mem:run/" ++ slug(cmd) in
+  let base = builtin.temp_dir() ++ "/run/" ++ slug(cmd) in
   let log = base ++ ".log" in
   let doc = base ++ ".sw" in
   builtin.seq(

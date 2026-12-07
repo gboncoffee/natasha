@@ -68,6 +68,7 @@ let keys = [
   key("Shift+Insert", paste()),
   key("Alt+Left", return()),
   key("Ctrl+T", new_document()),
+  key("Ctrl+O", prompt("Open: ", open_document)),
   key("Ctrl+R", prompt("Name: ", rename)),
   key("Ctrl+Shift+L", link_here()),
   key("Ctrl+K", prompt("Link to: ", make_link))

@@ -1,17 +1,17 @@
-//! The user's documents. The program always starts at `~/first.sw`; other
-//! documents live in `~/sw`: an *anonymous* document is named after the time
+//! The user's documents, all in `~/sw`. The program always starts at
+//! `~/sw/first.sw` (called `first`); an *anonymous* document is named after the time
 //! it was created (`~/sw/20261206-143005.sw`) until it is given a name
 //! (`~/sw/notes.sw`, called `notes`).
 //!
 //! A *link target* names a document and a place in it:
 //!
-//! * `notes`: the start of `notes`; `first`: the start of `~/first.sw`;
+//! * `notes`: the start of `notes`;
 //! * `notes#ideas`: the anchor `ideas` (`anchor("ideas")`) of `notes`;
 //! * `notes@3`: its cell 3 (counting from 0: a block's code or a text);
 //! * `notes@3.120`: character 120 of the text of its cell 3.
 //!
 //! Without a document (`#ideas`, `@3.5`) it is the document of the link.
-//! Paths (`./x`, `/a/b.sw`, `mem:x`) name documents too.
+//! Paths (`./x`, `/a/b.sw`, `~/x.sw`) name documents too.
 
 use std::path::{Path, PathBuf};
 
@@ -24,12 +24,12 @@ pub fn home() -> PathBuf {
         .map_or_else(|| PathBuf::from("."), PathBuf::from)
 }
 
-/// The document the program starts at.
+/// The document the program starts at, `first`.
 pub fn first() -> PathBuf {
-    home().join("first.sw")
+    docs_dir().join("first.sw")
 }
 
-/// Where the documents other than the first live.
+/// Where the documents live.
 pub fn docs_dir() -> PathBuf {
     home().join("sw")
 }
@@ -67,16 +67,12 @@ pub fn anonymous_name() -> PathBuf {
 /// Whether `name` (as written in a link) is a path rather than a name of a
 /// document of `~/sw`.
 fn is_path(name: &str) -> bool {
-    name.starts_with('/') || name.starts_with("./") || name.starts_with("../") || name.starts_with("~/") || files::protocol(Path::new(name)).is_some()
+    name.starts_with('/') || name.starts_with("./") || name.starts_with("../") || name.starts_with("~/")
 }
 
-/// The file of a document named `name`: `first` is `~/first.sw`, a plain
-/// name is in `~/sw` (`.sw` added), a path is resolved against `base` (the
+/// The file of a document named `name`: a plain name is in `~/sw` (`.sw` added), a path is resolved against `base` (the
 /// directory of the document naming it).
 pub fn doc_path(name: &str, base: Option<&Path>) -> PathBuf {
-    if name == "first" {
-        return first();
-    }
     if let Some(rest) = name.strip_prefix("~/") {
         return home().join(rest);
     }
@@ -87,13 +83,32 @@ pub fn doc_path(name: &str, base: Option<&Path>) -> PathBuf {
     docs_dir().join(file)
 }
 
-/// How a document's file is named in links and shown: `first`, a name of
-/// `~/sw` (`notes`), or its path.
-pub fn short_name(path: &Path) -> String {
-    let same = |a: &Path, b: &Path| a == b || std::fs::canonicalize(a).ok().is_some_and(|a| std::fs::canonicalize(b).ok().as_deref() == Some(&*a));
-    if same(path, &first()) {
-        return "first".into();
+/// The file of the document `name` that `open_document` opens: paths are
+/// `doc_path`'s, relative ones against `cwd` (`.sw` added to a path
+/// without an extension); a plain name (`notes`, `projects/today`) is looked
+/// for in `~/sw`, then in `cwd` (the working directory), then in the library
+/// directory (`std/list`), and found in none it is a new document of `~/sw`.
+pub fn find_document(name: &str, cwd: Option<&Path>) -> PathBuf {
+    let own = doc_path(name, cwd);
+    if name.starts_with("~/") || is_path(name) {
+        // As `import` does, `.sw` is added when the name does not end with it
+        // (`./notes/today` is `./notes/today.sw`), unless it names a file.
+        if own.extension().is_some() || files::exists(&own) {
+            return own;
+        }
+        let mut sw = own.into_os_string();
+        sw.push(".sw");
+        return sw.into();
     }
+    let file = if name.ends_with(".sw") { name.to_string() } else { format!("{name}.sw") };
+    let here = cwd.map(|d| files::resolve(Some(d), &file));
+    let lib = crate::module::lib_dir().join(&file);
+    [Some(own.clone()), here, Some(lib)].into_iter().flatten().find(|p| files::exists(p)).unwrap_or(own)
+}
+
+/// How a document's file is named in links and shown: a name of `~/sw`
+/// (`notes`, `first`), or its path.
+pub fn short_name(path: &Path) -> String {
     let dir = docs_dir();
     let rel = path.strip_prefix(&dir).ok().map(Path::to_path_buf).or_else(|| {
         let canon = std::fs::canonicalize(path).ok()?;
@@ -107,7 +122,7 @@ pub fn short_name(path: &Path) -> String {
 
 /// Whether a document's file is one of `~/sw` (anonymous or named).
 pub fn in_docs_dir(path: &Path) -> bool {
-    !is_path(&short_name(path)) && short_name(path) != "first"
+    !is_path(&short_name(path))
 }
 
 /// A place in a document.
@@ -197,14 +212,14 @@ mod tests {
     #[test]
     fn names() {
         let home = home();
-        assert_eq!(doc_path("first", None), home.join("first.sw"));
+        assert_eq!(doc_path("first", None), home.join("sw/first.sw"));
         assert_eq!(doc_path("notes", None), home.join("sw/notes.sw"));
         assert_eq!(doc_path("a/b.sw", None), home.join("sw/a/b.sw"));
         assert_eq!(doc_path("./x.sw", Some(Path::new("/d"))), PathBuf::from("/d/x.sw"));
-        assert_eq!(doc_path("mem:x", None), PathBuf::from("mem:x"));
         assert_eq!(short_name(&home.join("sw/notes.sw")), "notes");
-        assert_eq!(short_name(&home.join("first.sw")), "first");
+        assert_eq!(short_name(&home.join("sw/first.sw")), "first");
         assert_eq!(short_name(Path::new("/elsewhere/x.sw")), "/elsewhere/x.sw");
         assert!(in_docs_dir(&home.join("sw/notes.sw")) && !in_docs_dir(&home.join("first.sw")));
+        assert_eq!(first(), home.join("sw/first.sw"));
     }
 }

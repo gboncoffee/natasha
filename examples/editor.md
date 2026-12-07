@@ -26,7 +26,7 @@ Buttons, like keys, come from the document. This one runs a shell command; its o
 
 ## Buttons in the text, windows and live output
 
-Buttons can also sit inside the text, where they are written: \[say hello\]. A command can write its output to a file as it runs (command("ls", "mem:ls"): the second argument is the file, here an anonymous one, kept in memory), and a cell reading that file follows it live; std/ui builds on that: \[run ls -la in a window\] opens a new window with a document showing the output while it arrives. \[Open hello.sw in a window\] does the same with any document. The mouse selects by dragging, double clicks select words; Ctrl+C, Ctrl+X and Ctrl+V copy, cut and paste, Ctrl with the arrows moves by words.
+Buttons can also sit inside the text, where they are written: \[say hello\]. A command can write its output to a file as it runs (command("ls", "./ls.log"): the second argument is the file), and a cell reading that file follows it live; std/ui builds on that: \[run ls -la in a window\] opens a new window with a document showing the output while it arrives. \[Open hello.sw in a window\] does the same with any document. The mouse selects by dragging, double clicks select words; Ctrl+C, Ctrl+X and Ctrl+V copy, cut and paste, Ctrl with the arrows moves by words.
 
 ## Exporting
 

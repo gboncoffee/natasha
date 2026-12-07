@@ -12,7 +12,8 @@
 //!   checklist items starting with `<input type="checkbox"/>` (`checked`
 //!   when done). Spaces and line breaks between the tags of a list are not
 //!   text;
-//! - `<pre>` and `</pre>`, each alone on a line, around a block of code.
+//! - `<pre>` and `</pre>`, each alone on a line, around a block of code;
+//!   `<pre closed>` holds code shown closed (only its result).
 //!
 //! A tag that is not one of these, or a span not closed on its line, is
 //! text. The text between two blocks of code is one item, a [`RichText`]:
@@ -123,9 +124,19 @@ fn heading(name: &str) -> Option<u8> {
     (1..=6).contains(&l).then_some(l)
 }
 
-/// Whether a line opens a block of code, or closes it.
-fn is_pre(line: &str, close: bool) -> bool {
-    line.trim_end() == if close { "</pre>" } else { "<pre>" }
+/// Whether a line closes a block of code.
+fn is_pre_end(line: &str) -> bool {
+    line.trim_end() == "</pre>"
+}
+
+/// Whether a line opens a block of code, and whether its code is closed
+/// (`<pre closed>`).
+fn pre_start(line: &str) -> Option<bool> {
+    match line.trim_end() {
+        "<pre>" => Some(false),
+        "<pre closed>" => Some(true),
+        _ => None,
+    }
 }
 
 /// Where the code starting at `start` ends: its closing `</code>` (string
@@ -380,8 +391,15 @@ fn append(t: &mut RichText, pieces: Vec<Piece>) {
 /// Parses a document: its items (cells) are the text between blocks of
 /// code ([`Node::TextItem`]), and the code.
 pub fn parse_document_items(g: &mut Graph, src: &str) -> Result<Vec<NodeId>, ParseError> {
+    parse_document_parts(g, src).map(|(items, _)| items)
+}
+
+/// Parses a document: its items, and those of them whose code is closed
+/// (in a `<pre closed>` block).
+pub fn parse_document_parts(g: &mut Graph, src: &str) -> Result<(Vec<NodeId>, Vec<NodeId>), ParseError> {
     let mut p = DocParser { src, i: 0, g };
     let mut items = vec![];
+    let mut closed = vec![];
     let mut cur: Option<RichText> = None;
     let flush = |cur: &mut Option<RichText>, items: &mut Vec<NodeId>, g: &mut Graph| {
         if let Some(t) = cur.take().filter(|t| !t.text.is_empty() || !t.marks.is_empty()) {
@@ -394,7 +412,7 @@ pub fn parse_document_items(g: &mut Graph, src: &str) -> Result<Vec<NodeId>, Par
     let mut pending = false;
     loop {
         let end = line_end(p.i);
-        if is_pre(&src[p.i..end], false) {
+        if let Some(is_closed) = pre_start(&src[p.i..end]) {
             // The line breaks around a block of code are the block's.
             flush(&mut cur, &mut items, p.g);
             pending = false;
@@ -405,13 +423,17 @@ pub fn parse_document_items(g: &mut Graph, src: &str) -> Result<Vec<NodeId>, Par
                     return Err(ParseError::at(src, p.i, "unterminated code block (missing a line with </pre>)"));
                 }
                 let e = line_end(j);
-                if is_pre(&src[j..e], true) {
+                if is_pre_end(&src[j..e]) {
                     break (j, e);
                 }
                 j = e + 1;
             };
             let g = &mut *p.g;
-            items.extend(code(src, body, &src[body..close.0], |s| crate::parse_items(g, s))?);
+            let block = code(src, body, &src[body..close.0], |s| crate::parse_items(g, s))?;
+            if is_closed {
+                closed.extend(&block);
+            }
+            items.extend(block);
             if close.1 + 1 >= len {
                 break;
             }
@@ -459,7 +481,7 @@ pub fn parse_document_items(g: &mut Graph, src: &str) -> Result<Vec<NodeId>, Par
         pending = true;
     }
     flush(&mut cur, &mut items, p.g);
-    Ok(items)
+    Ok((items, closed))
 }
 
 // ------------------------------------------------------------------ printing
@@ -661,6 +683,13 @@ pub fn markup_text(g: &Graph, item: NodeId) -> String {
 /// Prints the items of a document: text, and code in blocks (consecutive
 /// code items share one).
 pub fn print_document_items(g: &Graph, items: &[NodeId]) -> String {
+    print_document_parts(g, items, &[])
+}
+
+/// Prints the items of a document, those in `closed` in `<pre closed>`
+/// blocks (consecutive code items that are both open or both closed share
+/// a block).
+pub fn print_document_parts(g: &Graph, items: &[NodeId], closed: &[NodeId]) -> String {
     let mut parts = vec![];
     let mut k = 0;
     let mut last_code = false;
@@ -671,8 +700,9 @@ pub fn print_document_items(g: &Graph, items: &[NodeId]) -> String {
             k += 1;
             continue;
         }
-        let mut block = String::from("<pre>\n");
-        while k < items.len() && !matches!(g.get(items[k]), Node::TextItem(_)) {
+        let is_closed = closed.contains(&items[k]);
+        let mut block = String::from(if is_closed { "<pre closed>\n" } else { "<pre>\n" });
+        while k < items.len() && !matches!(g.get(items[k]), Node::TextItem(_)) && closed.contains(&items[k]) == is_closed {
             block.push_str(&printer::print_item(g, items[k]));
             block.push('\n');
             k += 1;

@@ -1,5 +1,4 @@
-//! The user's documents: `~/first.sw`, anonymous and named documents in
-//! `~/sw`, their metadata, and links between places of them. `$SW_HOME`
+//! The user's documents, in `~/sw`: `first`, anonymous and named documents, their metadata, and links between places of them. `$SW_HOME`
 //! stands for the home directory, a fresh one for this test binary.
 
 use std::path::PathBuf;
@@ -50,15 +49,15 @@ fn first(body: &str) -> Editor {
 #[test]
 fn the_first_document_is_new_until_saved() {
     let h = home();
-    assert_eq!(docs::first(), h.join("first.sw"));
+    assert_eq!(docs::first(), h.join("sw/first.sw"));
     let mut e = Editor::open_or_new(&docs::first()).unwrap();
     assert_eq!(e.short_name(), "first");
     // A new document has its creation time, but no file yet.
     assert!(e.engine.meta("creation").is_some());
-    assert!(!h.join("first.sw").exists());
+    assert!(!h.join("sw/first.sw").exists());
     typing(&mut e, "hello");
     keys(&mut e, &["Ctrl+S"]);
-    let saved = std::fs::read_to_string(h.join("first.sw")).unwrap();
+    let saved = std::fs::read_to_string(h.join("sw/first.sw")).unwrap();
     assert!(saved.starts_with("<meta creation=\"") && saved.contains(" modification=\"") && saved.ends_with("/>\nhello"), "{saved}");
     // Metadata is not text: not shown, not editable.
     assert!(!e.view().plain().contains("creation"));
@@ -170,4 +169,89 @@ fn links_are_made_from_the_cursor() {
     assert!(e.pointer("Left", 1, 0, link + 1, &NoLayout));
     assert_eq!(e.depth(), 0);
     assert_eq!(e.cursor(), Some(Pos::Text { node: e.engine.items()[0], at: sw_graph::text::At::new(6, 0) }));
+}
+
+#[test]
+fn documents_are_opened_by_name_from_sw_the_cwd_then_the_library() {
+    let h = home();
+    write_doc("opened", "an opened document\n");
+    let mut e = first("opening\n");
+    let open = |e: &mut Editor, name: &str| {
+        keys(e, &["Ctrl+O"]);
+        assert_eq!(e.prompt.as_ref().map(|p| &*p.question), Some("Open: "));
+        typing(e, name);
+        keys(e, &["Enter"]);
+        assert!(e.prompt.is_none());
+    };
+    // A document of ~/sw, by its name.
+    open(&mut e, "opened");
+    assert_eq!(e.depth(), 1);
+    assert_eq!(e.name.as_deref(), Some(&*h.join("sw/opened.sw")));
+    assert!(e.view().plain().starts_with("an opened document"));
+    keys(&mut e, &["Alt+Left"]);
+    assert_eq!(e.depth(), 0);
+    // Not in ~/sw: a module of the library directory.
+    open(&mut e, "std/option");
+    assert_eq!(e.name.as_deref(), Some(&*sw_core::module::lib_dir().join("std/option.sw")));
+    keys(&mut e, &["Alt+Left"]);
+    // A document of ~/sw with the same name comes first.
+    write_doc("std/option", "my own option\n");
+    open(&mut e, "std/option");
+    assert_eq!(e.name.as_deref(), Some(&*h.join("sw/std/option.sw")));
+    keys(&mut e, &["Alt+Left"]);
+    // In the working directory, before the library; not next to the
+    // document opening it.
+    let dir = h.join("cwd");
+    let other = h.join("elsewhere");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(other.join("from.sw"), "from elsewhere\n").unwrap();
+    std::fs::write(other.join("beside.sw"), "next to it\n").unwrap();
+    std::fs::write(dir.join("beside.sw"), "beside it\n").unwrap();
+    std::env::set_current_dir(&dir).unwrap();
+    let mut b = Editor::open_or_new(&other.join("from.sw")).unwrap();
+    open(&mut b, "beside");
+    assert_eq!(e_name(&b), dir.join("beside.sw"));
+    keys(&mut b, &["Alt+Left"]);
+    // In a subdirectory of it, by a plain name or by a relative path.
+    std::fs::create_dir_all(dir.join("sub")).unwrap();
+    std::fs::write(dir.join("sub/deep.sw"), "deep\n").unwrap();
+    for name in ["sub/deep", "./sub/deep", "./sub/deep.sw"] {
+        open(&mut b, name);
+        assert_eq!(e_name(&b), dir.join("sub/deep.sw"), "{name}");
+        assert!(b.view().plain().starts_with("deep"), "{name}");
+        keys(&mut b, &["Alt+Left"]);
+    }
+    // ~/sw still comes first.
+    write_doc("beside", "mine\n");
+    open(&mut b, "beside");
+    assert_eq!(e_name(&b), h.join("sw/beside.sw"));
+    // In none: a new document of ~/sw.
+    open(&mut e, "brand_new");
+    assert_eq!(e.name.as_deref(), Some(&*h.join("sw/brand_new.sw")));
+    assert!(!h.join("sw/brand_new.sw").exists());
+}
+
+fn e_name(e: &Editor) -> PathBuf {
+    let n = e.name.clone().unwrap();
+    std::fs::canonicalize(&n).unwrap_or(n)
+}
+
+#[test]
+fn closed_code_is_saved_with_the_document() {
+    let path = write_doc("closing", "text\n<pre>\nlet x = 1 + 2;\nshow_inline(x);\n</pre>\n");
+    let mut e = Editor::open_or_new(&path).unwrap();
+    let def = e.engine.items()[1];
+    e.run(&Action::Move(sw_core::value::Motion::To(Pos::Cell(def))), &NoLayout);
+    e.run(&Action::ToggleCode, &NoLayout);
+    assert_eq!(e.engine.closed(), [def]);
+    keys(&mut e, &["Ctrl+S"]);
+    let saved = std::fs::read_to_string(&path).unwrap();
+    assert!(saved.ends_with("text\n<pre closed>\nlet x = 1 + 2;\n</pre>\n<pre>\nshow_inline(x);\n</pre>\n"), "{saved}");
+    // Opened again, it is still closed.
+    let again = Editor::open_or_new(&path).unwrap();
+    assert_eq!(again.engine.closed(), [again.engine.items()[1]]);
+    // Undo opens it again.
+    e.run(&Action::Undo, &NoLayout);
+    assert!(e.engine.closed().is_empty());
 }

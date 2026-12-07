@@ -742,7 +742,7 @@ fn running_a_command_in_a_window_of_its_own() {
     assert!(e.click("Run", &NoLayout));
     assert_eq!(e.new_windows.len(), 1);
     let path = e.new_windows[0].clone();
-    assert!(path.to_string_lossy().starts_with("mem:run/"), "{path:?}");
+    assert!(path.starts_with(sw_core::files::temp_dir().join("run")), "{path:?}");
     let mut w = Editor::open_or_new(&path).unwrap();
     assert!(w.engine.diagnostics().is_empty(), "{:?}", w.engine.diagnostics());
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -757,24 +757,27 @@ fn running_a_command_in_a_window_of_its_own() {
 #[test]
 fn renaming_a_document_moves_where_it_lives() {
     let dir = std::env::temp_dir().join(format!("sw-editor-rename-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let other = dir.join("other");
+    std::fs::create_dir_all(&other).unwrap();
     let doc = dir.join("doc.sw");
-    std::fs::write(&doc, fenced("let fs = import \"std/fs\";\nbutton(\"Anon\", rename(\"mem:renamed/doc\"));\nbutton(\"Save\", save());\nfs.read_or(\"./note\", \"none\");\n")).unwrap();
-    std::fs::write(dir.join("note"), "on disk").unwrap();
+    let moved = other.join("doc.sw");
+    let src = format!("let fs = import \"std/fs\";\nbutton(\"Move\", rename({:?}));\nbutton(\"Save\", save());\nfs.read_or(\"./note\", \"none\");\n", moved.display().to_string());
+    std::fs::write(&doc, fenced(&src)).unwrap();
+    std::fs::write(dir.join("note"), "first note").unwrap();
     let mut e = Editor::open(&doc).unwrap();
-    assert!(e.engine.document().to_markdown().contains("on disk"));
-    assert!(e.click("Anon", &NoLayout));
-    assert_eq!(e.name.as_deref(), Some(std::path::Path::new("mem:renamed/doc")));
-    // Relative names are now next to the new name: in memory.
+    assert!(e.engine.document().to_markdown().contains("first note"));
+    assert!(e.click("Move", &NoLayout));
+    assert_eq!(e.name.as_deref(), Some(moved.as_path()));
+    // Relative names are now next to the new name.
     assert!(e.engine.document().to_markdown().contains("none"), "{}", e.engine.document().to_markdown());
-    sw_core::files::write(std::path::Path::new("mem:renamed/note"), b"in memory").unwrap();
+    std::fs::write(other.join("note"), "second note").unwrap();
     e.poll();
-    assert!(e.engine.document().to_markdown().contains("in memory"));
-    // Saving keeps it in memory; the file on disk is left alone.
+    assert!(e.engine.document().to_markdown().contains("second note"));
+    // Saved under its new name; the old file is left alone.
     let before = std::fs::read_to_string(&doc).unwrap();
     assert!(e.click("Save", &NoLayout));
     assert_eq!(std::fs::read_to_string(&doc).unwrap(), before);
-    assert_eq!(sw_core::files::read_text(std::path::Path::new("mem:renamed/doc")).unwrap(), e.engine.source());
+    assert_eq!(std::fs::read_to_string(&moved).unwrap(), e.engine.source());
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -1124,7 +1127,7 @@ fn code_shows_unless_hidden() {
     keys(&mut e, &["End", "Right"]);
     assert_eq!(e.structure.as_ref().map(|s| s.cell), Some(def));
     e.run(&Action::ToggleCode, &NoLayout);
-    assert_eq!(e.hidden_code, [def]);
+    assert_eq!(e.engine.closed(), [def]);
     e.run(&Action::NoCursor, &NoLayout);
     assert!(!code(&e).contains(&"let x = 1 + 2;".to_string()), "{:?}", code(&e));
     assert!(chips(&e).contains("let x"), "{}", chips(&e));
@@ -1138,7 +1141,7 @@ fn code_shows_unless_hidden() {
     e.run(&Action::Move(Motion::To(Pos::Cell(def))), &NoLayout);
     e.run(&Action::ToggleCode, &NoLayout);
     e.run(&Action::NoCursor, &NoLayout);
-    assert_eq!(e.hidden_code, [expr]);
+    assert_eq!(e.engine.closed(), [expr]);
     assert!(code(&e).contains(&"let x = 1 + 2;".to_string()), "{:?}", code(&e));
 }
 

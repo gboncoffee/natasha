@@ -592,7 +592,7 @@ impl App {
 fn main() -> eframe::Result {
     if std::env::args().len() > 1 {
         eprintln!(
-            "usage: sw-gui\n\nOpens ~/first.sw (in $SW_HOME instead of $HOME, when set). Other documents\nlive in ~/sw, and are reached from it by links."
+            "usage: sw-gui\n\nOpens ~/sw/first.sw (in $SW_HOME instead of $HOME, when set). The other\ndocuments live in ~/sw too, and are reached from it by links."
         );
         std::process::exit(2);
     }

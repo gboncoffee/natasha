@@ -197,7 +197,7 @@ impl Engine {
     /// An engine with an empty document.
     pub fn new() -> Engine {
         let mut graph = Graph::new();
-        let doc = graph.add(Node::Doc(vec![]));
+        let doc = graph.add(Node::doc(vec![]));
         Engine::with_graph(graph, doc)
     }
 
@@ -254,7 +254,7 @@ impl Engine {
     pub fn load_code_in(src: &str, base_dir: Option<PathBuf>) -> Result<Engine, ParseError> {
         let mut graph = Graph::new();
         let items = sw_syntax::parse_items(&mut graph, src)?;
-        let doc = graph.add(Node::Doc(items));
+        let doc = graph.add(Node::doc(items));
         Ok(Engine::with_graph_in(graph, doc, base_dir))
     }
 
@@ -365,7 +365,7 @@ impl Engine {
         loop {
             let p = self.graph.parent(cur)?;
             match self.graph.get(p) {
-                Node::TextItem(_) | Node::Doc(_) => return Some(cur),
+                Node::TextItem(_) | Node::Doc { .. } => return Some(cur),
                 _ => cur = p,
             }
         }
@@ -609,6 +609,20 @@ impl Engine {
         }
     }
 
+    /// The cells whose code is closed (only their result shows): saved with
+    /// the document, as `<pre closed>` blocks.
+    pub fn closed(&self) -> &[CellId] {
+        self.graph.closed(self.doc)
+    }
+
+    /// Closes (or opens) the code of a cell, as an edit of the document.
+    pub fn set_closed(&mut self, cell: CellId, closed: bool) {
+        if self.closed().contains(&cell) != closed {
+            let edit = self.graph.set_closed(self.doc, cell, closed);
+            self.apply(edit);
+        }
+    }
+
     /// Replaces the content of the item at `index`, keeping its identity.
     pub fn set_item(&mut self, index: usize, src: &str) -> Result<(), ParseError> {
         let cell = *self.items().get(index).ok_or_else(|| no_item(index))?;
@@ -625,7 +639,7 @@ impl Engine {
         let at = index.min(items.len());
         let n = new.len();
         items.splice(at..at, new);
-        self.apply(Edit::Replace { id: self.doc, node: Node::Doc(items) });
+        self.apply(Edit::Replace { id: self.doc, node: self.graph.with_items(self.doc, items) });
         Ok(n)
     }
 
@@ -634,7 +648,7 @@ impl Engine {
         let mut items = self.items().to_vec();
         let at = index.min(items.len());
         items.splice(at..at, cells.iter().copied());
-        self.apply(Edit::Replace { id: self.doc, node: Node::Doc(items) });
+        self.apply(Edit::Replace { id: self.doc, node: self.graph.with_items(self.doc, items) });
     }
 
     /// Adds detached nodes to the graph (parsing a template, building new

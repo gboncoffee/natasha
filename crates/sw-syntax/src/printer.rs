@@ -285,7 +285,7 @@ pub fn escape_str(text: &str) -> String {
 
 /// Prints a whole document (in the markup format).
 pub fn print_document(g: &Graph, doc: NodeId) -> String {
-    crate::markup::print_document_items(g, g.items(doc))
+    crate::markup::print_document_parts(g, g.items(doc), g.closed(doc))
 }
 
 /// Prints items as code, one after the other.
@@ -322,7 +322,7 @@ pub fn project_node(g: &Graph, id: NodeId) -> Projection {
 pub fn print_node(g: &Graph, id: NodeId) -> String {
     let p = Printer { g };
     let doc = match g.get(id) {
-        Node::Doc(_) => return print_document(g, id),
+        Node::Doc { .. } => return print_document(g, id),
         n if n.is_item() => return print_item(g, id),
         n if is_pattern(n) => p.pat(id),
         n if is_type(n) => p.ty(id),

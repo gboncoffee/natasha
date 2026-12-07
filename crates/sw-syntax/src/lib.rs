@@ -49,12 +49,12 @@ impl std::error::Error for ParseError {}
 /// Its metadata (see [`split_metadata`]) is skipped.
 pub fn parse_document(g: &mut Graph, src: &str) -> Result<NodeId, ParseError> {
     let (_, body, lines) = split_metadata(src);
-    let items = markup::parse_document_items(g, body).map_err(|mut e| {
+    let (items, closed) = markup::parse_document_parts(g, body).map_err(|mut e| {
         e.line += lines;
         e.offset += src.len() - body.len();
         e
     })?;
-    Ok(g.add(Node::Doc(items)))
+    Ok(g.add(Node::Doc { items, closed }))
 }
 
 /// The metadata of a document: the attributes of a `<meta/>` tag alone on
@@ -191,6 +191,25 @@ button("Say hello world", command("echo hello world", ""));
         let printed2 = print_document(&g2, doc2);
         assert_eq!(printed, printed2, "printing is not stable");
         printed
+    }
+
+    #[test]
+    fn closed_code_blocks() {
+        let src = "a\n<pre closed>\nlet x = 1;\n2;\n</pre>\nb\n<pre>\n3;\n</pre>\n";
+        assert_eq!(doc_roundtrip(src), src);
+        let mut g = Graph::new();
+        let doc = parse_document(&mut g, src).unwrap();
+        let items = g.items(doc);
+        assert_eq!(g.closed(doc), [items[1], items[2]]);
+        // Open and closed cells of one block are written in blocks of their own.
+        let mut g = Graph::new();
+        let doc = parse_document(&mut g, "<pre>\n1;\n2;\n3;\n</pre>\n").unwrap();
+        let two = g.items(doc)[1];
+        let edit = g.set_closed(doc, two, true);
+        g.apply(edit);
+        let printed = print_document(&g, doc);
+        assert_eq!(printed, "<pre>\n1;\n</pre>\n<pre closed>\n2;\n</pre>\n<pre>\n3;\n</pre>\n");
+        assert_eq!(doc_roundtrip(&printed), printed);
     }
 
     /// The cells of a document: what each one is, in short. Text is shown

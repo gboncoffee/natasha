@@ -126,8 +126,7 @@ pub struct Editor {
     pub structure: Option<StructView>,
     /// Index of the selected suggestion (see [`Editor::suggestions`]).
     suggestion: usize,
-    /// The document's name: where it is saved (see `sw_core::files`: a
-    /// name with a protocol, like `mem:notes`, picks where it lives).
+    /// The document's name: the file it is saved to.
     pub name: Option<PathBuf>,
     pub status: String,
     pub quit: bool,
@@ -147,9 +146,6 @@ pub struct Editor {
     pub copied: bool,
     /// Documents to open in new windows (`open_window`), taken by the host.
     pub new_windows: Vec<PathBuf>,
-    /// Cells of code whose code is hidden while they are not edited (only
-    /// their result shows, see `toggle_code`): by default, code shows.
-    pub hidden_code: Vec<CellId>,
     /// Marks of text whose markers are shown (the cursors are on them).
     reveal: Vec<(NodeId, usize)>,
     /// The line asked for in the status bar, while it is.
@@ -197,7 +193,6 @@ impl Editor {
             clipboard: String::new(),
             copied: false,
             new_windows: vec![],
-            hidden_code: vec![],
             reveal: vec![],
             prompt: None,
             jumps: vec![],
@@ -243,8 +238,6 @@ impl Editor {
     /// Recomputes the document and the view.
     fn refresh(&mut self) {
         self.engine.update();
-        let items = self.engine.items();
-        self.hidden_code.retain(|c| items.contains(c));
         self.reveal = self.revealed();
         self.rebuild_view();
     }
@@ -254,7 +247,7 @@ impl Editor {
             Some(Pos::Slot(s)) => Some(s),
             _ => None,
         };
-        self.view = build(&self.engine, self.source.as_ref(), self.structure.as_ref(), selected, &self.hidden_code, &self.reveal);
+        self.view = build(&self.engine, self.source.as_ref(), self.structure.as_ref(), selected, self.engine.closed(), &self.reveal);
     }
 
     /// Shows the markers of the markup the cursors are on, when that changed.
@@ -775,6 +768,13 @@ impl Editor {
             }
             Action::Cancel => return self.prompt.take().is_some(),
             Action::NewDocument => self.visit(&sw_core::docs::anonymous_name()),
+            Action::OpenDocument(name) => {
+                // Names are the user's, typed as in a shell: relative to the
+                // working directory, not to the document's.
+                let cwd = std::env::current_dir().ok();
+                let path = sw_core::docs::find_document(name, cwd.as_deref());
+                return self.goto(Some(&path), &sw_core::docs::Location::Start, layout);
+            }
             Action::LinkHere => return self.link_here(),
             Action::MakeLink(target) => return self.make_link(target),
             Action::ToggleCheck(at) => return self.toggle_check(*at),
@@ -1716,13 +1716,16 @@ impl Editor {
 
     /// Sets the cells of code whose code is hidden (only their result shows).
     pub fn set_hidden_code(&mut self, cells: Vec<CellId>) {
-        self.hidden_code = cells;
+        for c in self.engine.items().to_vec() {
+            self.engine.set_closed(c, cells.contains(&c));
+        }
         self.refresh();
         self.normalize();
     }
 
-    /// Hides the code of the cell under the cursor while it is not edited
-    /// (only its result shows), or shows it again.
+    /// Closes the code of the cell under the cursor while it is not edited
+    /// (only its result shows), or opens it again: an edit of the document,
+    /// saved with it (`<pre closed>`) and undone as any other.
     fn toggle_code(&mut self) -> bool {
         let cell = match (self.source.as_ref(), self.structure.as_ref()) {
             (Some(s), _) => Some(s.cell),
@@ -1733,12 +1736,8 @@ impl Editor {
             self.status = "there is no code here".into();
             return false;
         };
-        match self.hidden_code.iter().position(|c| *c == cell) {
-            Some(i) => {
-                self.hidden_code.remove(i);
-            }
-            None => self.hidden_code.push(cell),
-        }
+        let closed = self.engine.closed().contains(&cell);
+        self.engine.set_closed(cell, !closed);
         self.refresh();
         self.normalize();
         true
@@ -2738,8 +2737,8 @@ impl Editor {
         }
     }
 
-    /// Gives the document another name: it is saved there from now on (in
-    /// memory, for a `mem:` name), and its relative names are found next to it.
+    /// Gives the document another name: it is saved there from now on, and
+    /// its relative names are found next to it.
     fn rename(&mut self, name: &Path) {
         use sw_core::docs::{in_docs_dir, short_name};
         let old = self.name.clone();
@@ -2819,8 +2818,7 @@ impl Editor {
     }
 
     /// Runs a command in the background, writing its output to `path` as
-    /// it comes (an anonymous file, `mem:…`, stays in memory): what reads
-    /// the file follows it.
+    /// it comes: what reads the file follows it.
     fn command_to(&mut self, cmd: &str, path: &str) {
         use std::io::Read;
         let path = PathBuf::from(path);

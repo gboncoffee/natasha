@@ -51,6 +51,7 @@ builtins! {
     WriteFile => "write_file",
     Export => "export",
     Load => "load",
+    TempDir => "temp_dir",
     // ---- actions
     Command => "command",
     OpenWindow => "open_window",
@@ -60,6 +61,7 @@ builtins! {
     Submit => "submit",
     Cancel => "cancel",
     NewDocument => "new_document",
+    OpenDocument => "open_document",
     LinkHere => "link_here",
     ToggleCheck => "toggle_check",
     MakeLink => "make_link",
@@ -191,11 +193,12 @@ impl Builtin {
             Builtin::WriteFile => f(vec![c(Text), c(Text)], c(Action)),
             Builtin::Export => f(vec![c(Text), f(vec![list(c(Content))], c(Text))], c(Action)),
             Builtin::Load => f(vec![c(Text)], c(Doc)),
+            Builtin::TempDir => f(vec![], c(Text)),
             Builtin::Rich => f(vec![c(Inline)], list(c(Rich))),
             Builtin::Insert => f(vec![c(Text)], c(Action)),
             Builtin::Command => f(vec![c(Text), c(Text)], c(Action)),
             Builtin::OpenWindow => f(vec![c(Doc)], c(Action)),
-            Builtin::Rename | Builtin::Goto | Builtin::MakeLink => f(vec![c(Text)], c(Action)),
+            Builtin::Rename | Builtin::Goto | Builtin::MakeLink | Builtin::OpenDocument => f(vec![c(Text)], c(Action)),
             Builtin::Prompt => f(vec![c(Text), f(vec![c(Text)], c(Action))], c(Action)),
             Builtin::Anchor => f(vec![c(Text)], c(Inline)),
             Builtin::InlineButton => f(vec![c(Text), c(Action)], c(Inline)),
@@ -305,11 +308,19 @@ impl Builtin {
                 Ok(i) => Value::some(Value::Int(i)),
                 Err(_) => Value::none(),
             },
+            (Builtin::TempDir, []) => Value::text(&crate::files::temp_dir().to_string_lossy()),
             (Builtin::OpenWindow, [Value::Doc(p)]) => Value::Action(Rc::new(Action::OpenWindow(p.clone()))),
             (Builtin::MakeLink, [t]) => {
                 let t = text(t)?;
                 crate::docs::Target::parse(&t)?;
                 Value::Action(Rc::new(Action::MakeLink(t)))
+            }
+            (Builtin::OpenDocument, [name]) => {
+                let name = text(name)?;
+                if name.trim().is_empty() {
+                    return Err("`open_document` needs a name".into());
+                }
+                Value::Action(Rc::new(Action::OpenDocument(name.trim().into())))
             }
             (Builtin::Prompt, [q, k]) => Value::Action(Rc::new(Action::Prompt(text(q)?, Rc::new(crate::value::Callback(k.clone()))))),
             (Builtin::Anchor, [name]) => {

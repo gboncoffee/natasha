@@ -32,25 +32,31 @@ O *software* quer automatizar tudo, como 4 coisas.
 with key `F5` and a button "Say hello world" bound to running `echo hello world`.
 
 ```bash
-cargo run -p sw-gui                           # the WYSIWYG editor, at ~/first.sw
+cargo run -p sw-gui                           # the WYSIWYG editor, at ~/sw/first.sw
 cargo run -p sw-cli -- render examples/hello.sw
 cargo run -p sw-cli -- repl examples/hello.sw
 ```
 
 ## Your documents
 
-The window always opens **`~/first.sw`**, the first of your documents (a new
-one, until it is saved). The others live in **`~/sw`** and are reached from
-it by [links](#links) (`$SW_HOME` stands for the home directory when set):
+Your documents live in **`~/sw`**. The window always opens
+**`~/sw/first.sw`** (`first`), the first of them (a new one, until it is
+saved); the others are reached from it by [links](#links) (`$SW_HOME` stands for the home directory when set):
 
 * `new_document()` (`Ctrl+T`) starts an **anonymous** document, named after
   the time it was created (`~/sw/20261206-143005.sw`, written there when
   saved), and enters it; `return()` (`Alt+Left`) comes back.
+* `open_document(name)` (`Ctrl+O`, which asks `Open: ` in the status bar)
+  enters the document `name`, looked for in `~/sw` (`notes`), then in the
+  working directory, then in the library directory (`std/list`); found in
+  none, it is a new document of `~/sw`. A path (`./x`, `/a/b.sw`, `~/x.sw`)
+  is opened as it is, relative to the working directory (`.sw` added when
+  it has no extension), and `return()` comes back.
 * `rename(name)` gives the document a **name**: `prompt("Name: ", rename)`
   (`Ctrl+R`) asks for it in the status bar, and `ideas` makes it
   `~/sw/ideas.sw` (saved there, its old file in `~/sw` removed). A name that
   is taken is refused, and `first` keeps its name. A path (`./x`, `/a/b.sw`,
-  `mem:x`) names a document anywhere.
+  `~/x.sw`) names a document anywhere.
 * Every document records when it was created and last changed, as the
   metadata tag of the first line of its file:
 
@@ -78,7 +84,7 @@ Targets:
 
 | Target | Place |
 |---|---|
-| `notes` | the start of `~/sw/notes.sw` (`first`: `~/first.sw`) |
+| `notes` | the start of `~/sw/notes.sw` |
 | `notes#ideas` | the anchor `ideas` of `notes` |
 | `notes@3` | its cell 3 (counting from 0: the text between blocks of code is one cell, each item of a block another) |
 | `notes@3.120` | character 120 of the text of its cell 3 |
@@ -157,10 +163,11 @@ handler; the editor's names are not in scope.
   after the last one): typing there starts new text in that place. Between
   cells shown as blocks the gap is an empty line. Text left empty stays while
   the cursor is in it, and goes away when it leaves;
-* the document's `toggle_code()` action hides the code of the cell under the
+* the document's `toggle_code()` action closes the code of the cell under the
   cursor while it is not being edited (only its result shows, a chip for a
-  definition); used again, its code shows again. This lasts while the
-  document is open, it is not saved (`Ctrl+Shift+E` in the example);
+  definition); used again, it opens it again. It is an edit of the document,
+  undone as any other and saved with it: closed cells are written in a
+  `<pre closed>` block (`Ctrl+Shift+E` in the example);
 * there can be several cursors, each possibly selecting text; typing,
   deleting and moving apply to all of them, and one action undoes as one step;
 * if the cell holding the key bindings breaks, its last valid bindings stay
@@ -465,7 +472,9 @@ key("F5", command("date", ""));
   as it is written: `<code>1 + 1</code>` shows `2`; the keys, buttons and
   other items it makes are the document's, as from a block). `<pre>` and
   `</pre>`, each alone on a line, hold a block of code (any items:
-  definitions, keys, expressions shown as blocks). Code is written as it is,
+  definitions, keys, expressions shown as blocks); `<pre closed>` holds code
+  shown closed, only its result (see `toggle_code()`), so open and closed
+  cells next to each other are written in blocks of their own. Code is written as it is,
   `<` included, up to its closing tag.
 * The line breaks before and after a block of code are the block's.
 * The first line can be the document's metadata, a `<meta …/>` tag (see
@@ -561,6 +570,7 @@ actions when the user presses the key or button.
 | `goto` | `Text -> Action` (follow a link to a target, see [Links](#links)) |
 | `anchor` | `Text -> Inline` (a place links can go to, shown as nothing) |
 | `new_document`, `link_here` | `() -> Action` (see [Your documents](#your-documents) and [Links](#links)) |
+| `open_document` | `Text -> Action` (enter a document by name, from `~/sw`, the working directory or the library, see [Your documents](#your-documents)) |
 | `make_link` | `Text -> Action` (make the selected text a link to a target) |
 | `toggle_check` | `() -> Action` (check or uncheck the checklist item at the cursor; clicking an item's box does it too) |
 | `prompt` | `(Text, Text -> Action) -> Action` (ask for a line in the status bar) |
@@ -594,10 +604,12 @@ actions when the user presses the key or button.
 | `text_replace` | `(Text, Text, Text) -> Text` (every occurrence of the second replaced by the third) |
 | `read_file` | `Text -> Result<Text, Text>` (whole file, UTF-8) |
 | `write_file` | `(Text, Text) -> Action` (whole file, UTF-8) |
+| `temp_dir` | `() -> Text` (a directory for files that need not last, see [Names](#names)) |
 
 These are the functions of the virtual module `builtin`. The prelude gives
-every document all of them unqualified except `rich` and the last six, which
-the standard library wraps (`std/hypertext`, `std/text`, `std/fs`).
+every document all of them unqualified except `rich`, the text and file
+functions from `int_to_text` on, which the standard library wraps
+(`std/hypertext`, `std/text`, `std/fs`), and `temp_dir`.
 
 The rich text builtins are only typography: fonts, sizes, styles and colors
 (inner attributes win over outer ones). What text means is defined by
@@ -605,28 +617,18 @@ The rich text builtins are only typography: fonts, sizes, styles and colors
 `title(level, body)` (a paragraph of large bold text) and `code(text)`
 (monospace, colored, on a lifted background).
 
-### Names and backends
+### Names
 
-Documents, modules and files are identified by their **name**, a path, and
-the name decides where they live. As with Emacs' TRAMP, a name starting
-with `protocol:` belongs to the backend of that protocol; any other name is
-a file on disk:
+Documents, modules and files are identified by their **name**, a path on
+disk. Everything that reads, writes, saves, imports, loads or visits uses the
+name. `rename(path)` gives the document being edited another name: it is
+saved there from then on, and its relative names are found next to it.
 
-* `mem:notes`, `mem:run/ls.log`: **anonymous** files, in memory, shared by
-  every window, never written to disk;
-* `file:/etc/hosts`: a file on disk, explicitly.
-
-Everything that reads, writes, saves, imports, loads or visits uses the
-name, so naming something `mem:foo` is all it takes for it to have no
-counterpart on disk. Names with a protocol are absolute: in a document named
-`mem:a/doc.sw`, `./x` is `mem:a/x`. `rename(path)` gives the document being
-edited another name: it is saved there from then on, and its relative names
-are found next to it (`rename("mem:scratch")` detaches a document from its
-file). Backends for other protocols are added from Rust with
-`sw_core::files::register`.
-
-`command("make", "mem:build")` with a cell reading `mem:build` shows the
-build's output as it runs.
+`command("make", "./build.log")` with a cell reading `./build.log` shows the
+build's output as it runs. `temp_dir()` (`() -> Text`, in `builtin`) is a
+directory of the user for files that need not last (`$TMPDIR/sw-$USER`):
+`std/ui`'s `run` writes there the output of the commands it runs and the
+documents showing it.
 
 `read_file` runs while the document is evaluated, and the file becomes an
 input of the cell that read it, like a dependency: when the file changes on
@@ -794,7 +796,7 @@ prelude and a standard library (the editor itself is one), whole-file reading
 document-defined expansions (in prose too).
 
 Several windows can be open (`open_window`), each editing a document. The
-documents are the user's own, from `~/first.sw`, with links to places of
+documents are the user's own, from `~/sw/first.sw`, with links to places of
 them and their creation and modification times.
 
 Next: hover events, wrapping a
