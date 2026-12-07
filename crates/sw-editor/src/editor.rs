@@ -17,7 +17,7 @@ use crate::view::{Pos, View, build, revealed_marks};
 
 mod text;
 
-/// A line of text asked for in the status bar (`prompt`), with what it can
+/// A line of text asked for (`prompt`), with what it can
 /// be completed to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Prompt {
@@ -229,7 +229,7 @@ pub struct Editor {
     pub copied: bool,
     /// Marks whose markers are shown (the cursors are on them).
     reveal: Vec<usize>,
-    /// The line asked for in the status bar, while it is.
+    /// The line asked for, while it is.
     pub prompt: Option<Prompt>,
     /// Where the cursors were before each jump inside this document:
     /// `return()` goes back to them first.

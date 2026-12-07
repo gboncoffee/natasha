@@ -16,7 +16,7 @@ pub enum Motion {
     To(crate::view::Pos),
 }
 
-/// A line of text asked for in the status bar, and what it is for.
+/// A line of text asked for, and what it is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PromptKind {
     /// A document to open (`Open: `).
@@ -121,7 +121,7 @@ pub enum Action {
     MakeBlock(String),
     /// Add an anchor of a name at the cursor.
     AddAnchor(String),
-    /// Ask for a line of text in the status bar.
+    /// Ask for a line of text.
     Prompt(PromptKind),
     /// Run what the line asked for is for, with its selected match (the
     /// text as typed when none matches).

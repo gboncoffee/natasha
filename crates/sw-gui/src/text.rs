@@ -9,11 +9,11 @@ use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
-use eframe::egui::{self, Align2, Atom, Color32, CursorIcon, Painter, Pos2, Rect, Response, Sense, Shape, Ui, Vec2, pos2};
+use eframe::egui::{self, Align2, Atom, Color32, CursorIcon, Painter, Pos2, Rect, Response, Sense, Shape, Ui, Vec2, pos2, vec2};
 use sw_text::{FamilyId, FontStyle, FontSystem, Span, SpanStyle, TextLayout};
 
 use crate::atlas::Atlas;
-use crate::theme;
+use crate::theme::{self, palette};
 
 /// Look of a piece of the window's text.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -22,14 +22,13 @@ pub struct Look {
     pub points: f32,
     pub mono: bool,
     pub color: Color32,
-    pub background: Option<Color32>,
     pub underline: bool,
 }
 
 impl Look {
     /// The window's proportional text, in `color`.
     pub const fn new(color: Color32) -> Look {
-        Look { points: theme::UI_POINTS, mono: false, color, background: None, underline: false }
+        Look { points: theme::UI_POINTS, mono: false, color, underline: false }
     }
 
     pub const fn mono(self) -> Look {
@@ -40,17 +39,13 @@ impl Look {
         Look { points, ..self }
     }
 
-    pub const fn background(self, color: Color32) -> Look {
-        Look { background: Some(color), ..self }
-    }
-
     fn span_style(self, fonts: &FontSystem, ppp: f32) -> SpanStyle {
         let family = if self.mono { FamilyId::MONO } else { FamilyId::SANS };
         SpanStyle {
             font: FontStyle { family, bold: false, italic: false },
             size: fonts.px(self.points, ppp),
             color: self.color.to_srgba_unmultiplied(),
-            background: self.background.map(|c| c.to_srgba_unmultiplied()),
+            background: None,
             underline: self.underline,
             strike: false,
         }
@@ -73,9 +68,10 @@ fn snap(p: Pos2, ppp: f32) -> Pos2 {
     pos2((p.x * ppp).round() / ppp, (p.y * ppp).round() / ppp)
 }
 
-/// Size of a layout in points.
+/// Size of a layout in points, in whole pixels: a box that shrinks to its
+/// text gives it back at least the width it took.
 fn size(layout: &TextLayout, ppp: f32) -> Vec2 {
-    Vec2::new(layout.width, layout.height) / ppp
+    Vec2::new(layout.width.ceil(), layout.height.ceil()) / ppp
 }
 
 impl Text {
@@ -89,7 +85,7 @@ impl Text {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         (width.to_bits(), ppp.to_bits()).hash(&mut h);
         for (s, look) in spans {
-            (s, look.points.to_bits(), look.mono, look.color, look.background, look.underline).hash(&mut h);
+            (s, look.points.to_bits(), look.mono, look.color, look.underline).hash(&mut h);
         }
         let key = h.finish();
         if let Some(l) = self.shown.get(&key).or_else(|| self.last.get(&key)) {
@@ -98,7 +94,9 @@ impl Text {
             return l;
         }
         let spans: Vec<Span> = spans.iter().map(|&(text, look)| Span { text, style: look.span_style(&self.fonts, ppp) }).collect();
-        let max_width = if width.is_finite() { (width * ppp).floor() } else { f32::INFINITY };
+        // Rounded, not floored: text given back the width it took (see
+        // `size`) must not wrap again, a pixel narrower each frame.
+        let max_width = if width.is_finite() { (width * ppp).round() } else { f32::INFINITY };
         let layout = Rc::new(TextLayout::new(&mut self.fonts, &spans, max_width));
         self.shown.insert(key, layout.clone());
         layout
@@ -150,6 +148,25 @@ impl Text {
             ui.painter().extend(self.shapes(ui.ctx(), &layout, rect.min));
         }
         response
+    }
+
+    /// Rows of text one under the other, the `selected` one on a bar as wide
+    /// as `ui` (as the widest row, unless `ui` was given a width).
+    pub fn list(&mut self, ui: &mut Ui, rows: &[Vec<(String, Look)>], selected: Option<usize>) {
+        let bar = ui.painter().add(Shape::Noop);
+        let mut bar_rows = None;
+        for (i, row) in rows.iter().enumerate() {
+            let spans: Vec<(&str, Look)> = row.iter().map(|(s, look)| (s.as_str(), *look)).collect();
+            let response = self.label(ui, &spans);
+            if selected == Some(i) {
+                bar_rows = Some(response.rect.y_range());
+            }
+        }
+        if let Some(y) = bar_rows {
+            // A little wider than the text, into the margin around it.
+            let rect = Rect::from_x_y_ranges(ui.min_rect().x_range(), y).expand2(vec2(4.0, 0.0));
+            ui.painter().set(bar, Shape::rect_filled(rect, 2.0, palette::SELECTION));
+        }
     }
 
     /// An atom of a widget (the title or an item of a menu) showing `s` on

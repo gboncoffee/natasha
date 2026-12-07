@@ -91,7 +91,7 @@ fn anonymous_documents_are_named_by_prompt() {
     typing(&mut e, "anonymous");
     keys(&mut e, &["Ctrl+S"]);
     assert!(anon.exists());
-    // Ctrl+R asks for a name in the status bar: typing goes there.
+    // Ctrl+R asks for a name: typing goes there.
     keys(&mut e, &["Ctrl+R"]);
     assert_eq!(e.prompt.as_ref().map(|p| p.question()), Some("Name: "));
     typing(&mut e, "ideax");

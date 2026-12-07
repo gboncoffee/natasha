@@ -21,6 +21,9 @@ pub mod palette {
     pub const PURPLE: Color32 = Color32::from_rgb(0xc3, 0x97, 0xd8);
     /// Slightly lifted background for code and the source editor.
     pub const SURFACE: Color32 = Color32::from_rgb(0x14, 0x14, 0x14);
+    /// Background of the window's own parts (bars, panel, menus, prompt),
+    /// between the text's and the current line's.
+    pub const CHROME: Color32 = Color32::from_rgb(0x1d, 0x1d, 0x1d);
 }
 
 use palette::*;
@@ -36,10 +39,25 @@ pub const UI_POINTS: f32 = 10.0;
 /// Size of the labels of blocks of code (their language and file).
 pub const LABEL_POINTS: f32 = 8.0;
 
-/// Installs the color scheme.
+/// Height of the items of menus, in points.
+pub const MENU_ITEM_HEIGHT: f32 = 20.0;
+
+/// Widest the box of a prompt gets, in points.
+pub const PROMPT_WIDTH: f32 = 560.0;
+
+/// Installs the color scheme and the spacing of the window's parts.
 pub fn install(ctx: &egui::Context) {
     ctx.set_theme(Theme::Dark);
     ctx.set_visuals_of(Theme::Dark, visuals());
+    ctx.style_mut_of(Theme::Dark, |style| {
+        // Lines of the window's text follow one another as closely as the
+        // lines of one paragraph: no space between rows, rows no taller
+        // than a line (the document spaces its blocks itself).
+        let s = &mut style.spacing;
+        s.item_spacing.y = 0.0;
+        s.interact_size.y = 16.0;
+        s.button_padding.y = 2.0;
+    });
 }
 
 fn visuals() -> Visuals {
@@ -51,8 +69,9 @@ fn visuals() -> Visuals {
     v.extreme_bg_color = SURFACE;
     v.warn_fg_color = ORANGE;
     v.error_fg_color = RED;
-    v.window_fill = BACKGROUND;
-    v.panel_fill = BACKGROUND;
+    // The document is drawn on `BACKGROUND` (see `CentralPanel` in main.rs).
+    v.window_fill = CHROME;
+    v.panel_fill = CHROME;
     v.window_stroke = Stroke::new(1.0, SELECTION);
     v.window_shadow = Shadow::NONE;
     v.popup_shadow = Shadow::NONE;

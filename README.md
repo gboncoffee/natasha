@@ -105,11 +105,11 @@ for the home directory when set):
 * `Ctrl+T` starts an **anonymous** document, named after the time it was
   created (`~/sw/20261206-143005.sw`, written there when saved), and enters
   it; `Alt+Left` comes back.
-* `Ctrl+O` asks `Open: ` in the status bar and enters the document of that
-  name, looked for in `~/sw` (`notes`), then in the working directory; found
-  in neither, it is a new document of `~/sw`. A path (`./x`, `/a/b.sw`,
-  `~/x.sw`) is opened as it is, relative to the working directory (`.sw`
-  added when it has no extension).
+* `Ctrl+O` asks `Open: ` and enters the document of that name, looked for in
+  `~/sw` (`notes`), then in the working directory; found in neither, it is a
+  new document of `~/sw`. A path (`./x`, `/a/b.sw`, `~/x.sw`) is opened as it
+  is, relative to the working directory (`.sw` added when it has no
+  extension).
 * `Ctrl+R` asks for a **name**: `ideas` makes the document `~/sw/ideas.sw`
   (saved there, its old file in `~/sw` removed). A name that is taken is
   refused, and `first` keeps its name. A path names a document anywhere.
@@ -120,10 +120,11 @@ for the home directory when set):
 * `creation` is set when a document is created, and `modification` when it
   is saved with its text or other metadata changed; the status bar shows them.
 
-While a line is asked for in the status bar, typing, deleting and the
-horizontal motions edit it; `Enter` answers it and `Escape` drops it.
+A line is asked for in a box in the middle of the window, over the document.
+While it is, typing, deleting and the horizontal motions edit it; `Enter`
+answers it and `Escape` drops it.
 
-What it can be is offered above it, matched **fuzzily** as in a fuzzy finder
+What it can be is offered below it, matched **fuzzily** as in a fuzzy finder
 (`prtd` matches `projects/today`), the best match selected: the documents of
 `~/sw` to open (the last changed first) and, to link to, those documents and
 the places of this one (after `#`, the places of the document named before

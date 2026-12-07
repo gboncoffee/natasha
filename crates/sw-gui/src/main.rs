@@ -63,6 +63,8 @@ struct App {
     cache: HashMap<u64, Rc<TextLayout>>,
     last_cursor: Option<Pos>,
     drag: Option<Drag>,
+    /// Height of the box of the prompt at its tallest, while one is asked.
+    prompt_height: f32,
     /// The documents of `~/sw`, for backlinks; and when they were last read.
     index: Index,
     indexed: Instant,
@@ -354,10 +356,11 @@ impl App {
             };
             let next_is_item = view.blocks.get(i + 1).is_some_and(|b| is_item(b.kind));
             let near_gap = gap || view.blocks.get(i + 1).is_some_and(|b| b.kind == BlockKind::Gap);
+            // The space after a block (the window's style puts none between widgets).
             ui.add_space(match block.kind {
-                _ if near_gap => 1.0,
-                k if is_item(k) && next_is_item => 0.0,
-                _ => 12.0,
+                _ if near_gap => 5.0,
+                k if is_item(k) && next_is_item => 4.0,
+                _ => 16.0,
             });
             layouts.push(layout);
         }
@@ -409,15 +412,17 @@ impl App {
             return;
         }
         let selected = self.editor.suggestion_index().min(suggestions.len() - 1);
-        egui::Area::new(egui::Id::unique("suggestions")).fixed_pos(at).order(egui::Order::Foreground).show(ctx, |ui| {
+        egui::Area::new(egui::Id::unique("suggestions")).fixed_pos(at).order(egui::Order::Foreground).fade_in(false).show(ctx, |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
-                for (i, e) in suggestions.iter().enumerate() {
-                    let look = match i == selected {
-                        true => Look::new(palette::FOREGROUND).background(palette::SELECTION),
-                        false => Look::new(palette::COMMENT),
-                    };
-                    self.text.label(ui, &[(&format!("\\{}   {}", e.name, e.kind), look.mono())]);
-                }
+                let rows: Vec<Vec<(String, Look)>> = suggestions
+                    .iter()
+                    .enumerate()
+                    .map(|(i, e)| {
+                        let color = if i == selected { palette::FOREGROUND } else { palette::COMMENT };
+                        vec![(format!("\\{}   {}", e.name, e.kind), Look::new(color).mono())]
+                    })
+                    .collect();
+                self.text.list(ui, &rows, Some(selected));
             });
         });
     }
@@ -430,12 +435,9 @@ impl App {
         const SHOWN: usize = 8;
         let n = p.matches.len();
         let first = p.selected.saturating_sub(SHOWN - 1).min(n.saturating_sub(SHOWN));
+        let mut rows = vec![];
         for (i, m) in p.matches.iter().enumerate().skip(first).take(SHOWN) {
             let selected = i == p.selected;
-            let look = |color| match selected {
-                true => Look::new(color).background(palette::SELECTION),
-                false => Look::new(color),
-            };
             // Runs of the characters matched, and of the others.
             let mut runs: Vec<(String, Look)> = vec![];
             for (j, c) in m.text.chars().enumerate() {
@@ -446,7 +448,7 @@ impl App {
                 };
                 match runs.last_mut() {
                     Some((run, l)) if l.color == color => run.push(c),
-                    _ => runs.push((c.to_string(), look(color).mono())),
+                    _ => runs.push((c.to_string(), Look::new(color).mono())),
                 }
             }
             // A command shows its key and what it does.
@@ -455,11 +457,11 @@ impl App {
                 .flatten();
             if let Some((_, key, what)) = about {
                 let key = if key.is_empty() { String::new() } else { format!("{key}  ") };
-                runs.push((format!("   {key}{what}"), look(palette::COMMENT)));
+                runs.push((format!("   {key}{what}"), Look::new(palette::COMMENT)));
             }
-            let spans: Vec<(&str, Look)> = runs.iter().map(|(s, l)| (s.as_str(), *l)).collect();
-            text.label(ui, &spans);
+            rows.push(runs);
         }
+        text.list(ui, &rows, p.selected.checked_sub(first));
         if n > SHOWN {
             text.label(ui, &[(&format!("{} of {n}", p.selected + 1), Look::new(palette::COMMENT))]);
         }
@@ -477,6 +479,8 @@ impl App {
             egui::MenuBar::new().ui(ui, |ui| {
                 for (title, items) in MENUS {
                     ui.menu_button(text.atom(&ctx, title, Look::new(palette::FOREGROUND)), |ui| {
+                        // Items are things to click: a little taller than a line.
+                        ui.spacing_mut().interact_size.y = theme::MENU_ITEM_HEIGHT;
                         for (label, name) in *items {
                             if label.is_empty() {
                                 ui.separator();
@@ -517,15 +521,42 @@ impl App {
         self.handle_input(&ctx);
         self.menu_bar(ui);
 
-        if let Some(p) = &self.editor.prompt {
-            // The line asked for, with its caret.
-            let text = &mut self.text;
-            Panel::bottom("prompt").show(ui, |ui| {
-                Self::matches(text, ui, p);
-                let (before, after) = p.text.split_at(p.cursor);
-                let line = format!("{before}\u{258F}{after}");
-                text.label(ui, &[(p.question(), Look::new(palette::YELLOW)), (&line, Look::new(palette::FOREGROUND).mono())]);
-            });
+        match &self.editor.prompt {
+            Some(p) => {
+                // The line asked for, with its caret, and what it can be, in a
+                // box in the middle of the window. Its top stays where the
+                // box centers the most it held, so the line does not move as
+                // the matches change.
+                let text = &mut self.text;
+                let window = ctx.content_rect();
+                let width = theme::PROMPT_WIDTH.min(window.width() - 32.0);
+                let top = window.center().y - self.prompt_height / 2.0;
+                let shown = egui::Area::new(egui::Id::unique("prompt"))
+                    .order(egui::Order::Foreground)
+                    .fade_in(false)
+                    .pivot(Align2::CENTER_TOP)
+                    .fixed_pos(pos2(window.center().x, top))
+                    .show(&ctx, |ui| {
+                        egui::Frame::popup(ui.style()).show(ui, |ui| {
+                            ui.set_width(width);
+                            let (before, after) = p.text.split_at(p.cursor);
+                            let line = format!("{before}\u{258F}{after}");
+                            text.label(ui, &[(p.question(), Look::new(palette::YELLOW)), (&line, Look::new(palette::FOREGROUND).mono())]);
+                            if !p.matches.is_empty() {
+                                ui.separator();
+                                Self::matches(text, ui, p);
+                            }
+                        });
+                    });
+                // A box taller than before (first shown, or holding more)
+                // is laid out again at once, so it never shows misplaced.
+                let height = shown.response.rect.height();
+                if height > self.prompt_height {
+                    self.prompt_height = height;
+                    ctx.request_discard("the prompt's box grew");
+                }
+            }
+            None => self.prompt_height = 0.0,
         }
 
         Panel::bottom("status").show(ui, |ui| {
@@ -569,7 +600,9 @@ impl App {
             self.panel(ui);
         }
 
-        CentralPanel::default().show(ui, |ui| {
+        // The document, on the text's background, between the window's parts.
+        let frame = egui::Frame::central_panel(ui.style()).fill(palette::BACKGROUND);
+        CentralPanel::default().frame(frame).show(ui, |ui| {
             ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
                 ui.add_space(16.0);
                 self.document(ui);
@@ -699,6 +732,7 @@ fn main() -> eframe::Result {
                 cache: HashMap::new(),
                 last_cursor: None,
                 drag: None,
+                prompt_height: 0.0,
                 index: Index::docs(),
                 indexed: Instant::now(),
             }))
