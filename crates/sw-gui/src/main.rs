@@ -6,6 +6,7 @@
 //! documents that link to it, its links that lead nowhere, its tasks.
 
 mod atlas;
+mod text;
 mod theme;
 
 use std::collections::HashMap;
@@ -13,12 +14,13 @@ use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Align2, CentralPanel, Color32, Event, FontId, Panel, Rect, ScrollArea, Sense, Shape, Stroke, Vec2, pos2};
+use eframe::egui::{self, Align2, CentralPanel, Color32, Event, Panel, Rect, ScrollArea, Sense, Shape, Stroke, Vec2, pos2};
 use sw_editor::keys::key_event_name;
 use sw_doc::index::Index;
 use sw_doc::{docs, semantics, tangle};
 use sw_editor::{Action, BlockKind, Editor, Layout, Markup, Pos, View};
 use sw_text::{FamilyId, FontStyle, FontSystem, Span, SpanStyle, TextLayout};
+use text::{Look, Text};
 use theme::palette;
 
 /// Vertical motion and line bounds from the laid out blocks.
@@ -53,8 +55,8 @@ type Drag = (String, (usize, usize), (usize, usize));
 
 struct App {
     editor: Editor,
-    fonts: FontSystem,
-    atlas: atlas::Atlas,
+    /// Fonts and glyphs of the document and of the window's own text.
+    text: Text,
     /// Layouts of the last frame, one per view block.
     layouts: Vec<Rc<TextLayout>>,
     /// Layouts by block content, width and scale, reused across frames.
@@ -187,7 +189,7 @@ impl App {
             return l;
         }
         let (points, mono) = block_font(block.kind);
-        let size = self.fonts.px(points, ppp);
+        let size = self.text.fonts.px(points, ppp);
         let base_family = if mono { FamilyId::MONO } else { FamilyId::SANS };
         let base_color = match block.kind {
             BlockKind::Error => palette::RED,
@@ -230,7 +232,7 @@ impl App {
         } else {
             spans
         };
-        let layout = Rc::new(TextLayout::new(&mut self.fonts, &spans, width_px));
+        let layout = Rc::new(TextLayout::new(&mut self.text.fonts, &spans, width_px));
         next.insert(key, layout.clone());
         layout
     }
@@ -292,8 +294,9 @@ impl App {
                     Some(f) => format!("{lang} \u{2192} {f}"),
                     None => lang,
                 };
-                if !label.is_empty() {
-                    painter.text(rect.right_top() + Vec2::new(-6.0, 4.0), Align2::RIGHT_TOP, &label, FontId::monospace(10.0), palette::COMMENT);
+                if !label.is_empty() && ui.is_rect_visible(rect) {
+                    let look = Look::new(palette::COMMENT).mono().points(theme::LABEL_POINTS);
+                    self.text.paint_at(painter, rect.right_top() + Vec2::new(-6.0, 4.0), Align2::RIGHT_TOP, &[(&label, look)]);
                 }
             }
             if ui.is_rect_visible(rect) {
@@ -309,7 +312,7 @@ impl App {
                         painter.rect_filled(r, 0.0, palette::SELECTION);
                     }
                 }
-                let mesh = self.atlas.mesh(&self.fonts, ui.ctx(), &layout, origin, ppp);
+                let mesh = self.text.atlas.mesh(&self.text.fonts, ui.ctx(), &layout, origin, ppp);
                 ui.painter().add(Shape::mesh(mesh));
                 for d in &layout.decorations {
                     let [x0, y0, x1, y1] = d.rect;
@@ -358,7 +361,6 @@ impl App {
             });
             layouts.push(layout);
         }
-        self.atlas.upload(ui.ctx());
         if let Some(at) = popup_at {
             self.suggestions(ui.ctx(), at);
         }
@@ -401,7 +403,7 @@ impl App {
 impl App {
     /// The expansions offered for what is typed at the main cursor, the
     /// selected one highlighted.
-    fn suggestions(&self, ctx: &egui::Context, at: egui::Pos2) {
+    fn suggestions(&mut self, ctx: &egui::Context, at: egui::Pos2) {
         let suggestions = self.editor.suggestions();
         if suggestions.is_empty() {
             return;
@@ -410,9 +412,11 @@ impl App {
         egui::Area::new(egui::Id::unique("suggestions")).fixed_pos(at).order(egui::Order::Foreground).show(ctx, |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 for (i, e) in suggestions.iter().enumerate() {
-                    let text = egui::RichText::new(format!("\\{}   {}", e.name, e.kind)).monospace();
-                    let text = if i == selected { text.color(palette::FOREGROUND).background_color(palette::SELECTION) } else { text.color(palette::COMMENT) };
-                    ui.label(text);
+                    let look = match i == selected {
+                        true => Look::new(palette::FOREGROUND).background(palette::SELECTION),
+                        false => Look::new(palette::COMMENT),
+                    };
+                    self.text.label(ui, &[(&format!("\\{}   {}", e.name, e.kind), look.mono())]);
                 }
             });
         });
@@ -422,43 +426,42 @@ impl App {
 impl App {
     /// What the line asked for can be: a few of its matches around the
     /// selected one, the characters matched highlighted.
-    fn matches(ui: &mut egui::Ui, p: &sw_editor::Prompt) {
+    fn matches(text: &mut Text, ui: &mut egui::Ui, p: &sw_editor::Prompt) {
         const SHOWN: usize = 8;
         let n = p.matches.len();
         let first = p.selected.saturating_sub(SHOWN - 1).min(n.saturating_sub(SHOWN));
         for (i, m) in p.matches.iter().enumerate().skip(first).take(SHOWN) {
             let selected = i == p.selected;
-            let mut job = egui::text::LayoutJob::default();
-            let font = FontId::monospace(14.0);
-            let background = if selected { palette::SELECTION } else { egui::Color32::TRANSPARENT };
+            let look = |color| match selected {
+                true => Look::new(color).background(palette::SELECTION),
+                false => Look::new(color),
+            };
+            // Runs of the characters matched, and of the others.
+            let mut runs: Vec<(String, Look)> = vec![];
             for (j, c) in m.text.chars().enumerate() {
                 let color = match (m.positions.contains(&j), selected) {
                     (true, _) => palette::YELLOW,
                     (false, true) => palette::FOREGROUND,
                     (false, false) => palette::COMMENT,
                 };
-                let format = egui::TextFormat { font_id: font.clone(), color, background, ..Default::default() };
-                job.append(&c.to_string(), 0.0, format);
+                match runs.last_mut() {
+                    Some((run, l)) if l.color == color => run.push(c),
+                    _ => runs.push((c.to_string(), look(color).mono())),
+                }
             }
             // A command shows its key and what it does.
             let about = (p.kind == sw_editor::PromptKind::Command)
                 .then(|| sw_editor::keys::COMMANDS.iter().find(|(c, _, _)| *c == m.text))
                 .flatten();
-            match about {
-                Some((_, key, what)) => {
-                    ui.horizontal(|ui| {
-                        ui.label(job);
-                        let key = if key.is_empty() { String::new() } else { format!("{key}  ") };
-                        ui.colored_label(palette::COMMENT, format!("{key}{what}"));
-                    });
-                }
-                None => {
-                    ui.label(job);
-                }
+            if let Some((_, key, what)) = about {
+                let key = if key.is_empty() { String::new() } else { format!("{key}  ") };
+                runs.push((format!("   {key}{what}"), look(palette::COMMENT)));
             }
+            let spans: Vec<(&str, Look)> = runs.iter().map(|(s, l)| (s.as_str(), *l)).collect();
+            text.label(ui, &spans);
         }
         if n > SHOWN {
-            ui.colored_label(palette::COMMENT, format!("{} of {n}", p.selected + 1));
+            text.label(ui, &[(&format!("{} of {n}", p.selected + 1), Look::new(palette::COMMENT))]);
         }
     }
 }
@@ -468,16 +471,21 @@ impl App {
     fn menu_bar(&mut self, ui: &mut egui::Ui) {
         use sw_editor::keys::{MENUS, command, command_key};
         let mut chosen = None;
+        let ctx = ui.ctx().clone();
+        let text = &mut self.text;
         Panel::top("menu").show(ui, |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
                 for (title, items) in MENUS {
-                    ui.menu_button(*title, |ui| {
+                    ui.menu_button(text.atom(&ctx, title, Look::new(palette::FOREGROUND)), |ui| {
                         for (label, name) in *items {
                             if label.is_empty() {
                                 ui.separator();
                                 continue;
                             }
-                            let button = egui::Button::new(*label).shortcut_text(command_key(name).unwrap_or(""));
+                            let mut button = egui::Button::new(text.atom(&ctx, label, Look::new(palette::FOREGROUND)));
+                            if let Some(key) = command_key(name) {
+                                button = button.shortcut_text(text.atom(&ctx, key, Look::new(palette::COMMENT)));
+                            }
                             if ui.add(button).clicked() {
                                 chosen = command(name);
                             }
@@ -511,21 +519,22 @@ impl App {
 
         if let Some(p) = &self.editor.prompt {
             // The line asked for, with its caret.
+            let text = &mut self.text;
             Panel::bottom("prompt").show(ui, |ui| {
-                Self::matches(ui, p);
-                ui.horizontal(|ui| {
-                    ui.colored_label(palette::YELLOW, p.question());
-                    let (before, after) = p.text.split_at(p.cursor);
-                    ui.colored_label(palette::FOREGROUND, egui::RichText::new(format!("{before}\u{258F}{after}")).monospace());
-                });
+                Self::matches(text, ui, p);
+                let (before, after) = p.text.split_at(p.cursor);
+                let line = format!("{before}\u{258F}{after}");
+                text.label(ui, &[(p.question(), Look::new(palette::YELLOW)), (&line, Look::new(palette::FOREGROUND).mono())]);
             });
         }
 
         Panel::bottom("status").show(ui, |ui| {
             ui.horizontal(|ui| {
+                let text = &mut self.text;
+                let mut label = |ui: &mut egui::Ui, s: &str, color| text.label(ui, &[(s, Look::new(color))]);
                 let name = self.editor.short_name();
                 let mark = if self.editor.modified() { " \u{25CF}" } else { "" };
-                ui.colored_label(palette::FOREGROUND, format!("{name}{mark}"));
+                label(ui, &format!("{name}{mark}"), palette::FOREGROUND);
                 let doc = &self.editor.doc;
                 let mut dates = vec![];
                 if let Some(t) = doc.meta("creation") {
@@ -535,22 +544,24 @@ impl App {
                     dates.push(format!("modified {}", docs::short_time(t)));
                 }
                 if !dates.is_empty() {
-                    ui.colored_label(palette::COMMENT, dates.join(" · "));
+                    label(ui, &dates.join(" · "), palette::COMMENT);
                 }
                 let summary = semantics::summary(&doc.text);
                 let mut counts = vec![format!("{} words", summary.words)];
                 if summary.tasks > 0 {
                     counts.push(format!("{}/{} done", summary.done, summary.tasks));
                 }
-                ui.colored_label(palette::COMMENT, counts.join(" · "));
+                label(ui, &counts.join(" · "), palette::COMMENT);
                 let depth = self.editor.depth();
                 if depth > 0 {
-                    ui.colored_label(palette::COMMENT, format!("(visited, {depth} to return to)"));
+                    label(ui, &format!("(visited, {depth} to return to)"), palette::COMMENT);
                 }
                 if self.editor.source.is_some() {
-                    ui.colored_label(palette::YELLOW, "editing markup");
+                    label(ui, "editing markup", palette::YELLOW);
                 }
-                ui.colored_label(palette::AQUA, &self.editor.status);
+                if !self.editor.status.is_empty() {
+                    label(ui, &self.editor.status, palette::AQUA);
+                }
             });
         });
 
@@ -563,17 +574,13 @@ impl App {
                 ui.add_space(16.0);
                 self.document(ui);
                 if self.editor.view().blocks.is_empty() {
-                    ui.painter().text(
-                        ui.max_rect().center_top() + Vec2::new(0.0, 40.0),
-                        Align2::CENTER_TOP,
-                        "empty document",
-                        FontId::proportional(16.0),
-                        palette::COMMENT,
-                    );
+                    let at = ui.max_rect().center_top() + Vec2::new(0.0, 40.0);
+                    self.text.paint_at(ui.painter(), at, Align2::CENTER_TOP, &[("empty document", Look::new(palette::COMMENT).points(12.0))]);
                 }
             });
         });
 
+        self.text.end_frame(&ctx);
         if std::mem::take(&mut self.editor.copied) {
             ctx.copy_text(self.editor.clipboard.clone());
         }
@@ -590,53 +597,57 @@ impl App {
             self.index.refresh();
             self.indexed = Instant::now();
         }
-        let text = &self.editor.doc.text;
+        let source = &self.editor.doc.text;
+        let text = &mut self.text;
         let mut go = None;
-        let heading = |ui: &mut egui::Ui, s: &str| {
+        let heading = |text: &mut Text, ui: &mut egui::Ui, s: &str| {
             ui.add_space(8.0);
-            ui.colored_label(palette::YELLOW, s);
+            text.label(ui, &[(s, Look::new(palette::YELLOW))]);
+        };
+        let note = |text: &mut Text, ui: &mut egui::Ui, s: &str| {
+            text.label(ui, &[(s, Look::new(palette::COMMENT))]);
         };
         Panel::left("meaning").resizable(true).default_size(220.0).show(ui, |ui| {
             ScrollArea::vertical().show(ui, |ui| {
-                heading(ui, "Outline");
-                let outline = semantics::outline(text);
+                heading(text, ui, "Outline");
+                let outline = semantics::outline(source);
                 if outline.is_empty() {
-                    ui.colored_label(palette::COMMENT, "no titles");
+                    note(text, ui, "no titles");
                 }
                 for h in &outline {
                     ui.horizontal(|ui| {
                         ui.add_space(12.0 * (h.level.saturating_sub(1)) as f32);
-                        if ui.link(&h.text).clicked() {
+                        if text.link(ui, &h.text).clicked() {
                             go = Some(format!("#{}", h.slug));
                         }
                     });
                 }
-                let tasks: Vec<_> = semantics::tasks(text).into_iter().filter(|t| !t.done).collect();
+                let tasks: Vec<_> = semantics::tasks(source).into_iter().filter(|t| !t.done).collect();
                 if !tasks.is_empty() {
-                    heading(ui, "To do");
+                    heading(text, ui, "To do");
                     for t in &tasks {
-                        if ui.link(format!("\u{2610} {}", t.text)).clicked() {
+                        if text.link(ui, &format!("\u{2610} {}", t.text)).clicked() {
                             go = Some(format!("@{}", t.line));
                         }
                     }
                 }
                 if let Some(path) = self.editor.name.clone() {
-                    heading(ui, "Linked from");
+                    heading(text, ui, "Linked from");
                     let back = self.index.backlinks(&path);
                     if back.is_empty() {
-                        ui.colored_label(palette::COMMENT, "no document links here");
+                        note(text, ui, "no document links here");
                     }
                     for (entry, link) in back {
                         let target = if path_is_name(&entry.name) { entry.name.clone() } else { entry.path.display().to_string() };
-                        if ui.link(format!("{} \u{2014} {}", entry.name, link.text)).clicked() {
+                        if text.link(ui, &format!("{} \u{2014} {}", entry.name, link.text)).clicked() {
                             go = Some(format!("{target}@{}", link.line));
                         }
                     }
-                    let broken: Vec<_> = semantics::links(text).into_iter().filter_map(|l| self.index.check(&path, &l).map(|b| (l, b))).collect();
+                    let broken: Vec<_> = semantics::links(source).into_iter().filter_map(|l| self.index.check(&path, &l).map(|b| (l, b))).collect();
                     if !broken.is_empty() {
-                        heading(ui, "Leading nowhere");
+                        heading(text, ui, "Leading nowhere");
                         for (l, why) in broken {
-                            if ui.link(format!("{} \u{2192} {} ({why})", l.text, l.target)).clicked() {
+                            if text.link(ui, &format!("{} \u{2192} {} ({why})", l.text, l.target)).clicked() {
                                 go = Some(format!("@{}", l.line));
                             }
                         }
@@ -683,8 +694,7 @@ fn main() -> eframe::Result {
             let fonts = FontSystem::new(theme::SANS, theme::MONO)?;
             Ok(Box::new(App {
                 editor,
-                fonts,
-                atlas: atlas::Atlas::new(),
+                text: Text::new(fonts),
                 layouts: vec![],
                 cache: HashMap::new(),
                 last_cursor: None,

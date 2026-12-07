@@ -1,8 +1,6 @@
 //! Look of the window: Liberation fonts and the Tomorrow Night Bright palette.
 
-use std::sync::Arc;
-
-use eframe::egui::{self, CornerRadius, FontData, FontDefinitions, FontFamily, Shadow, Stroke, Theme, Visuals};
+use eframe::egui::{self, CornerRadius, Shadow, Stroke, Theme, Visuals};
 
 /// Tomorrow Night Bright (complete palette, not every color is used yet).
 #[allow(dead_code)]
@@ -27,49 +25,25 @@ pub mod palette {
 
 use palette::*;
 
-/// Families of the document's text (rendered by `sw-text`) and of the
-/// window's own widgets.
+/// Families of all the text of the window (rendered by `sw-text`).
 pub const SANS: &str = "Liberation Sans";
 pub const MONO: &str = "Liberation Mono";
 
-/// Path of a font file, asked to fontconfig. Only exact family matches count.
-fn find_font(family: &str) -> Option<Vec<u8>> {
-    let out = std::process::Command::new("fc-match").args(["-f", "%{family}\n%{file}", family]).output().ok()?;
-    let text = String::from_utf8(out.stdout).ok()?;
-    let (found, file) = text.split_once('\n')?;
-    if !found.split(',').any(|f| f.trim() == family) {
-        return None;
-    }
-    std::fs::read(file).ok()
-}
+/// Size of the window's own text (menus, status bar, prompt, panel), in
+/// points like the document's: the usual size of a desktop's interface.
+pub const UI_POINTS: f32 = 10.0;
 
-/// Installs the widget fonts and the color scheme.
+/// Size of the labels of blocks of code (their language and file).
+pub const LABEL_POINTS: f32 = 8.0;
+
+/// Installs the color scheme.
 pub fn install(ctx: &egui::Context) {
-    install_fonts(ctx);
     ctx.set_theme(Theme::Dark);
     ctx.set_visuals_of(Theme::Dark, visuals());
 }
 
-/// The window's widgets (buttons, status bar) are drawn by egui, with the
-/// Liberation fonts first and egui's own fonts as fallback.
-fn install_fonts(ctx: &egui::Context) {
-    let mut defs = FontDefinitions::default();
-    for (family, egui_family) in [(SANS, FontFamily::Proportional), (MONO, FontFamily::Monospace)] {
-        let Some(bytes) = find_font(family) else {
-            eprintln!("warning: font {family} not found, using a fallback");
-            continue;
-        };
-        defs.font_data.insert(family.to_string(), Arc::new(FontData::from_owned(bytes)));
-        defs.families.entry(egui_family).or_default().insert(0, family.to_string());
-    }
-    ctx.set_fonts(defs);
-}
-
 fn visuals() -> Visuals {
     let mut v = Visuals::dark();
-    // Sub-pixel binning blurs glyphs; hinting snaps them to the pixel grid.
-    v.text_options.subpixel_binning = false;
-    v.text_options.font_hinting = true;
     v.override_text_color = Some(FOREGROUND);
     v.weak_text_color = Some(COMMENT);
     v.hyperlink_color = BLUE;

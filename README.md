@@ -353,16 +353,21 @@ files next to each other.
 | `sw-doc` | Documents: rich text (`text.rs`: a string with its formatting as ranges, places as offsets and depths among markers, edits that move places along), the markup format (`format.rs`, parsed and printed with round trip), what the text means (`semantics.rs`), the index of `~/sw` (`index.rs`), export to Markdown and HTML (`export.rs`), where documents live and how links name places (`docs.rs`), and tangling blocks of code into files (`tangle.rs`). |
 | `sw-editor` | Editing kernel independent of any GUI: the view (styled blocks plus the places of the cursor), multiple selections kept valid across edits, undo, the editing actions (`action.rs`) and the keys and clicks that run them (`keys.rs`). |
 | `sw-text` | The typographic stack, independent of any GUI: fontconfig (loaded at run time) matches fonts, finds a fallback font for every character the requested one lacks and dictates rendering options; HarfRust shapes; UAX #14 line breaking and grapheme clusters give lines and cursor positions; FreeType hints and rasterizes. |
-| `sw-gui` | The egui window: turns key presses and clicks into key names, draws the view, the selections and the panel of what the document means, and provides layout for vertical motion. |
+| `sw-gui` | The egui window: turns key presses and clicks into key names, draws the view, the selections and the panel of what the document means (all text laid out by `sw-text`, `text.rs`), and provides layout for vertical motion. |
 | `sw-cli` | `sw render`, `export`, `fmt`, `outline`, `tasks`, `links`, `backlinks`, `tangle`. |
 
 ### Text rendering
 
-Document text does not go through egui's text engine but through `sw-text`,
-the same pipeline Qt and Pango use on the desktop, so it looks like the rest
-of it:
+No text goes through egui's text engine, whose own rasterizer, hinting,
+contrast curve and whole pixel glyph positions make small text look unlike
+the desktop's. The document's text and the window's own (menus, status bar,
+prompt, suggestions, panel, labels of blocks of code) go through `sw-text`,
+the same pipeline Qt and Pango use on the desktop, so they look like the rest
+of it; egui only lays out the widgets, as large as `sw-text` measures their
+text:
 
-- Sizes are in points, converted with the desktop's font resolution (`Xft.dpi`).
+- Sizes are in points, converted with the desktop's font resolution
+  (`Xft.dpi`): 12 for the document's paragraphs, 10 for the window's text.
 - Fonts come from fontconfig: the requested family and style (Liberation Sans
   and Liberation Mono), and, for each grapheme the font lacks, the font
   fontconfig picks for that character (what `fc-match "Liberation
@@ -374,6 +379,5 @@ of it:
 
 Not supported yet: color emoji (color fonts are skipped in favor of outline
 ones such as Noto Emoji), LCD subpixel rendering (`rgba` other than `none` is
-drawn in grayscale), bidirectional text, and the window's own widgets still
-use egui's text.
+drawn in grayscale) and bidirectional text.
 
