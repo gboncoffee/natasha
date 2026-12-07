@@ -7,6 +7,6 @@ license.workspace = true
 
 [dependencies]
 sw-editor.workspace = true
-sw-core.workspace = true
+sw-doc.workspace = true
 eframe = "0.38.0"
 sw-text.workspace = true

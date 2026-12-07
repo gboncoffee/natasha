@@ -1,0 +1,131 @@
+//! What keys and clicks do: editing actions.
+
+/// Where a cursor goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Motion {
+    Left,
+    Right,
+    Up,
+    Down,
+    LineStart,
+    LineEnd,
+    DocStart,
+    DocEnd,
+    WordLeft,
+    WordRight,
+    To(crate::view::Pos),
+}
+
+/// A line of text asked for in the status bar, and what it is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PromptKind {
+    /// A document to open (`Open: `).
+    Open,
+    /// The document's new name (`Name: `).
+    Rename,
+    /// The target of a link to make (`Link to: `).
+    LinkTo,
+    /// The language of a block of code to start (`Language: `).
+    Language,
+    /// The name of an anchor to add (`Anchor: `).
+    Anchor,
+}
+
+impl PromptKind {
+    pub fn question(self) -> &'static str {
+        match self {
+            PromptKind::Open => "Open: ",
+            PromptKind::Rename => "Name: ",
+            PromptKind::LinkTo => "Link to: ",
+            PromptKind::Language => "Language: ",
+            PromptKind::Anchor => "Anchor: ",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Action {
+    /// Insert text at every cursor (replacing selected text).
+    Insert(String),
+    DeleteBackward,
+    DeleteForward,
+    /// Move every cursor, dropping selections.
+    Move(Motion),
+    /// Move the head of every selection, keeping its anchor.
+    Extend(Motion),
+    /// Add a cursor where the motion takes the main cursor; it becomes the main one.
+    AddCursor(Motion),
+    /// Keep only the main cursor.
+    SingleCursor,
+    /// Remove every cursor: nothing is being edited.
+    NoCursor,
+    Undo,
+    Redo,
+    Save,
+    Quit,
+    /// Open the whole document as its markup, or close it.
+    ToggleSource,
+    /// Accept the selected suggestion: format the text as `\name` says.
+    Expand,
+    NextSuggestion,
+    PrevSuggestion,
+    /// Remove the innermost formatting around the cursor (a span, an
+    /// anchor, the line's).
+    Unwrap,
+    /// Run the first action; when it does not apply, the second one.
+    Either(Box<Action>, Box<Action>),
+    Seq(Vec<Action>),
+    Copy,
+    Cut,
+    Paste,
+    /// Follow a link to a target (`notes#ideas`).
+    Goto(String),
+    /// Go back to where the last link was followed from (or quit).
+    Return,
+    /// Start an anonymous document and enter it.
+    NewDocument,
+    OpenDocument(String),
+    Rename(String),
+    /// Make the selected text a link to a target (or insert the target as one).
+    MakeLink(String),
+    /// Make the line of the cursor a block of code in a language.
+    MakeBlock(String),
+    /// Add an anchor of a name at the cursor.
+    AddAnchor(String),
+    /// Ask for a line of text in the status bar.
+    Prompt(PromptKind),
+    /// Run what the line asked for is for.
+    Submit,
+    /// Drop the line asked for.
+    Cancel,
+    /// Copy a link to the main cursor's place (`notes@2.14`).
+    LinkHere,
+    /// Check or uncheck the checklist item at an offset (the cursor's, when `None`).
+    ToggleCheck(Option<usize>),
+    /// Show or hide the panel of the document's outline and backlinks.
+    TogglePanel,
+}
+
+impl Action {
+    /// Whether it may change the text.
+    pub fn edits(&self) -> bool {
+        match self {
+            Action::Move(_)
+            | Action::Extend(_)
+            | Action::AddCursor(_)
+            | Action::SingleCursor
+            | Action::Copy
+            | Action::NextSuggestion
+            | Action::PrevSuggestion
+            | Action::LinkHere
+            | Action::TogglePanel
+            | Action::Prompt(_)
+            | Action::Cancel
+            | Action::Save
+            | Action::Quit => false,
+            Action::Either(a, b) => a.edits() || b.edits(),
+            Action::Seq(xs) => xs.iter().any(Action::edits),
+            _ => true,
+        }
+    }
+}

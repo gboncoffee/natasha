@@ -1,0 +1,38 @@
+<h1>A tour of The Software</h1>
+This is a document of The Software: text with markup, edited as it shows. Every kind of formatting it knows is here, and the editor knows what each one <i>means</i>.
+
+<h2>Formatting text</h2>
+Text can be <b>bold</b>, <i>italic</i>, <b>both <i>at once</i></b>, or <code>code in the text</code>, which is kept as it is: <code>*not bold*</code>. Type a backslash and a name, then Tab: <code>\bold</code>, <code>\italic</code>, <code>\code</code>, <code>\link</code>, <code>\anchor</code>; alone at the start of a line, <code>\h2</code>, <code>\item</code>, <code>\numbered</code>, <code>\check</code> or <code>\block</code>.
+
+Line breaks are kept.
+An empty line starts a new paragraph.
+
+<h2>Lists and tasks</h2>
+<ul>
+<li>A bullet item
+  <ul>
+  <li>nested one level down</li>
+  </ul>
+</li>
+</ul>
+<ol>
+<li>A numbered item</li>
+<li>and the next one</li>
+</ol>
+<ul>
+<li><input type="checkbox" checked/> Write the tour</li>
+<li><input type="checkbox"/> Read it in the window</li>
+<li><input type="checkbox"/> Follow every link</li>
+</ul>
+
+<h2>Code</h2>
+Blocks of code are verbatim, in a language:
+<pre lang="rust">
+fn main() {
+    println!("&lt;b&gt;is not bold here&lt;/b&gt;");
+}
+</pre>
+Enter goes on in the block; Enter on its empty last line ends it.
+
+<h2>Links and anchors</h2>
+A link goes to a place: a title, by its slug (<a href="#code">the code</a>), an <a id="here"></a>anchor (<a href="#here">here</a>), a line and a character (<a href="@3.5">line 3</a>), or another document (<a href="./missing">one that does not exist yet</a>).

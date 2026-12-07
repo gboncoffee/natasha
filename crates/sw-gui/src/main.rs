@@ -1,8 +1,9 @@
 //! `sw-gui`: the WYSIWYG window of The Software.
 //!
-//! The window has no key bindings or buttons of its own: it turns input events
-//! into key names (see `sw_editor::keys`) and lets the document decide what
-//! they do. It draws the editor's view and provides layout for vertical motion.
+//! The window turns input events into key names (see `sw_editor::keys`) and
+//! hands them to the editor. It draws the editor's view, provides layout for
+//! vertical motion, and shows what the document means: its outline, the
+//! documents that link to it, its links that lead nowhere, its tasks.
 
 mod atlas;
 mod theme;
@@ -10,11 +11,13 @@ mod theme;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Align2, CentralPanel, Color32, Event, FontId, Panel, Rect, ScrollArea, Sense, Shape, Stroke, Vec2, pos2};
 use sw_editor::keys::key_event_name;
-use sw_editor::{BlockKind, Editor, Highlight, Layout, Markup, Pos, View};
+use sw_doc::index::Index;
+use sw_doc::{docs, semantics};
+use sw_editor::{Action, BlockKind, Editor, Layout, Markup, Pos, View};
 use sw_text::{FamilyId, FontStyle, FontSystem, Span, SpanStyle, TextLayout};
 use theme::palette;
 
@@ -48,23 +51,6 @@ impl Layout for GuiLayout<'_> {
 /// started and where it was last reported, as `(block, display)`.
 type Drag = (String, (usize, usize), (usize, usize));
 
-/// What a window shows: a document being edited, and what was laid out for it.
-struct Pane {
-    editor: Editor,
-    layouts: Vec<Rc<TextLayout>>,
-    cache: HashMap<u64, Rc<TextLayout>>,
-    last_cursor: Option<Pos>,
-    drag: Option<Drag>,
-}
-
-impl Pane {
-    fn new(editor: Editor) -> Pane {
-        Pane { editor, layouts: vec![], cache: HashMap::new(), last_cursor: None, drag: None }
-    }
-}
-
-/// The main window's pane is drawn from the `App`'s own fields; the panes of
-/// other windows are swapped in to be drawn.
 struct App {
     editor: Editor,
     fonts: FontSystem,
@@ -75,35 +61,17 @@ struct App {
     cache: HashMap<u64, Rc<TextLayout>>,
     last_cursor: Option<Pos>,
     drag: Option<Drag>,
-    /// Other windows (`open_window`).
-    windows: Vec<(egui::ViewportId, Pane)>,
-    next_window: u64,
+    /// The documents of `~/sw`, for backlinks; and when they were last read.
+    index: Index,
+    indexed: Instant,
 }
 
 const MAX_WIDTH: f32 = 760.0;
 
 /// Size of a block's text in points, and whether it is monospace.
-/// The color of a kind of code.
-fn syntax_color(kind: Highlight) -> Color32 {
-    match kind {
-        Highlight::Keyword => palette::PURPLE,
-        Highlight::Definition => palette::BLUE,
-        Highlight::Variable => palette::FOREGROUND,
-        Highlight::Constructor | Highlight::Type => palette::YELLOW,
-        Highlight::Constant => palette::ORANGE,
-        Highlight::String => palette::GREEN,
-        Highlight::Prose => palette::COMMENT,
-        Highlight::Operator => palette::AQUA,
-        Highlight::Hole => palette::RED,
-    }
-}
-
 fn block_font(kind: BlockKind) -> (f32, bool) {
     match kind {
-        BlockKind::Source | BlockKind::Code | BlockKind::Output => (11.0, true),
-        BlockKind::Chips => (9.0, true),
-        // A gap between cells is as tall as the space between blocks.
-        BlockKind::Gap => (8.0, false),
+        BlockKind::Source | BlockKind::Pre(_) => (11.0, true),
         BlockKind::Error => (10.5, false),
         BlockKind::Paragraph => (12.0, false),
         BlockKind::Line(Markup::Heading(level), _) => (
@@ -146,14 +114,6 @@ fn rgba(c: Color32) -> [u8; 4] {
 }
 
 impl App {
-    fn swap(&mut self, p: &mut Pane) {
-        std::mem::swap(&mut self.editor, &mut p.editor);
-        std::mem::swap(&mut self.layouts, &mut p.layouts);
-        std::mem::swap(&mut self.cache, &mut p.cache);
-        std::mem::swap(&mut self.last_cursor, &mut p.last_cursor);
-        std::mem::swap(&mut self.drag, &mut p.drag);
-    }
-
     fn handle_input(&mut self, ctx: &egui::Context) {
         let events = ctx.input(|i| i.events.clone());
         // Pasting inserts what the system's clipboard has.
@@ -217,7 +177,6 @@ impl App {
         let size = self.fonts.px(points, ppp);
         let base_family = if mono { FamilyId::MONO } else { FamilyId::SANS };
         let base_color = match block.kind {
-            BlockKind::Output => palette::GREEN,
             BlockKind::Error => palette::RED,
             _ => palette::FOREGROUND,
         };
@@ -226,54 +185,27 @@ impl App {
             .iter()
             .map(|run| {
                 let s = &run.style;
-                let code = mono || s.code || s.chip;
-                let family = match &s.font {
-                    _ if code => FamilyId::MONO,
-                    Some(name) => self.fonts.family_id(name),
-                    None => base_family,
-                };
-                let size = match s.size {
-                    _ if code && !mono => (size * 0.85).round(),
-                    Some(points) => self.fonts.px(points as f32, ppp).round(),
-                    None => size,
-                };
+                let code = mono || s.code;
+                let family = if code { FamilyId::MONO } else { base_family };
+                let size = if code && !mono { (size * 0.85).round() } else { size };
                 let mut style = SpanStyle {
                     font: FontStyle { family, bold: s.bold, italic: s.italic },
                     size,
                     color: rgba(base_color),
-                    background: s.background,
+                    background: None,
                     underline: s.underline,
-                    strike: s.strike,
+                    strike: false,
                 };
-                if matches!(block.kind, BlockKind::Paragraph | BlockKind::Line(..)) {
-                    // Text computed by code is told apart unless the document colors it.
-                    if s.computed {
-                        style.color = rgba(palette::BLUE);
-                    }
-                    if let Some(c) = s.color {
-                        style.color = c;
-                    }
-                    // Code of an open cell shown inside text.
-                    if s.code {
-                        style.color = rgba(palette::ORANGE);
-                        style.background = Some(rgba(palette::SURFACE));
-                    }
+                // Code in the text: colored, on a lifted background.
+                if s.code && matches!(block.kind, BlockKind::Paragraph | BlockKind::Line(..)) {
+                    style.color = rgba(palette::ORANGE);
+                    style.background = Some(rgba(palette::SURFACE));
                 }
                 if s.marker {
                     style.color = rgba(palette::COMMENT);
                 }
-                if s.chip {
-                    style.color = rgba(palette::COMMENT);
-                    style.background = Some(rgba(palette::CURRENT_LINE));
-                }
                 if s.link {
                     style.color = rgba(palette::AQUA);
-                } else if s.button.is_some() && !s.marker {
-                    style.color = rgba(palette::AQUA);
-                    style.background = Some(rgba(palette::SELECTION));
-                }
-                if let Some(kind) = s.syntax {
-                    style.color = rgba(syntax_color(kind));
                 }
                 Span { text: &run.text, style }
             })
@@ -313,7 +245,7 @@ impl App {
         // Whole physical pixels: glyphs must land on the pixel grid.
         let snap = |v: f32| (v * ppp).round() / ppp;
         for (i, block) in view.blocks.iter().enumerate() {
-            let pad = if matches!(block.kind, BlockKind::Source | BlockKind::Code) { 8.0 } else { 0.0 };
+            let pad = if matches!(block.kind, BlockKind::Source | BlockKind::Pre(_)) { 8.0 } else { 0.0 };
             let layout = self.layout_block(&view, i, ((width - 2.0 * pad) * ppp).floor(), ppp, &mut next_cache);
             let size = Vec2::new(layout.width / ppp, layout.height / ppp) + Vec2::splat(2.0 * pad);
             let (rect, response) = ui.allocate_exact_size(Vec2::new(width.max(size.x), size.y.ceil()), Sense::click_and_drag());
@@ -334,11 +266,12 @@ impl App {
                 painter.rect_filled(rect, 4.0, palette::SURFACE);
                 painter.rect_stroke(rect, 4.0, Stroke::new(1.0, palette::SELECTION), egui::StrokeKind::Inside);
             }
-            if block.kind == BlockKind::Code {
+            if let BlockKind::Pre(lang) = block.kind {
                 painter.rect_filled(rect, 4.0, palette::SURFACE);
-            }
-            if block.kind == BlockKind::Output {
-                painter.rect_filled(rect.expand(4.0), 3.0, palette::SURFACE);
+                let lang = lang.get();
+                if !lang.is_empty() {
+                    painter.text(rect.right_top() + Vec2::new(-6.0, 4.0), Align2::RIGHT_TOP, &*lang, FontId::monospace(10.0), palette::COMMENT);
+                }
             }
             if ui.is_rect_visible(rect) {
                 for bg in &layout.backgrounds {
@@ -384,18 +317,13 @@ impl App {
                 let local = (p - origin) * ppp;
                 clicked = Some((name, count, i, layout.hit(local.x, local.y)));
             }
-            // A gap line takes the place of the space between blocks.
-            let next_is_gap = view.blocks.get(i + 1).is_some_and(|b| b.kind == BlockKind::Gap);
             // The items of a list are on lines one after the other.
             let is_item = |k: BlockKind| {
                 matches!(k, BlockKind::Line(Markup::Bullet { .. } | Markup::Numbered { .. } | Markup::Check { .. }, _))
             };
             let next_is_item = view.blocks.get(i + 1).is_some_and(|b| is_item(b.kind));
             ui.add_space(match block.kind {
-                _ if next_is_gap => 0.0,
                 k if is_item(k) && next_is_item => 0.0,
-                BlockKind::Gap => 0.0,
-                BlockKind::Chips => 6.0,
                 _ => 12.0,
             });
             layouts.push(layout);
@@ -452,8 +380,7 @@ impl App {
         egui::Area::new(egui::Id::unique("suggestions")).fixed_pos(at).order(egui::Order::Foreground).show(ctx, |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 for (i, e) in suggestions.iter().enumerate() {
-                    let prefix = if e.prose { "\\" } else { "" };
-                    let text = egui::RichText::new(format!("{prefix}{}   {}", e.name, e.template)).monospace();
+                    let text = egui::RichText::new(format!("\\{}   {}", e.name, e.kind)).monospace();
                     let text = if i == selected { text.color(palette::FOREGROUND).background_color(palette::SELECTION) } else { text.color(palette::COMMENT) };
                     ui.label(text);
                 }
@@ -469,35 +396,6 @@ impl eframe::App for App {
         if self.editor.quit {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
-        // Documents opened in new windows, by any window.
-        let mut opened: Vec<std::path::PathBuf> = std::mem::take(&mut self.editor.new_windows);
-        for (_, p) in &mut self.windows {
-            opened.append(&mut p.editor.new_windows);
-        }
-        for path in opened {
-            match Editor::open_or_new(&path) {
-                Ok(editor) => {
-                    self.next_window += 1;
-                    let id = egui::ViewportId::from_hash_of(("window", self.next_window));
-                    self.windows.push((id, Pane::new(editor)));
-                }
-                Err(e) => self.editor.status = e,
-            }
-        }
-        let mut windows = std::mem::take(&mut self.windows);
-        windows.retain_mut(|(id, pane)| {
-            let title = format!("The Software — {}", pane.editor.short_name());
-            let builder = egui::ViewportBuilder::default().with_inner_size([760.0, 640.0]).with_title(title);
-            ctx.show_viewport_immediate(*id, builder, |ui, _| {
-                self.swap(pane);
-                self.window(ui);
-                let close = ui.input(|i| i.viewport().close_requested()) || self.editor.quit;
-                self.swap(pane);
-                !close
-            })
-        });
-        windows.append(&mut self.windows);
-        self.windows = windows;
     }
 }
 
@@ -505,28 +403,13 @@ impl App {
     /// Draws the window of the current pane and handles its input.
     fn window(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
-        self.editor.poll();
         self.handle_input(&ctx);
-
-        let buttons: Vec<String> = self.editor.engine.document().buttons.iter().map(|(l, _)| l.to_string()).collect();
-        if !buttons.is_empty() {
-            Panel::top("buttons").show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    for label in &buttons {
-                        if ui.button(label).clicked() {
-                            let layout = GuiLayout { layouts: &self.layouts };
-                            self.editor.click(label, &layout);
-                        }
-                    }
-                });
-            });
-        }
 
         if let Some(p) = &self.editor.prompt {
             // The line asked for, with its caret.
             Panel::bottom("prompt").show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.colored_label(palette::YELLOW, &*p.question);
+                    ui.colored_label(palette::YELLOW, p.question());
                     let (before, after) = p.text.split_at(p.cursor);
                     ui.colored_label(palette::FOREGROUND, egui::RichText::new(format!("{before}\u{258F}{after}")).monospace());
                 });
@@ -535,35 +418,40 @@ impl App {
 
         Panel::bottom("status").show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.colored_label(palette::FOREGROUND, self.editor.short_name());
-                let engine = &self.editor.engine;
+                let name = self.editor.short_name();
+                let mark = if self.editor.modified() { " \u{25CF}" } else { "" };
+                ui.colored_label(palette::FOREGROUND, format!("{name}{mark}"));
+                let doc = &self.editor.doc;
                 let mut dates = vec![];
-                if let Some(t) = engine.meta("creation") {
-                    dates.push(format!("created {}", sw_core::docs::short_time(t)));
+                if let Some(t) = doc.meta("creation") {
+                    dates.push(format!("created {}", docs::short_time(t)));
                 }
-                if let Some(t) = engine.meta("modification") {
-                    dates.push(format!("modified {}", sw_core::docs::short_time(t)));
+                if let Some(t) = doc.meta("modification") {
+                    dates.push(format!("modified {}", docs::short_time(t)));
                 }
                 if !dates.is_empty() {
                     ui.colored_label(palette::COMMENT, dates.join(" · "));
                 }
+                let summary = semantics::summary(&doc.text);
+                let mut counts = vec![format!("{} words", summary.words)];
+                if summary.tasks > 0 {
+                    counts.push(format!("{}/{} done", summary.done, summary.tasks));
+                }
+                ui.colored_label(palette::COMMENT, counts.join(" · "));
                 let depth = self.editor.depth();
                 if depth > 0 {
                     ui.colored_label(palette::COMMENT, format!("(visited, {depth} to return to)"));
                 }
-                let errors = self.editor.engine.diagnostics().len();
-                if errors > 0 {
-                    ui.colored_label(palette::RED, format!("{errors} error(s)"));
-                }
                 if self.editor.source.is_some() {
-                    ui.colored_label(palette::YELLOW, "editing source");
-                }
-                if self.editor.structure.is_some() {
-                    ui.colored_label(palette::YELLOW, "editing structure");
+                    ui.colored_label(palette::YELLOW, "editing markup");
                 }
                 ui.colored_label(palette::AQUA, &self.editor.status);
             });
         });
+
+        if self.editor.panel {
+            self.panel(ui);
+        }
 
         CentralPanel::default().show(ui, |ui| {
             ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
@@ -584,9 +472,83 @@ impl App {
         if std::mem::take(&mut self.editor.copied) {
             ctx.copy_text(self.editor.clipboard.clone());
         }
-        // Output of shell commands arrives from other threads.
-        ctx.request_repaint_after(Duration::from_millis(300));
+        if self.editor.panel {
+            // Other documents change on disk: the backlinks follow.
+            ctx.request_repaint_after(Duration::from_secs(2));
+        }
     }
+
+    /// The panel of what the document means: its outline, the documents
+    /// linking to it, its links leading nowhere, its tasks not done.
+    fn panel(&mut self, ui: &mut egui::Ui) {
+        if self.indexed.elapsed() > Duration::from_secs(2) {
+            self.index.refresh();
+            self.indexed = Instant::now();
+        }
+        let text = &self.editor.doc.text;
+        let mut go = None;
+        let heading = |ui: &mut egui::Ui, s: &str| {
+            ui.add_space(8.0);
+            ui.colored_label(palette::YELLOW, s);
+        };
+        Panel::left("meaning").resizable(true).default_size(220.0).show(ui, |ui| {
+            ScrollArea::vertical().show(ui, |ui| {
+                heading(ui, "Outline");
+                let outline = semantics::outline(text);
+                if outline.is_empty() {
+                    ui.colored_label(palette::COMMENT, "no titles");
+                }
+                for h in &outline {
+                    ui.horizontal(|ui| {
+                        ui.add_space(12.0 * (h.level.saturating_sub(1)) as f32);
+                        if ui.link(&h.text).clicked() {
+                            go = Some(format!("#{}", h.slug));
+                        }
+                    });
+                }
+                let tasks: Vec<_> = semantics::tasks(text).into_iter().filter(|t| !t.done).collect();
+                if !tasks.is_empty() {
+                    heading(ui, "To do");
+                    for t in &tasks {
+                        if ui.link(format!("\u{2610} {}", t.text)).clicked() {
+                            go = Some(format!("@{}", t.line));
+                        }
+                    }
+                }
+                if let Some(path) = self.editor.name.clone() {
+                    heading(ui, "Linked from");
+                    let back = self.index.backlinks(&path);
+                    if back.is_empty() {
+                        ui.colored_label(palette::COMMENT, "no document links here");
+                    }
+                    for (entry, link) in back {
+                        let target = if path_is_name(&entry.name) { entry.name.clone() } else { entry.path.display().to_string() };
+                        if ui.link(format!("{} \u{2014} {}", entry.name, link.text)).clicked() {
+                            go = Some(format!("{target}@{}", link.line));
+                        }
+                    }
+                    let broken: Vec<_> = semantics::links(text).into_iter().filter_map(|l| self.index.check(&path, &l).map(|b| (l, b))).collect();
+                    if !broken.is_empty() {
+                        heading(ui, "Leading nowhere");
+                        for (l, why) in broken {
+                            if ui.link(format!("{} \u{2192} {} ({why})", l.text, l.target)).clicked() {
+                                go = Some(format!("@{}", l.line));
+                            }
+                        }
+                    }
+                }
+            });
+        });
+        if let Some(target) = go {
+            let layout = GuiLayout { layouts: &self.layouts };
+            self.editor.run(&Action::Goto(target), &layout);
+        }
+    }
+}
+
+/// Whether a document's name is a name of `~/sw` (not a path).
+fn path_is_name(name: &str) -> bool {
+    !name.starts_with('/')
 }
 
 fn main() -> eframe::Result {
@@ -596,7 +558,7 @@ fn main() -> eframe::Result {
         );
         std::process::exit(2);
     }
-    let path = sw_core::docs::first();
+    let path = docs::first();
     let editor = match Editor::open_or_new(&path) {
         Ok(e) => e,
         Err(e) => {
@@ -622,8 +584,8 @@ fn main() -> eframe::Result {
                 cache: HashMap::new(),
                 last_cursor: None,
                 drag: None,
-                windows: vec![],
-                next_window: 0,
+                index: Index::docs(),
+                indexed: Instant::now(),
             }))
         }),
     )

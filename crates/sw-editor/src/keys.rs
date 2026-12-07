@@ -1,4 +1,4 @@
-//! Naming convention for keys, shared by every host.
+//! Keys: how they are named, shared by every host, and what each does.
 //!
 //! * A typed character is named by itself: `"a"`, `"A"`, `"ç"`, `" "`.
 //! * Other keys have names: `Enter`, `Backspace`, `Delete`, `Tab`, `Escape`,
@@ -7,6 +7,8 @@
 //! * Modifiers are prefixes, in the order `Ctrl+`, `Alt+`, `Shift+`
 //!   (`Shift+` only for named keys, since it already changes characters):
 //!   `"Ctrl+S"`, `"Ctrl+Shift+Z"`, `"Shift+Left"`.
+
+use crate::action::{Action, Motion, PromptKind};
 
 const NAMED: &[&str] = &[
     "Enter", "Backspace", "Delete", "Tab", "Escape", "Left", "Right", "Up", "Down", "Home", "End", "PageUp", "PageDown", "Insert",
@@ -41,9 +43,116 @@ pub fn key_event_name(key: &str, ctrl: bool, alt: bool, shift: bool) -> Option<S
     Some(name)
 }
 
+
+/// The keys and what each does: editing, moving, selecting (`Shift`),
+/// several cursors (`Alt+Up`, `Alt+Down`, `Escape`), undo, saving,
+/// documents and links. Every typed character inserts itself.
+pub const KEYMAP: &[(&str, &str)] = &[
+    ("Enter", "start a new line (or answer the question asked)"),
+    ("Tab", "format as the \\name typed says, or insert two spaces"),
+    ("Backspace / Delete", "delete (a marker: its formatting)"),
+    ("Arrows, Home, End", "move; with Shift, select; with Ctrl, by words"),
+    ("Ctrl+Home / Ctrl+End", "go to the start / end of the document"),
+    ("Alt+Up / Alt+Down", "add a cursor above / below"),
+    ("Escape", "keep one cursor (or drop the question asked)"),
+    ("Ctrl+Z / Ctrl+Y", "undo / redo"),
+    ("Ctrl+S / Ctrl+Q", "save / quit"),
+    ("Ctrl+E", "open the document as its markup, or close it"),
+    ("Ctrl+N / Ctrl+P", "choose the next / previous suggestion"),
+    ("Ctrl+U", "remove the formatting around the cursor"),
+    ("Ctrl+Backspace / Ctrl+Delete", "delete a word"),
+    ("Ctrl+A / Ctrl+L", "select everything / the line"),
+    ("Ctrl+Shift+K", "delete the line"),
+    ("Ctrl+C / Ctrl+X / Ctrl+V", "copy / cut / paste"),
+    ("Ctrl+T", "start a new document"),
+    ("Ctrl+O", "open a document by name"),
+    ("Ctrl+R", "rename the document"),
+    ("Ctrl+Shift+L", "copy a link to the cursor's place"),
+    ("Ctrl+K", "make the selection a link"),
+    ("Ctrl+Space", "check or uncheck the checklist item"),
+    ("Ctrl+Shift+O", "show or hide the outline and backlinks"),
+    ("Alt+Left", "go back where the last link was followed from"),
+];
+
+/// What a key does.
+pub fn binding(name: &str) -> Option<Action> {
+    use Action::*;
+    use Motion::*;
+    let mut chars = name.chars();
+    if let (Some(c), None) = (chars.next(), chars.next())
+        && !c.is_control()
+    {
+        return Some(Insert(c.to_string()));
+    }
+    let either = |a: Action, b: Action| Either(Box::new(a), Box::new(b));
+    Some(match name {
+        "Enter" => either(Submit, Insert("\n".into())),
+        "Tab" => either(Expand, Insert("  ".into())),
+        "Backspace" => DeleteBackward,
+        "Delete" => DeleteForward,
+        "Left" => Move(Left),
+        "Right" => Move(Right),
+        "Up" => Move(Up),
+        "Down" => Move(Down),
+        "Home" => Move(LineStart),
+        "End" => Move(LineEnd),
+        "Ctrl+Home" => Move(DocStart),
+        "Ctrl+End" => Move(DocEnd),
+        "Shift+Left" => Extend(Left),
+        "Shift+Right" => Extend(Right),
+        "Shift+Up" => Extend(Up),
+        "Shift+Down" => Extend(Down),
+        "Shift+Home" => Extend(LineStart),
+        "Shift+End" => Extend(LineEnd),
+        "Ctrl+Shift+Home" => Extend(DocStart),
+        "Ctrl+Shift+End" => Extend(DocEnd),
+        "Alt+Up" => AddCursor(Up),
+        "Alt+Down" => AddCursor(Down),
+        "Escape" => either(Cancel, SingleCursor),
+        "Ctrl+Z" => Undo,
+        "Ctrl+Y" | "Ctrl+Shift+Z" => Redo,
+        "Ctrl+S" => Save,
+        "Ctrl+Q" => Quit,
+        "Ctrl+E" => ToggleSource,
+        "Ctrl+N" => NextSuggestion,
+        "Ctrl+P" => PrevSuggestion,
+        "Ctrl+U" => Unwrap,
+        "Ctrl+Left" => Move(WordLeft),
+        "Ctrl+Right" => Move(WordRight),
+        "Ctrl+Shift+Left" => Extend(WordLeft),
+        "Ctrl+Shift+Right" => Extend(WordRight),
+        "Ctrl+Backspace" => Seq(vec![Extend(WordLeft), DeleteBackward]),
+        "Ctrl+Delete" => Seq(vec![Extend(WordRight), DeleteForward]),
+        "Ctrl+A" => Seq(vec![Move(DocStart), Extend(DocEnd)]),
+        "Ctrl+L" => Seq(vec![Move(LineStart), Extend(LineEnd)]),
+        "Ctrl+Shift+K" => Seq(vec![Move(LineStart), Extend(LineEnd), DeleteBackward, DeleteBackward]),
+        "Ctrl+C" => Copy,
+        "Ctrl+X" => Cut,
+        "Ctrl+V" | "Shift+Insert" => Paste,
+        "Alt+Left" => Return,
+        "Ctrl+T" => NewDocument,
+        "Ctrl+O" => Prompt(PromptKind::Open),
+        "Ctrl+R" => Prompt(PromptKind::Rename),
+        "Ctrl+Shift+L" => LinkHere,
+        "Ctrl+K" => Prompt(PromptKind::LinkTo),
+        "Ctrl+Space" => ToggleCheck(None),
+        "Ctrl+Shift+O" => TogglePanel,
+        _ => return None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
-    use super::key_event_name;
+    use super::{binding, key_event_name};
+    use crate::action::Action;
+
+    #[test]
+    fn bindings() {
+        assert_eq!(binding("a"), Some(Action::Insert("a".into())));
+        assert_eq!(binding("ç"), Some(Action::Insert("ç".into())));
+        assert_eq!(binding("Ctrl+Z"), Some(Action::Undo));
+        assert_eq!(binding("Ctrl+Shift+F12"), None);
+    }
 
     #[test]
     fn names() {

@@ -1,0 +1,102 @@
+use sw_doc::format::{parse, print};
+use sw_doc::semantics::{self, anchor_offset};
+use sw_doc::{Document, Markup, Name, export};
+
+fn round_trip(src: &str) {
+    let t = parse(src).unwrap();
+    assert_eq!(print(&t), src, "{t:?}");
+}
+
+#[test]
+fn text_round_trips() {
+    round_trip("plain\n\n<b>bold</b> <i>it <b>both</b></i> <a href=\"notes#x\">link</a>");
+    round_trip("<h1>Title</h1>\nafter");
+    round_trip("<ul>\n<li>a\n  <ul>\n  <li><input type=\"checkbox\" checked/> b</li>\n  </ul>\n</li>\n</ul>\n<ol start=\"3\">\n<li>c</li>\n</ol>");
+    round_trip("a &lt;b&gt; &amp;lt; c");
+    round_trip("");
+    round_trip("\n");
+}
+
+#[test]
+fn code_is_verbatim() {
+    let src = "text\n<pre lang=\"rust\">\nfn main() { if a &lt; b && c { } }\n\n  *x*\n</pre>\nmore <code>&lt;b&gt;x&lt;/b&gt;</code> end";
+    let t = parse(src).unwrap();
+    assert_eq!(t.text, "text\nfn main() { if a < b && c { } }\n\n  *x*\nmore <b>x</b> end");
+    let rust = Markup::Pre(Name::new("rust"));
+    assert_eq!(t.line_kind(5), Some(rust));
+    assert_eq!(t.line_kind(t.text.find("  *x*").unwrap()), Some(rust));
+    assert_eq!(t.line_kind(t.text.find("more").unwrap()), None);
+    assert!(t.marks.iter().any(|m| m.kind == Markup::Code && &t.text[m.start..m.end] == "<b>x</b>"));
+    round_trip(src);
+    // Old documents: code written as it was, in `<pre>` and `<pre closed>`.
+    let t = parse("<pre closed>\nlet x = 1 < 2;\n</pre>\n").unwrap();
+    assert_eq!(t.text, "let x = 1 < 2;");
+    assert_eq!(print(&t), "<pre>\nlet x = 1 &lt; 2;\n</pre>\n");
+    // An empty block is an empty line of code.
+    let t = parse("<pre>\n</pre>\n").unwrap();
+    assert_eq!((t.text.as_str(), t.line_kind(0)), ("", Some(Markup::Pre(Name::new("")))));
+    // Two languages are two blocks.
+    round_trip("<pre lang=\"a\">\nx\n</pre>\n<pre lang=\"b\">\ny\n</pre>\n");
+}
+
+#[test]
+fn anchors() {
+    let src = "one <a id=\"here\"></a>two\n<h2>Next steps</h2>";
+    let t = parse(src).unwrap();
+    assert_eq!(t.text, "one two\nNext steps");
+    round_trip(src);
+    assert_eq!(anchor_offset(&t, "here"), Some(4));
+    assert_eq!(anchor_offset(&t, "next-steps"), Some(8));
+    let t = parse("<a id=\"x\"/>a").unwrap();
+    assert_eq!((t.text.as_str(), t.anchors.len()), ("a", 1));
+}
+
+#[test]
+fn metadata() {
+    let d = Document::parse("<meta creation=\"2026\"/>\n<b>x</b>").unwrap();
+    assert_eq!(d.meta("creation"), Some("2026"));
+    assert_eq!(d.text.text, "x");
+    assert_eq!(d.source(), "<meta creation=\"2026\"/>\n<b>x</b>");
+}
+
+#[test]
+fn errors() {
+    assert!(parse("<pre>\nx").is_err());
+    assert!(parse("<ul>\n<li>a").is_err());
+}
+
+#[test]
+fn what_the_text_means() {
+    let src = "<h1>Plan</h1>\nIntro with <a href=\"notes#ideas\">ideas</a>.\n<h2>Today</h2>\n<ul>\n<li><input type=\"checkbox\"/> write</li>\n<li><input type=\"checkbox\" checked/> read</li>\n</ul>\n<h2>Today</h2>\n<pre lang=\"sh\">\nls\npwd\n</pre>\n";
+    let t = parse(src).unwrap();
+    let outline = semantics::outline(&t);
+    let slugs: Vec<&str> = outline.iter().map(|h| h.slug.as_str()).collect();
+    assert_eq!(slugs, ["plan", "today", "today-1"]);
+    assert_eq!(outline.iter().map(|h| (h.level, h.line)).collect::<Vec<_>>(), [(1, 1), (2, 3), (2, 6)]);
+    let tasks = semantics::tasks(&t);
+    assert_eq!(tasks.len(), 2);
+    assert_eq!((tasks[0].text.as_str(), tasks[0].done, tasks[0].section.clone()), ("write", false, vec!["Plan".to_string(), "Today".into()]));
+    assert!(tasks[1].done);
+    let links = semantics::links(&t);
+    assert_eq!((links[0].text.as_str(), links[0].target.as_str(), links[0].line), ("ideas", "notes#ideas", 2));
+    let code = semantics::code_blocks(&t);
+    assert_eq!((code[0].lang.as_str(), code[0].text.as_str(), code[0].line, code[0].lines), ("sh", "ls\npwd", 7, 2));
+    let s = semantics::summary(&t);
+    assert_eq!((s.tasks, s.done, s.headings, s.links, s.code_blocks), (2, 1, 3, 1, 1));
+}
+
+#[test]
+fn exports() {
+    let src = "<h1>T</h1>\na <b>b</b> <code>c</code>\nnext\n\npara <a href=\"x#y\">l</a>\n<ul>\n<li>i</li>\n  <ol>\n  <li>n</li>\n  </ol>\n<li><input type=\"checkbox\" checked/> d</li>\n</ul>\n<pre lang=\"rs\">\nlet a = 1;\n</pre>\n";
+    let t = parse(src).unwrap();
+    assert_eq!(
+        export::to_markdown(&t),
+        "# T\n\na **b** `c`\\\nnext\n\npara [l](x#y)\n\n- i\n  1. n\n- [x] d\n\n```rs\nlet a = 1;\n```\n"
+    );
+    let html = export::to_html(&t, "T");
+    assert!(html.contains("<h1 id=\"t\">T</h1>"), "{html}");
+    assert!(html.contains("<p>a <strong>b</strong> <code>c</code><br>\nnext</p>"), "{html}");
+    assert!(html.contains("<a href=\"x.html#y\">l</a>"), "{html}");
+    assert!(html.contains("<ul><li>i\n<ol><li>n</li></ol></li>\n<li><input type=\"checkbox\" checked disabled> d</li></ul>"), "{html}");
+    assert!(html.contains("<pre><code class=\"language-rs\">let a = 1;</code></pre>"), "{html}");
+}

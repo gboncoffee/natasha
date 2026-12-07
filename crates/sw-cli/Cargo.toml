@@ -1,6 +1,6 @@
 [package]
 name = "sw-cli"
-description = "Command line interface and REPL for The Software"
+description = "Command line interface of The Software"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,7 +10,4 @@ name = "sw"
 path = "src/main.rs"
 
 [dependencies]
-sw-graph.workspace = true
-sw-syntax.workspace = true
-sw-core.workspace = true
-rustyline.workspace = true
+sw-doc.workspace = true

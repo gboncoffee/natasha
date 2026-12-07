@@ -8,13 +8,7 @@ edition = "2024"
 license = "MIT"
 
 [workspace.dependencies]
-sw-graph = { path = "crates/sw-graph" }
-sw-syntax = { path = "crates/sw-syntax" }
-sw-core = { path = "crates/sw-core" }
+sw-doc = { path = "crates/sw-doc" }
 sw-editor = { path = "crates/sw-editor" }
 sw-text = { path = "crates/sw-text" }
-slotmap = "1"
-rustc-hash = "2"
-rustyline = "15"
-stacker = "0.1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }

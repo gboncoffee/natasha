@@ -1,9 +1,0 @@
-[package]
-name = "sw-syntax"
-description = "Textual representation (parser and printer) of The Software documents"
-version.workspace = true
-edition.workspace = true
-license.workspace = true
-
-[dependencies]
-sw-graph.workspace = true

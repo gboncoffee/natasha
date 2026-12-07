@@ -1,0 +1,16 @@
+//! Documents of The Software: text with markup (titles, lists, checklists,
+//! links, anchors, emphasis, code), what it means, and where documents live.
+
+pub mod docs;
+pub mod document;
+pub mod export;
+pub mod files;
+pub mod format;
+pub mod index;
+pub mod markup;
+pub mod semantics;
+pub mod text;
+
+pub use document::Document;
+pub use markup::{Markup, Name};
+pub use text::{Anchor, At, Mark, RichText, Shift};

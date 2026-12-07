@@ -1,0 +1,106 @@
+//! Formatting written as markup in the text of a document.
+
+use std::sync::{Arc, Mutex};
+
+/// A short string (a link target, a language, an anchor name), interned:
+/// equal strings are the same value, so that markup stays a plain value.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Name(u32);
+
+static NAMES: Mutex<Vec<Arc<str>>> = Mutex::new(Vec::new());
+
+impl Name {
+    pub fn new(s: &str) -> Name {
+        let mut all = NAMES.lock().unwrap();
+        match all.iter().position(|t| &**t == s) {
+            Some(i) => Name(i as u32),
+            None => {
+                all.push(s.into());
+                Name(all.len() as u32 - 1)
+            }
+        }
+    }
+
+    pub fn get(self) -> Arc<str> {
+        NAMES.lock().unwrap()[self.0 as usize].clone()
+    }
+}
+
+impl std::fmt::Debug for Name {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:?}", &*self.get())
+    }
+}
+
+impl std::fmt::Display for Name {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.get())
+    }
+}
+
+/// Formatting of a range of the text. `Bold`, `Italic`, `Code` and `Link`
+/// are spans inside a line; the others make a whole line (its content,
+/// without the line break).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Markup {
+    /// `*...*`.
+    Bold,
+    /// `/.../`.
+    Italic,
+    /// `` `...` ``: code in the text, verbatim (no other span inside it).
+    Code,
+    /// `[...](target)`: a link to a place (see `docs::Target`).
+    Link(Name),
+    /// `#`, `##`, ... (level 1 to 6) at the start of a line.
+    Heading(u8),
+    /// `- ` at the start of a line, after `indent` levels of two spaces.
+    Bullet { indent: u8 },
+    /// `n. ` at the start of a line.
+    Numbered { indent: u8, n: u32 },
+    /// `- [ ] ` or `- [X] ` at the start of a line.
+    Check { indent: u8, done: bool },
+    /// A line of a block of code, verbatim, in a language (empty: none).
+    /// Consecutive lines of the same language are one block.
+    Pre(Name),
+}
+
+impl Markup {
+    /// Whether it makes a whole line (rather than a span of text).
+    pub fn is_line(self) -> bool {
+        !matches!(self, Markup::Bold | Markup::Italic | Markup::Code | Markup::Link(_))
+    }
+
+    /// Whether its text is code (verbatim: no markup inside it).
+    pub fn is_code(self) -> bool {
+        matches!(self, Markup::Code | Markup::Pre(_))
+    }
+
+    /// Whether it makes a line of a list.
+    pub fn is_list(self) -> bool {
+        matches!(self, Markup::Bullet { .. } | Markup::Numbered { .. } | Markup::Check { .. })
+    }
+
+    /// The marker that opens a span (`*`, `/`, `` ` ``, `[`), or what starts a line.
+    pub fn marker(self) -> String {
+        let pad = |indent: u8| "  ".repeat(indent as usize);
+        match self {
+            Markup::Bold => "*".into(),
+            Markup::Italic => "/".into(),
+            Markup::Code => "`".into(),
+            Markup::Link(_) => "[".into(),
+            Markup::Heading(l) => format!("{} ", "#".repeat(l.clamp(1, 6) as usize)),
+            Markup::Bullet { indent } => format!("{}- ", pad(indent)),
+            Markup::Numbered { indent, n } => format!("{}{n}. ", pad(indent)),
+            Markup::Check { indent, done } => format!("{}- [{}] ", pad(indent), if done { 'X' } else { ' ' }),
+            Markup::Pre(_) => String::new(),
+        }
+    }
+
+    /// The marker that closes a span (`*`, `/`, `` ` ``, `](target)`).
+    pub fn close_marker(self) -> String {
+        match self {
+            Markup::Link(t) => format!("]({t})"),
+            other => other.marker(),
+        }
+    }
+}

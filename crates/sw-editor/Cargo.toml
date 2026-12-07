@@ -1,11 +1,9 @@
 [package]
 name = "sw-editor"
-description = "Host-independent editing model of The Software: view, cursor and editing actions"
+description = "Host-independent editing model of The Software: view, cursors and editing actions"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [dependencies]
-sw-graph.workspace = true
-sw-syntax.workspace = true
-sw-core.workspace = true
+sw-doc.workspace = true

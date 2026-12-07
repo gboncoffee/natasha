@@ -1,16 +1,14 @@
-//! Editing model of The Software, independent of any user interface.
-//!
-//! There are no built-in key bindings: every key does what the document binds
-//! it to (`key("a", insert("a"))`). A host only translates its events into key
-//! names (see [`keys`]), draws the [`View`] and measures layout.
+//! The editing kernel of The Software, independent of any GUI: the view of a
+//! document (styled blocks and the places a cursor can be), several
+//! selections kept valid across edits, the editing actions and the keys and
+//! clicks that run them.
 
+pub mod action;
 pub mod editor;
 pub mod keys;
-pub mod structure;
 pub mod view;
 
-pub use editor::{Editor, Layout, NoLayout, Selection, SourceView};
-pub use structure::{Edge, StructView, Token};
-pub use sw_graph::Markup;
-pub use sw_syntax::Highlight;
-pub use view::{BlockKind, CellSpan, Pos, Run, SlotRange, Stop, Style, View, ViewBlock};
+pub use action::{Action, Motion, PromptKind};
+pub use editor::{Editor, Expansion, Layout, NoLayout, Prompt, Selection, SourceView};
+pub use sw_doc::{Markup, Name};
+pub use view::{BlockKind, Pos, Run, Stop, Style, View, ViewBlock};

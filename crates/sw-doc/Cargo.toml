@@ -1,0 +1,9 @@
+[package]
+name = "sw-doc"
+description = "Documents of The Software: rich text with markup, what it means, and where documents live"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+chrono.workspace = true
