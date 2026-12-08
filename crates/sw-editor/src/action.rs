@@ -18,6 +18,12 @@ pub enum Motion {
     SyllableLeft,
     /// In a verse, to the start of the next syllable.
     SyllableRight,
+    /// To the start of the paragraph (of the one before, when there
+    /// already): see `Editor::paragraph_starts`.
+    ParagraphUp,
+    /// To the start of the next paragraph (the end of the document after
+    /// the last one).
+    ParagraphDown,
     To(crate::view::Pos),
 }
 

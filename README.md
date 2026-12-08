@@ -119,7 +119,8 @@ done.
 Your documents live in **`~/sw`**. The window always opens
 **`~/sw/first.sw`** (`first`), the first of them (a new one, until it is
 saved); the others are reached from it by [links](#links) (`$SW_HOME` stands
-for the home directory when set).
+for the home directory when set). The window's title names the document
+shown.
 
 Documents elsewhere are known by being linked to: those `first` links to
 (`<a href="~/src/calc/index.sw">`) are offered with those of `~/sw` and what
@@ -215,7 +216,10 @@ last line of each (or its only one) on the left; code and verses are not.
 The document
 is a column in the middle of the window. All the text is one piece:
 moving, selecting, deleting words or lines and several cursors go through
-bold text, titles, lists and code as through plain text.
+bold text, titles, lists and code as through plain text. `PageUp` and
+`PageDown` go by paragraphs: to the start of the text of a paragraph, a
+title or a list item (empty ones are passed over), and in a block of code
+or a verse, of a run of lines after an empty one (a stanza).
 
 * Formatted text shows formatted, its markup hidden: titles larger, bold and
   italic text as such, code in a monospace font, list items with a bullet,
@@ -327,6 +331,7 @@ bold text, titles, lists and code as through plain text.
 | `Alt+,` / `Alt+.` | in a verse: go to the start of the syllable / of the next one (with Shift, select) |
 | `Alt+Backspace` | in a verse: join the syllable with the one before |
 | `Ctrl+Home` / `Ctrl+End` | go to the start / end of the document |
+| `PageUp` / `PageDown` | go to the start of the paragraph (or of the one before) / of the next one; with Shift, select |
 | `Alt+Up` / `Alt+Down` | add a cursor above / below |
 | `Escape` | keep one cursor (or drop the question asked) |
 | `Ctrl+Z` / `Ctrl+Y` | undo / redo |

@@ -13,7 +13,7 @@ use sw_doc::{Document, files, format, site, tangle};
 
 use crate::action::{Action, Motion, PromptKind};
 use crate::fuzzy::{self, Match};
-use crate::view::{Pos, View, build, revealed_marks};
+use crate::view::{BlockKind, Pos, View, build, revealed_marks};
 
 mod text;
 
@@ -922,8 +922,68 @@ impl Editor {
                 // Past the markers there: before the stress, in the syllable.
                 Some(Pos::Text(At::new(o, t.max_depth(o))))
             }
+            Motion::ParagraphUp | Motion::ParagraphDown => {
+                let i = here?;
+                let starts = self.paragraph_starts();
+                let to = if m == Motion::ParagraphUp {
+                    starts.into_iter().rev().find(|&s| s < i).unwrap_or(0)
+                } else {
+                    starts.into_iter().find(|&s| s > i).unwrap_or(n.checked_sub(1)?)
+                };
+                stop(to)
+            }
             Motion::To(p) => self.order(p).map(|_| p),
         }
+    }
+
+    /// Where the paragraphs start, as indices of stops, in order: the start
+    /// of the text of each paragraph, title or list item with text (empty
+    /// ones are passed over), and, in a block of code, a verse or the
+    /// markup, of each line with text that is its first or follows an empty
+    /// one (a stanza, a run of code, a paragraph of markup).
+    fn paragraph_starts(&self) -> Vec<usize> {
+        let stops = &self.view.stops;
+        let mut out = vec![];
+        let mut i = 0;
+        while i < stops.len() {
+            let b = stops[i].block;
+            let end = i + stops[i..].iter().take_while(|s| s.block == b).count();
+            let block = &self.view.blocks[b];
+            let text: Vec<char> = block.text().chars().collect();
+            let blank = |from: usize| text[from.min(text.len())..].iter().take_while(|c| **c != '\n').all(|c| c.is_whitespace());
+            let first = |pred: &dyn Fn(&crate::view::Stop) -> bool| (i..end).find(|&k| pred(&stops[k]));
+            match block.kind {
+                BlockKind::Paragraph | BlockKind::Line(..) => {
+                    // Past the place before a title or an item, and its marker.
+                    if let Some(k) = first(&|s| matches!(s.pos, Pos::Text(_)))
+                        && !blank(stops[k].display)
+                    {
+                        out.push(k);
+                    }
+                }
+                BlockKind::Pre { .. } | BlockKind::Verse | BlockKind::Source => {
+                    let mut after_blank = true;
+                    let mut d = 0;
+                    loop {
+                        let is_blank = blank(d);
+                        if !is_blank
+                            && after_blank
+                            && let Some(k) = first(&|s| s.display == d)
+                        {
+                            out.push(k);
+                        }
+                        after_blank = is_blank;
+                        match text[d.min(text.len())..].iter().position(|c| *c == '\n') {
+                            Some(j) => d += j + 1,
+                            None => break,
+                        }
+                    }
+                }
+                BlockKind::Gap | BlockKind::Error => {}
+            }
+            i = end;
+        }
+        out
     }
 
     fn motion(&mut self, m: Motion, kind: MotionKind, layout: &dyn Layout) {
@@ -933,12 +993,12 @@ impl Editor {
             MotionKind::Move | MotionKind::Extend if self.selections.is_empty() => {
                 let n = self.view.stops.len();
                 let at = match m {
-                    Motion::Left | Motion::Up => n.checked_sub(1).and_then(|i| self.view.stops.get(i)),
+                    Motion::Left | Motion::Up | Motion::ParagraphUp => n.checked_sub(1).and_then(|i| self.view.stops.get(i)),
                     _ => self.view.stops.first(),
                 }
                 .map(|s| s.pos);
                 let to = match m {
-                    Motion::Left | Motion::Right | Motion::Up | Motion::Down => at,
+                    Motion::Left | Motion::Right | Motion::Up | Motion::Down | Motion::ParagraphUp | Motion::ParagraphDown => at,
                     _ => at.and_then(|p| self.target(p, m, layout)),
                 };
                 if let Some(p) = to {
@@ -1301,6 +1361,8 @@ impl Editor {
                     Motion::Right => next_boundary(&p.text, p.cursor).unwrap_or(p.text.len()),
                     Motion::LineStart | Motion::DocStart => 0,
                     Motion::LineEnd | Motion::DocEnd => p.text.len(),
+                    // A line has no paragraphs to go through.
+                    Motion::ParagraphUp | Motion::ParagraphDown => return Some(false),
                     _ => return None,
                 };
                 changed = false;

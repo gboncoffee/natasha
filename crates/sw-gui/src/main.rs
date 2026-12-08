@@ -97,6 +97,13 @@ struct App {
     indexed: Instant,
     /// The pictures of the document's images, by their files.
     pictures: HashMap<PathBuf, Picture>,
+    /// The window's title, as last set.
+    title: String,
+}
+
+/// The window's title: the program's name and the document's.
+fn window_title(editor: &Editor) -> String {
+    format!("The Software \u{2014} {}", editor.short_name())
 }
 
 /// The picture of an image, as read from its file when it was as `stamp`
@@ -709,6 +716,12 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.window(ui);
+        // The document shown may have changed (a link followed, back, renamed).
+        let title = window_title(&self.editor);
+        if title != self.title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.title = title;
+        }
         if let Some(url) = self.editor.open_url.take() {
             ctx.open_url(egui::OpenUrl::new_tab(url));
         }
@@ -922,8 +935,9 @@ fn main() -> eframe::Result {
             std::process::exit(1);
         }
     };
+    let title = window_title(&editor);
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([900.0, 760.0]).with_title("The Software — first"),
+        viewport: egui::ViewportBuilder::default().with_inner_size([900.0, 760.0]).with_title(&title),
         ..Default::default()
     };
     eframe::run_native(
@@ -943,6 +957,7 @@ fn main() -> eframe::Result {
                 index,
                 indexed: Instant::now(),
                 pictures: HashMap::new(),
+                title,
             }))
         }),
     )

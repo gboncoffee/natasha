@@ -986,3 +986,38 @@ fn undo_restores_the_cursors() {
     keys(&mut e, &["Ctrl+Z"]);
     assert_eq!(source(&e), "abcdefg");
 }
+
+#[test]
+fn page_keys_go_by_paragraphs() {
+    let mut e = editor("One\n\nTwo two\n<h1>Title</h1>\n<pre>\na\nb\n\nc\n</pre>\nEnd");
+    let at = |e: &Editor| match e.cursor() {
+        Some(Pos::Text(a)) => a.offset,
+        other => panic!("not in the text: {other:?}"),
+    };
+    assert_eq!(e.doc.text.text, "One\n\nTwo two\nTitle\na\nb\n\nc\nEnd");
+    // The start of each paragraph with text, of the title's text (not the
+    // place before it), of each run of code after an empty line; then the
+    // end of the document.
+    let mut seen = vec![];
+    for _ in 0..6 {
+        keys(&mut e, &["PageDown"]);
+        seen.push(at(&e));
+    }
+    assert_eq!(seen, [5, 13, 19, 24, 26, 29]);
+    keys(&mut e, &["PageDown"]);
+    assert_eq!(at(&e), 29);
+    // Back: to the start of the paragraph, then of the one before.
+    keys(&mut e, &["PageUp"]);
+    assert_eq!(at(&e), 26);
+    keys(&mut e, &["PageUp"]);
+    assert_eq!(at(&e), 24);
+    keys(&mut e, &["Ctrl+Home", "PageUp"]);
+    assert_eq!(at(&e), 0);
+    // With Shift, they select.
+    keys(&mut e, &["Right", "Shift+PageDown", "Shift+PageDown"]);
+    let s = e.selections()[0];
+    assert_eq!((s.anchor, s.head), (Pos::Text(At::new(1, 0)), Pos::Text(At::new(13, 0))), "{s:?}");
+    // In a question asked, they do nothing.
+    keys(&mut e, &["Alt+X", "PageDown", "PageUp"]);
+    assert!(e.prompt.is_some() && e.selections()[0] == s);
+}
