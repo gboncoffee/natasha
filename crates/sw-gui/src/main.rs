@@ -103,6 +103,10 @@ const PARAGRAPH_SPACE: f32 = 8.0;
 /// How far a verse is set in from the left.
 const VERSE_INDENT: f32 = 24.0;
 
+/// Width kept on the right of a scanned verse for the counts of syllables
+/// of its lines.
+const COUNT_GUTTER: f32 = 28.0;
+
 /// Height of the gap before or after a block of code (see `BlockKind::Gap`),
 /// with the space around it as wide as between two other blocks.
 const GAP: f32 = 10.0;
@@ -272,6 +276,10 @@ impl App {
                     style.color = rgba(palette::ORANGE);
                     style.background = Some(rgba(palette::SURFACE));
                 }
+                // A stressed syllable of a verse (code and links keep their colors).
+                if s.stress && !s.code && !s.link {
+                    style.color = rgba(palette::YELLOW);
+                }
                 if s.marker {
                     style.color = rgba(palette::COMMENT);
                 }
@@ -320,7 +328,8 @@ impl App {
         for (i, block) in view.blocks.iter().enumerate() {
             let pad = if matches!(block.kind, BlockKind::Source | BlockKind::Pre { .. }) { 8.0 } else { 0.0 };
             let indent = if block.kind == BlockKind::Verse { VERSE_INDENT } else { 0.0 };
-            let layout = self.layout_block(&view, i, ((width - 2.0 * pad - indent) * ppp).floor(), ppp, &mut next_cache);
+            let gutter = if block.counts.is_empty() { 0.0 } else { COUNT_GUTTER };
+            let layout = self.layout_block(&view, i, ((width - 2.0 * pad - indent - gutter) * ppp).floor(), ppp, &mut next_cache);
             let gap = block.kind == BlockKind::Gap;
             let size = match gap {
                 true => Vec2::new(0.0, GAP),
@@ -377,6 +386,13 @@ impl App {
                     let (points, mono) = block_font(block.kind);
                     let look = Look::new(palette::COMMENT).points(points);
                     self.text.paint_at(painter, origin, Align2::LEFT_TOP, &[(name, if mono { look.mono() } else { look })]);
+                }
+                // The counts of syllables of a verse, in a column on its right,
+                // each on the row where its line ends.
+                for &(d, n) in &block.counts {
+                    let (_, top, _) = layout.caret(d);
+                    let look = Look::new(palette::COMMENT).points(block_font(block.kind).0);
+                    self.text.paint_at(painter, pos2(rect.right(), origin.y + top / ppp), Align2::RIGHT_TOP, &[(&n.to_string(), look)]);
                 }
                 for d in &layout.decorations {
                     let [x0, y0, x1, y1] = d.rect;

@@ -11,6 +11,7 @@ pub mod markup;
 pub mod semantics;
 pub mod tangle;
 pub mod text;
+pub mod verse;
 
 pub use document::Document;
 pub use markup::{Markup, Name};

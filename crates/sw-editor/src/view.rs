@@ -5,9 +5,16 @@
 //! Formatting shows as such, its markers hidden: they show only while a
 //! cursor is on them (inside a span or right next to it, anywhere on a
 //! formatted line), except a list item's bullet, number or box.
+//!
+//! A scanned verse shows its syllables apart (a dot between them, a place
+//! for the cursor on each side of it), the letters of its stressed
+//! syllables as such (the stress itself hidden, no place for the cursor
+//! between it and its syllable) and, for each line, its count of syllables
+//! (see `sw_doc::verse`).
 
 use sw_doc::semantics;
 use sw_doc::text::{At, RichText};
+use sw_doc::verse::{self, SEPARATOR, STRESS};
 use sw_doc::{Markup, Name};
 
 use crate::action::Action;
@@ -44,6 +51,8 @@ pub struct Style {
     pub marker: bool,
     /// Clicking it runs an action: the index of the action in [`View::actions`].
     pub button: Option<usize>,
+    /// Letters of a stressed syllable of a verse.
+    pub stress: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -80,6 +89,10 @@ pub struct ViewBlock {
     pub runs: Vec<Run>,
     /// Length in characters.
     pub len: usize,
+    /// The counts of syllables of the scanned lines of a verse (see
+    /// `sw_doc::verse::count`): where each line ends (a character index)
+    /// and its count.
+    pub counts: Vec<(usize, usize)>,
 }
 
 impl ViewBlock {
@@ -199,6 +212,8 @@ enum Piece {
     Chars { text: String, start: usize, style: Style },
     /// A zero-width stop.
     Stop(Pos),
+    /// The count of syllables of the line of a verse ending here.
+    Count(usize),
 }
 
 /// Where the markup of a text changes, found once for its whole text.
@@ -309,8 +324,12 @@ impl Builder<'_> {
                         Markup::Pre { lang, tangle } => (Style { code: true, ..Style::default() }, BlockKind::Pre { lang, tangle }),
                         _ => (Style::default(), BlockKind::Verse),
                     };
+                    let scanned = kind == Markup::Verse;
                     loop {
-                        self.line(pos, end, &base);
+                        self.line(pos, end, &base, scanned);
+                        if scanned && let Some(n) = verse::count(&t.text[pos..end]) {
+                            self.para.push(Piece::Count(n));
+                        }
                         // The next line, when it is of the same block.
                         let next = end + 1;
                         let same = end < t.text.len()
@@ -346,12 +365,12 @@ impl Builder<'_> {
                         self.marker(marker, Style { button, ..Style::default() });
                     }
                     let base = Style { bold: matches!(m.kind, Markup::Heading(_)), ..Style::default() };
-                    self.line(pos, end, &base);
+                    self.line(pos, end, &base, false);
                     self.flush(BlockKind::Line(m.kind, shown));
                 }
                 // A line of text is a paragraph (an empty one too).
                 None => {
-                    self.line(pos, end, &Style::default());
+                    self.line(pos, end, &Style::default(), false);
                     self.flush(BlockKind::Paragraph);
                 }
             }
@@ -362,14 +381,20 @@ impl Builder<'_> {
         }
     }
 
-    /// Bytes `from..to` of a line.
-    fn line(&mut self, from: usize, to: usize, base: &Style) {
+    /// Bytes `from..to` of a line; `verse`: of a verse, scanned (see the
+    /// module's documentation).
+    fn line(&mut self, from: usize, to: usize, base: &Style, verse: bool) {
         let t = self.t;
+        let verse = verse && verse::is_scanned(&t.text[from..to]);
+        let syllables = if verse { verse::syllables(&t.text, from, to) } else { vec![] };
         let mut o = from;
         // The style of the spans over `o`: it only changes where a span
         // starts or ends.
         let mut style: Option<Style> = None;
         loop {
+            // Right after a stress, the place outside of the spans there is
+            // the one before the stress.
+            let hidden = verse && t.text[..o].ends_with(STRESS);
             // Anchors here show where a cursor is.
             if self.cursors.contains(&o) {
                 for a in t.anchors.iter().filter(|a| a.offset == o) {
@@ -380,7 +405,9 @@ impl Builder<'_> {
             if edge {
                 let seq = t.boundaries(o);
                 for d in 0..=seq.len() {
-                    self.para.push(Piece::Stop(Pos::Text(At::new(o, d as u8))));
+                    if !(hidden && d == 0) {
+                        self.para.push(Piece::Stop(Pos::Text(At::new(o, d as u8))));
+                    }
                     if let Some(k) = seq.get(d)
                         && self.reveal.contains(&k.mark)
                     {
@@ -389,7 +416,7 @@ impl Builder<'_> {
                         self.marker(c, base.clone());
                     }
                 }
-            } else {
+            } else if !hidden {
                 self.para.push(Piece::Stop(Pos::Text(At::new(o, 0))));
             }
             if o >= to {
@@ -412,9 +439,32 @@ impl Builder<'_> {
                 }
                 style = Some(s);
             }
-            let style = style.clone().expect("computed above");
-            // The characters up to where the markup changes.
-            let end = self.index.next_change(o).min(to);
+            let mut style = style.clone().expect("computed above");
+            // The characters up to where the markup changes (in a verse, a
+            // separator or a stress is a piece of its own).
+            let mut end = self.index.next_change(o).min(to);
+            if verse {
+                match t.text[o..].chars().next() {
+                    Some(c @ (SEPARATOR | STRESS)) => {
+                        if c == SEPARATOR {
+                            self.marker("\u{b7}".into(), style);
+                        }
+                        o += c.len_utf8();
+                        continue;
+                    }
+                    Some(c) => {
+                        end = t.text[o..end].find([SEPARATOR, STRESS]).map_or(end, |k| o + k);
+                        // Of a stressed syllable, its letters show stressed
+                        // (not its spaces nor its punctuation).
+                        if syllables.iter().any(|s| s.stressed && s.start <= o && o < s.end) {
+                            let letter = c.is_alphabetic();
+                            end = t.text[o..end].find(|c: char| c.is_alphabetic() != letter).map_or(end, |k| o + k);
+                            style.stress = letter;
+                        }
+                    }
+                    None => {}
+                }
+            }
             self.para.push(Piece::Chars { text: t.text[o..end].into(), start: o, style });
             o = end;
         }
@@ -438,10 +488,10 @@ impl Builder<'_> {
         if len > 0 {
             self.view.stops.push(Stop { block, display: len, pos: Pos::Source(src.buffer.len()) });
         }
-        self.view.blocks.push(ViewBlock { kind: BlockKind::Source, runs: vec![Run { text: runs, style }], len });
+        self.view.blocks.push(ViewBlock { kind: BlockKind::Source, runs: vec![Run { text: runs, style }], len, counts: vec![] });
         if let Some(e) = &src.error {
             let len = e.chars().count();
-            self.view.blocks.push(ViewBlock { kind: BlockKind::Error, runs: vec![Run { text: e.clone(), style: Style::default() }], len });
+            self.view.blocks.push(ViewBlock { kind: BlockKind::Error, runs: vec![Run { text: e.clone(), style: Style::default() }], len, counts: vec![] });
         }
     }
 
@@ -452,6 +502,7 @@ impl Builder<'_> {
         let block = self.view.blocks.len();
         let mut runs: Vec<Run> = vec![];
         let mut stops = vec![];
+        let mut counts = vec![];
         let mut len = 0;
         let push = |runs: &mut Vec<Run>, ch: char, style: &Style, len: &mut usize| {
             match runs.last_mut() {
@@ -472,11 +523,12 @@ impl Builder<'_> {
                     }
                 }
                 Piece::Stop(pos) => stops.push(Stop { block, display: len, pos: *pos }),
+                Piece::Count(n) => counts.push((len, *n)),
             }
         }
         if len > 0 || !stops.is_empty() {
             self.view.stops.extend(stops);
-            self.view.blocks.push(ViewBlock { kind, runs, len });
+            self.view.blocks.push(ViewBlock { kind, runs, len, counts });
         }
     }
 }

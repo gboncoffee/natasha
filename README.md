@@ -67,7 +67,10 @@ ls -la | grep "<sw>"
   [Literate programming](#literate-programming)).
 * `<verse>` and `</verse>`, each alone on a line, hold a **verse** (as
   org-mode's `#+BEGIN_VERSE`): its lines, text with spans like any other,
-  broken as they are written, empty ones too.
+  broken as they are written, empty ones too. A line of a verse can be
+  **scanned** (`sw_doc::verse`): `‧` (U+2027) separates its poetic
+  syllables and `ˈ` (U+02C8) starts a stressed one; spaces do not separate
+  syllables (`e os` is one): `ˈAs‧ˈ ar‧mas‧ˈ e os‧ ba‧ˈrões‧ as‧si‧na‧ˈla‧dos`.
 * The first line can be the document's metadata, a `<meta …/>` tag: when it
   was created and last changed, and the defaults of its blocks of code. It
   is not part of its text.
@@ -227,6 +230,27 @@ bold text, titles, lists and code as through plain text.
   the left, each as it is typed (a line too long for the column wraps, on
   the left too). `Backspace` at the start of a line of it joins it with the
   line before, and at the start of the verse makes the line text again.
+* A verse is scanned as it is typed: `.` separates two poetic syllables and
+  `'` stresses the syllable the cursor is in (`'` again unstresses it). Once
+  a line of the verse is scanned, a space separates syllables too (not when
+  the syllable has only spaces so far, after a separator or at the start of
+  a line, nor right before a separator), so that `'As 'ar.mas 'e os ba.'rões
+  as.si.na.'la.dos` is the first line of *Os Lusíadas* but for `e· os`, one
+  syllable across two words: `Backspace` after its dot joins them. A period
+  or an apostrophe is typed after a backslash (`\.`, `\'`, which takes the
+  backslash out); in code, `.`, `'` and spaces are themselves. The syllables
+  show apart, a dot between them, and the letters of the stressed ones in
+  color; on the right of the verse, each scanned line counts its syllables
+  up to its last stressed one (all of them when none is): 10 for that one.
+  The cursor goes on each side of a dot, and `Backspace` after one or
+  `Delete` before one joins its two syllables (stressed when either was); a
+  stress is not a place of the cursor nor a character to delete: text typed
+  at the start of a stressed syllable is in it. `Alt+,` goes to the start of
+  the syllable (of the one before, when there already, on the line before at
+  the start of a line), `Alt+.` to the start of the next one (with `Shift`,
+  they select), and `Alt+Backspace` joins the syllable with the one before
+  (`join-syllables`): with the cursor anywhere in `os`, `e· os` is one
+  syllable again.
 * Formatting is not made of pieces of text but of ranges over one text, so
   where a span starts or ends there are several places for the cursor: `a |*b*`
   is outside the span and `a *|b*` inside it. Moving right from inside a span,
@@ -263,6 +287,8 @@ bold text, titles, lists and code as through plain text.
 | `Tab` | format as the `\name` typed says, or insert two spaces |
 | `Backspace` / `Delete` | delete (a marker: its formatting) |
 | arrows, `Home`, `End` | move; with Shift, select; with Ctrl, by words |
+| `Alt+,` / `Alt+.` | in a verse: go to the start of the syllable / of the next one (with Shift, select) |
+| `Alt+Backspace` | in a verse: join the syllable with the one before |
 | `Ctrl+Home` / `Ctrl+End` | go to the start / end of the document |
 | `Alt+Up` / `Alt+Down` | add a cursor above / below |
 | `Escape` | keep one cursor (or drop the question asked) |
@@ -372,7 +398,8 @@ sw tangle <doc>...             write their blocks of code to their files
 ```
 
 `<doc>` is a file or the name of a document of `~/sw`. Each line of text is
-a paragraph (empty ones are left out); a verse keeps its lines broken. In
+a paragraph (empty ones are left out); a verse keeps its lines broken,
+without its scansion. In
 the HTML, prose is justified, titles are anchors by their slugs and links
 to other documents go to their `.html` files next to each other.
 

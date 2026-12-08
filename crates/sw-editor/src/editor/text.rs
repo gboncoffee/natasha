@@ -2,9 +2,11 @@
 //! `sw_doc::text`). Typing, deleting and line breaks are those of a plain
 //! text editor; formatting is started by its name after a backslash;
 //! deleting a marker removes its formatting. Code (blocks of it and code in
-//! the text) is verbatim: no formatting starts inside it.
+//! the text) is verbatim: no formatting starts inside it. A verse is
+//! scanned as it is typed (see `sw_doc::verse`).
 
 use sw_doc::text::{At, RichText, Shift};
+use sw_doc::verse::{self, SEPARATOR, STRESS};
 use sw_doc::{Document, Markup, Name, format};
 
 use super::{Editor, Expansion, Pos, Selection, SourceView, next_boundary, prev_boundary};
@@ -92,6 +94,14 @@ impl Editor {
                 q => q,
             });
         } else {
+            // In a verse, a stress is not a character to delete: the one
+            // after it is.
+            if t.text[at.offset..].starts_with(STRESS) && t.line_kind(at.offset) == Some(Markup::Verse) {
+                let from = at.offset + STRESS.len_utf8();
+                let Some(next) = next_boundary(&t.text, from) else { return false };
+                self.text_delete(At::new(from, 0), next);
+                return true;
+            }
             let Some(next) = next_boundary(&t.text, at.offset) else { return false };
             self.text_delete(at, next);
         }
@@ -181,16 +191,131 @@ impl Editor {
     pub(super) fn insert(&mut self, t: &str) {
         self.suggestion = 0;
         for i in 0..self.selections.len() {
-            let s = self.selections[i];
-            if !s.is_empty() {
-                self.delete_selection(s);
-                let (lo, _) = self.ordered(self.selections[i]);
-                self.selections[i] = Selection::caret(lo);
-            }
-            self.insert_at(self.selections[i].head, t);
+            self.insert_one(i, t);
         }
         self.refresh();
         self.normalize();
+    }
+
+    /// Inserts text at a selection, replacing what it selects.
+    fn insert_one(&mut self, i: usize, t: &str) {
+        self.collapse(i);
+        self.insert_at(self.selections[i].head, t);
+    }
+
+    /// Deletes what a selection selects: it is a caret where it started.
+    fn collapse(&mut self, i: usize) {
+        let s = self.selections[i];
+        if !s.is_empty() {
+            self.delete_selection(s);
+            let (lo, _) = self.ordered(self.selections[i]);
+            self.selections[i] = Selection::caret(lo);
+        }
+    }
+
+    /// Whether typing at a place scans a verse: it is in the text of one,
+    /// not in code.
+    fn scans(&self, at: At) -> bool {
+        let t = &self.doc.text;
+        t.line_kind(at.offset) == Some(Markup::Verse) && !t.in_code(at)
+    }
+
+    /// Typed text. In the text of a verse, `.` separates two syllables and
+    /// `'` stresses the syllable (or unstresses it); after a backslash,
+    /// either is typed as it is, the backslash taken out (`\.`, `\'`). In
+    /// a scanned verse, a space breaks the syllable too, when it has more
+    /// than spaces (see `sw_doc::verse::breaks_at`). Elsewhere, text is
+    /// inserted.
+    pub(super) fn type_text(&mut self, s: &str) {
+        if !matches!(s, "." | "'" | " ") {
+            return self.insert(s);
+        }
+        self.suggestion = 0;
+        // The syllables stressed or unstressed, once each.
+        let mut toggled = vec![];
+        for i in 0..self.selections.len() {
+            if s == " " {
+                self.collapse(i);
+                let head = self.selections[i].head;
+                let text = match head {
+                    Pos::Text(at) if self.scans(at) && verse::breaks_at(&self.doc.text, at.offset) => format!("{SEPARATOR} "),
+                    _ => " ".into(),
+                };
+                self.insert_at(head, &text);
+                continue;
+            }
+            let sel = self.selections[i];
+            let at = match sel.head {
+                Pos::Text(at) if self.scans(at) => at,
+                _ => {
+                    self.insert_one(i, s);
+                    continue;
+                }
+            };
+            if sel.is_empty() && self.doc.text.text[..at.offset].ends_with('\\') {
+                self.text_delete(At::new(at.offset - 1, 0), at.offset);
+                self.insert_one(i, s);
+            } else if s == "." {
+                self.insert_one(i, &SEPARATOR.to_string());
+            } else {
+                let (start, _) = verse::syllable_at(&self.doc.text, at.offset);
+                if !toggled.contains(&start) {
+                    toggled.push(start);
+                    self.edit_text(|t| verse::toggle_stress(t, at.offset));
+                }
+            }
+        }
+        self.refresh();
+        self.normalize();
+    }
+
+    /// Joins the syllable of every cursor in a verse with the one before it
+    /// on its line, removing the separator between them (see
+    /// `settle_verses` for their stresses).
+    pub(super) fn join_syllables(&mut self) -> bool {
+        let t = &self.doc.text;
+        let mut separators: Vec<usize> = self
+            .selections
+            .iter()
+            .filter_map(|s| match s.head {
+                Pos::Text(at) => verse::separator_before(t, at.offset),
+                _ => None,
+            })
+            .collect();
+        separators.sort_unstable();
+        separators.dedup();
+        if separators.is_empty() {
+            self.status = "no syllable before it to join, on its line of a verse".into();
+            return false;
+        }
+        // From the end, so that the others stay where they are.
+        for &k in separators.iter().rev() {
+            self.text_delete(At::new(k, 0), k + SEPARATOR.len_utf8());
+        }
+        self.refresh();
+        self.normalize();
+        true
+    }
+
+    /// After an edit: stresses typed or joined into a syllable go to its
+    /// start (see `sw_doc::verse::settle`), and no cursor is left between a
+    /// stress and its syllable (it goes before the stress).
+    pub(super) fn settle_verses(&mut self) {
+        let settled = !matches!(self.edit_text(verse::settle), Shift::None);
+        let t = &self.doc.text;
+        let fix = |p: Pos| match p {
+            Pos::Text(a) if a.depth == 0 && t.text[..a.offset].ends_with(STRESS) && t.line_kind(a.offset) == Some(Markup::Verse) => {
+                let o = a.offset - STRESS.len_utf8();
+                Pos::Text(At::new(o, t.max_depth(o)))
+            }
+            p => p,
+        };
+        let fixed: Vec<Selection> = self.selections.iter().map(|s| Selection { anchor: fix(s.anchor), head: fix(s.head) }).collect();
+        if settled || fixed != self.selections {
+            self.selections = fixed;
+            self.refresh();
+            self.normalize();
+        }
     }
 
     pub(super) fn delete(&mut self, backward: bool) {

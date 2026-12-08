@@ -6,6 +6,7 @@
 use crate::markup::Markup;
 use crate::semantics;
 use crate::text::RichText;
+use crate::verse;
 
 /// A run of lines of the same kind of block.
 enum Block {
@@ -151,7 +152,7 @@ pub fn to_markdown(t: &RichText) -> String {
             // Its stanzas (between empty lines) are paragraphs, their lines broken.
             Block::Verse(lines) => {
                 for stanza in lines.split(|&(s, e)| t.text[s..e].trim().is_empty()).filter(|l| !l.is_empty()) {
-                    let rows: Vec<String> = stanza.iter().map(|&(s, e)| md_line(t, s, e)).collect();
+                    let rows: Vec<String> = stanza.iter().map(|&(s, e)| verse::plain(&md_line(t, s, e))).collect();
                     out.push(rows.join("\\\n"));
                 }
             }
@@ -297,7 +298,7 @@ pub fn to_html(t: &RichText, title: &str) -> String {
                 body.push_str(&format!("<h{l} id=\"{}\">{}</h{l}>\n", html_escape(&id), html_line(t, s, e)));
             }
             Block::Verse(lines) => {
-                let rows: Vec<String> = lines.iter().map(|&(s, e)| html_line(t, s, e)).collect();
+                let rows: Vec<String> = lines.iter().map(|&(s, e)| verse::plain(&html_line(t, s, e))).collect();
                 body.push_str(&format!("<p class=\"verse\">{}</p>\n", rows.join("\n")));
             }
             Block::List(items) => {

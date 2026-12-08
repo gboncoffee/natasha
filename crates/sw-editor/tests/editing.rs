@@ -664,6 +664,174 @@ fn blocks_of_code_are_started_by_name() {
 }
 
 #[test]
+fn verses_are_scanned_as_typed() {
+    let mut e = Editor::from_source("").unwrap();
+    typing(&mut e, "\\verse");
+    keys(&mut e, &["Tab"]);
+    // `.` separates syllables and `'` stresses the one being typed (a
+    // space after a separator adds none).
+    typing(&mut e, "'As. 'ar.mas. 'e. os. ba.'rões. as.si.na.'la.dos");
+    assert_eq!(source(&e), "<verse>\nˈAs‧ˈ ar‧mas‧ˈ e‧ os‧ ba‧ˈrões‧ as‧si‧na‧ˈla‧dos\n</verse>\n");
+    // Its syllables show apart, the letters of the stressed ones as such,
+    // and the line counts its syllables up to the last stressed one.
+    let verse = e.view().blocks.iter().find(|b| b.kind == BlockKind::Verse).unwrap().clone();
+    assert_eq!(verse.text(), "As\u{b7} ar\u{b7}mas\u{b7} e\u{b7} os\u{b7} ba\u{b7}rões\u{b7} as\u{b7}si\u{b7}na\u{b7}la\u{b7}dos");
+    let stressed: Vec<&str> = verse.runs.iter().filter(|r| r.style.stress).map(|r| r.text.as_str()).collect();
+    assert_eq!(stressed, ["As", "ar", "e", "rões", "la"]);
+    assert_eq!(verse.counts, [(verse.len, 11)]);
+    // Not its punctuation.
+    let e = editor("<verse>\nˈ«ar!»‧x\n</verse>\n");
+    let runs: Vec<(&str, bool)> = e.view().blocks[1].runs.iter().map(|r| (r.text.as_str(), r.style.stress)).collect();
+    assert_eq!(runs, [("«", false), ("ar", true), ("!»", false), ("\u{b7}", false), ("x", false)]);
+    // A line not scanned has no count.
+    let e = editor("<verse>\nAs armas\n</verse>\n");
+    assert!(e.view().blocks.iter().all(|b| b.counts.is_empty()));
+}
+
+#[test]
+fn spaces_break_the_syllables_of_scanned_verses() {
+    let mut e = Editor::from_source("").unwrap();
+    typing(&mut e, "\\verse");
+    keys(&mut e, &["Tab"]);
+    // Until a line of the verse is scanned, a space is a space.
+    typing(&mut e, "Canto  one\n");
+    // Then it breaks the syllable, unless it has only spaces so far (after
+    // a separator, at the start of a line) or ends there already.
+    typing(&mut e, "  'As 'ar.mas 'e os ba.'rões as.si.na.'la.dos");
+    let line = "ˈ  As‧ˈ ar‧mas‧ˈ e‧ os‧ ba‧ˈrões‧ as‧si‧na‧ˈla‧dos";
+    assert_eq!(source(&e), format!("<verse>\nCanto  one\n{line}\n</verse>\n"));
+    // A syllable across words is made by joining them: Backspace after
+    // the separator between them (`e· os`: after its dot, the 16th place).
+    keys(&mut e, &["Home"]);
+    keys(&mut e, &vec!["Right"; 16]);
+    keys(&mut e, &["Backspace"]);
+    assert_eq!(source(&e), format!("<verse>\nCanto  one\n{}\n</verse>\n", line.replace("e‧ os", "e os")));
+    let verse = e.view().blocks.iter().find(|b| b.kind == BlockKind::Verse).unwrap().clone();
+    assert_eq!(verse.counts, [(verse.len, 10)]);
+    // A space typed before a separator adds none.
+    keys(&mut e, &["Right", "Right", "Right"]);
+    typing(&mut e, " ");
+    assert!(source(&e).contains("ˈ e os ‧ ba‧"), "{}", source(&e));
+    // In code, a space is a space.
+    keys(&mut e, &["End"]);
+    typing(&mut e, " \\code");
+    keys(&mut e, &["Tab"]);
+    typing(&mut e, "a b");
+    assert!(source(&e).contains("ˈla‧dos‧ <code>a b</code>\n"), "{}", source(&e));
+}
+
+#[test]
+fn the_cursor_is_on_both_sides_of_a_separator_and_not_on_a_stress() {
+    // ˈ is 2 bytes, ‧ is 3: "ˈab‧ˈcd" has places at 0 (before the
+    // stress), 3, 4 (before the separator), 7 (after it), 10 and 11.
+    let e = editor("<verse>\nˈab‧ˈcd\n</verse>\n");
+    let places: Vec<(usize, usize)> = e
+        .view()
+        .stops
+        .iter()
+        .filter_map(|s| match s.pos {
+            Pos::Text(a) => Some((a.offset, s.display)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(places, [(0, 0), (3, 1), (4, 2), (7, 3), (10, 4), (11, 5)]);
+    // Backspace after a separator and Delete before it join two syllables,
+    // stressed when either was.
+    for (moves, key) in [(4, "Backspace"), (3, "Delete")] {
+        for src in ["ˈab‧ˈcd", "ab‧ˈcd"] {
+            let mut e = editor(&format!("<verse>\n{src}\n</verse>\n"));
+            keys(&mut e, &vec!["Right"; moves]);
+            keys(&mut e, &[key]);
+            assert_eq!(source(&e), "<verse>\nˈabcd\n</verse>\n", "{key} in {src}");
+            // Typing goes on where the separator was.
+            typing(&mut e, "x");
+            assert_eq!(source(&e), "<verse>\nˈabxcd\n</verse>\n", "{key} in {src}");
+        }
+    }
+    // Delete before a stressed syllable deletes its first letter.
+    let mut e = editor("<verse>\nˈab‧ˈcd\n</verse>\n");
+    keys(&mut e, &["Right", "Right", "Right", "Right", "Delete"]);
+    assert_eq!(source(&e), "<verse>\nˈab‧ˈd\n</verse>\n");
+    // Typed at the start of a stressed syllable, text is in it.
+    typing(&mut e, "c");
+    assert_eq!(source(&e), "<verse>\nˈab‧ˈcd\n</verse>\n");
+}
+
+#[test]
+fn stresses_toggle_and_backslashes_type_as_it_is() {
+    let mut e = editor("<verse>\nˈab‧ˈcd\n</verse>\n");
+    keys(&mut e, &["Right", "End", "Left"]);
+    // `'` in a stressed syllable unstresses it, and stresses it again.
+    typing(&mut e, "'");
+    assert_eq!(source(&e), "<verse>\nˈab‧cd\n</verse>\n");
+    typing(&mut e, "'x");
+    assert_eq!(source(&e), "<verse>\nˈab‧ˈcxd\n</verse>\n");
+    keys(&mut e, &["Ctrl+Z"]);
+    assert_eq!(source(&e), "<verse>\nˈab‧ˈcd\n</verse>\n");
+    // After a backslash, `.` and `'` are typed as they are; `[` always is.
+    let mut e = Editor::from_source("").unwrap();
+    typing(&mut e, "\\verse");
+    keys(&mut e, &["Tab"]);
+    typing(&mut e, "d\\'á.gua [e] ar.te\\.");
+    assert_eq!(source(&e), "<verse>\nd'á‧gua‧ [e]‧ ar‧te.\n</verse>\n");
+    // Outside a verse, and in code in one, they are characters.
+    let mut e = Editor::from_source("").unwrap();
+    typing(&mut e, "a.b'c\n\\verse");
+    keys(&mut e, &["Tab"]);
+    typing(&mut e, "\\code");
+    keys(&mut e, &["Tab"]);
+    typing(&mut e, "x.y'z");
+    assert_eq!(source(&e), "a.b'c\n<verse>\n<code>x.y'z</code>\n</verse>\n");
+}
+
+#[test]
+fn syllables_are_gone_through_and_joined_by_keys() {
+    // ˈ 0, ‧ 4, ˈ 7, ‧ 12, m 15; next line: b 19, ‧ 21, ˈ 24, its end 31.
+    let mut e = editor("<verse>\nˈAs‧ˈ ar‧mas\nba‧ˈrões\n</verse>\nafter");
+    let at = |e: &Editor| match e.cursor() {
+        Some(Pos::Text(a)) => a.offset,
+        p => panic!("{p:?}"),
+    };
+    keys(&mut e, &["Right"]);
+    // Alt+. goes to the start of the next syllable, through the lines of
+    // the verse, and at its end, stays there.
+    let mut seen = vec![];
+    for _ in 0..6 {
+        keys(&mut e, &["Alt+Period"]);
+        seen.push(at(&e));
+    }
+    assert_eq!(seen, [7, 15, 19, 24, 31, 31]);
+    // Alt+, to the start of the syllable, then of the one before.
+    keys(&mut e, &["Left"]);
+    let mut seen = vec![];
+    for _ in 0..4 {
+        keys(&mut e, &["Alt+Comma"]);
+        seen.push(at(&e));
+    }
+    assert_eq!(seen, [24, 19, 15, 7]);
+    // With Shift, they select.
+    keys(&mut e, &["Alt+Shift+Period", "Alt+Shift+Period"]);
+    assert_eq!(e.selected_text(), "ˈ ar‧mas\n");
+    // Alt+Backspace joins the syllable with the one before (stressed when
+    // either was), the cursor where the separator was.
+    keys(&mut e, &["Alt+Period", "Right", "Alt+Backspace"]);
+    assert_eq!(source(&e), "<verse>\nˈAs‧ˈ ar‧mas\nˈbarões\n</verse>\nafter");
+    assert_eq!(at(&e), 24);
+    // Not past the start of its line.
+    keys(&mut e, &["Alt+Backspace"]);
+    assert_eq!(source(&e), "<verse>\nˈAs‧ˈ ar‧mas\nˈbarões\n</verse>\nafter");
+    // By its name too.
+    keys(&mut e, &["Up", "End", "Alt+X"]);
+    typing(&mut e, "join-syllables\n");
+    assert_eq!(source(&e), "<verse>\nˈAs‧ˈ armas\nˈbarões\n</verse>\nafter");
+    // Out of a verse, they do nothing.
+    keys(&mut e, &["Ctrl+End", "Left", "Alt+Comma"]);
+    assert_eq!(at(&e), 30);
+    keys(&mut e, &["Alt+Period", "Alt+Backspace"]);
+    assert_eq!((source(&e).ends_with("after"), at(&e)), (true, 30));
+}
+
+#[test]
 fn verses_break_their_lines_as_typed() {
     let mut e = Editor::from_source("").unwrap();
     typing(&mut e, "Poem:\n\\verse");

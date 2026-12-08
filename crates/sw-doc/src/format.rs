@@ -524,6 +524,8 @@ pub fn parse(src: &str) -> Result<RichText, ParseError> {
         }
         pending = true;
     }
+    // Stresses typed anywhere in a syllable stress it, from its start.
+    crate::verse::settle(&mut t);
     Ok(t)
 }
 

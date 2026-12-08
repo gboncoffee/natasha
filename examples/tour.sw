@@ -16,6 +16,11 @@ and an empty line sets a <i>stanza</i> apart.
 
 Type <code>\verse</code> alone on a line, then Tab, to start one.
 </verse>
+In a verse, <code>.</code> separates poetic syllables and <code>'</code> stresses one (<code>\.</code> and <code>\'</code> type them as they are); once it is scanned, a space separates them too. Each line counts its syllables up to its last stressed one:
+<verse>
+ˈAs‧ˈ ar‧mas‧ˈ e os‧ ba‧ˈrões‧ as‧si‧na‧ˈla‧dos,
+Que‧ da o‧ci‧ˈden‧tal‧ˈ prai‧a ‧lu‧si‧ˈta‧na,
+</verse>
 
 <h2>Lists and tasks</h2>
 <ul>

@@ -6,7 +6,9 @@
 //!   `Insert`, `F1`…`F35`.
 //! * Modifiers are prefixes, in the order `Ctrl+`, `Alt+`, `Shift+`
 //!   (`Shift+` only for named keys, since it already changes characters):
-//!   `"Ctrl+S"`, `"Ctrl+Shift+Z"`, `"Shift+Left"`.
+//!   `"Ctrl+S"`, `"Ctrl+Shift+Z"`, `"Shift+Left"`. A key of punctuation
+//!   pressed with `Ctrl` or `Alt` is named by its key: `"Alt+Comma"` (`,`),
+//!   `"Alt+Shift+Period"` (`.`).
 
 use crate::action::{Action, Motion, PromptKind};
 
@@ -52,7 +54,10 @@ pub const KEYMAP: &[(&str, &str)] = &[
     ("Ctrl+Enter", "answer the question asked as typed, not as chosen"),
     ("Tab", "format as the \\name typed says, or insert two spaces (complete an answer)"),
     ("Backspace / Delete", "delete (a marker: its formatting)"),
+    (". / '", "in a verse: separate two syllables (a space too, once scanned) / stress the syllable (\\. and \\' type them)"),
     ("Arrows, Home, End", "move; with Shift, select; with Ctrl, by words"),
+    ("Alt+, / Alt+.", "in a verse: go to the start of the syllable / of the next one (with Shift, select)"),
+    ("Alt+Backspace", "in a verse: join the syllable with the one before"),
     ("Ctrl+Home / Ctrl+End", "go to the start / end of the document"),
     ("Alt+Up / Alt+Down", "add a cursor above / below"),
     ("Escape", "keep one cursor (or drop the question asked)"),
@@ -111,6 +116,9 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
     ("delete-line", "Ctrl+Shift+K", "delete the line"),
     ("document-start", "Ctrl+Home", "go to the start of the document"),
     ("document-end", "Ctrl+End", "go to the end of the document"),
+    ("previous-syllable", "Alt+Comma", "in a verse: go to the start of the syllable (or of the one before)"),
+    ("next-syllable", "Alt+Period", "in a verse: go to the start of the next syllable"),
+    ("join-syllables", "Alt+Backspace", "in a verse: join the syllable with the one before"),
     ("single-cursor", "", "keep only the main cursor"),
     ("run-command", "Alt+X", "run a command by its name"),
 ];
@@ -163,6 +171,7 @@ pub const MENUS: &[(&str, &[(&str, &str)])] = &[
             ("", ""),
             ("Check / Uncheck", "toggle-check"),
             ("Remove Formatting", "unwrap"),
+            ("Join Syllables", "join-syllables"),
         ],
     ),
     (
@@ -171,6 +180,8 @@ pub const MENUS: &[(&str, &[(&str, &str)])] = &[
             ("Back", "return"),
             ("Start of Document", "document-start"),
             ("End of Document", "document-end"),
+            ("Previous Syllable", "previous-syllable"),
+            ("Next Syllable", "next-syllable"),
             ("", ""),
             ("Copy Link Here", "link-here"),
         ],
@@ -256,6 +267,11 @@ pub fn binding(name: &str) -> Option<Action> {
         "Ctrl+Right" => Move(WordRight),
         "Ctrl+Shift+Left" => Extend(WordLeft),
         "Ctrl+Shift+Right" => Extend(WordRight),
+        "Alt+Comma" => Move(SyllableLeft),
+        "Alt+Period" => Move(SyllableRight),
+        "Alt+Shift+Comma" => Extend(SyllableLeft),
+        "Alt+Shift+Period" => Extend(SyllableRight),
+        "Alt+Backspace" => JoinSyllables,
         "Ctrl+Backspace" => Seq(vec![Extend(WordLeft), DeleteBackward]),
         "Ctrl+Delete" => Seq(vec![Extend(WordRight), DeleteForward]),
         "Ctrl+A" => Seq(vec![Move(DocStart), Extend(DocEnd)]),

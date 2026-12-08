@@ -580,6 +580,9 @@ impl Editor {
         if std::mem::take(&mut self.source_dirty) {
             self.reparse();
         }
+        if action.edits() && self.source.is_none() {
+            self.settle_verses();
+        }
         if !typing {
             self.close_group();
         }
@@ -657,7 +660,7 @@ impl Editor {
                 self.refresh();
             }),
             Action::Either(a, b) => return self.exec(a, layout) || self.exec(b, layout),
-            Action::Insert(t) => self.insert(t),
+            Action::Insert(t) => self.type_text(t),
             Action::DeleteBackward => self.delete(true),
             Action::DeleteForward => self.delete(false),
             Action::Move(m) => self.motion(*m, MotionKind::Move, layout),
@@ -820,6 +823,7 @@ impl Editor {
                 self.suggestion = if *action == Action::NextSuggestion { (self.suggestion + 1) % n } else { (self.suggestion + n - 1) % n };
             }
             Action::Unwrap => return self.unwrap(),
+            Action::JoinSyllables => return self.join_syllables(),
         }
         true
     }
@@ -887,6 +891,16 @@ impl Editor {
                     i = if forward { (i + 1).min(n.saturating_sub(1)) } else { i.saturating_sub(1) };
                 }
                 stop(i)
+            }
+            Motion::SyllableLeft | Motion::SyllableRight => {
+                let Pos::Text(at) = p else { return None };
+                let t = &self.doc.text;
+                let o = match m {
+                    Motion::SyllableLeft => sw_doc::verse::prev_syllable(t, at.offset),
+                    _ => sw_doc::verse::next_syllable(t, at.offset),
+                }?;
+                // Past the markers there: before the stress, in the syllable.
+                Some(Pos::Text(At::new(o, t.max_depth(o))))
             }
             Motion::To(p) => self.order(p).map(|_| p),
         }

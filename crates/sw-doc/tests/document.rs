@@ -63,6 +63,18 @@ fn verses_are_lines_of_text() {
 }
 
 #[test]
+fn verses_are_scanned_in_their_text() {
+    // A stress anywhere in a syllable stresses it from its start.
+    let t = parse("<verse>\nAsˈ‧ ar‧ˈma<b>s</b>\n</verse>\nnot aˈ verse").unwrap();
+    assert_eq!(t.text, "ˈAs‧ ar‧ˈmas\nnot aˈ verse");
+    round_trip("<verse>\nˈAs‧ˈ ar‧mas\n</verse>\n");
+    // Exported, a verse is read without its scansion.
+    let t = parse("<verse>\nˈAs‧ˈ ar‧<b>mas</b>\n</verse>\n").unwrap();
+    assert_eq!(export::to_markdown(&t), "As ar**mas**\n");
+    assert!(export::to_html(&t, "V").contains("<p class=\"verse\">As ar<strong>mas</strong></p>"));
+}
+
+#[test]
 fn blocks_of_code_name_the_files_they_are_tangled_to() {
     let src = "<pre lang=\"rust\" tangle=\"src/a.rs\">\nx\n</pre>\n<pre lang=\"rust\" tangle=\"src/b.rs\">\ny\n</pre>\n<pre tangle=\"no\">\nz\n</pre>\n";
     round_trip(src);

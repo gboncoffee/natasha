@@ -13,6 +13,11 @@ pub enum Motion {
     DocEnd,
     WordLeft,
     WordRight,
+    /// In a verse, to the start of the syllable (of the one before, when
+    /// there already).
+    SyllableLeft,
+    /// In a verse, to the start of the next syllable.
+    SyllableRight,
     To(crate::view::Pos),
 }
 
@@ -98,6 +103,9 @@ pub enum Action {
     /// Remove the innermost formatting around the cursor (a span, an
     /// anchor, the line's).
     Unwrap,
+    /// In a verse, join the syllable of every cursor with the one before
+    /// it: remove the separator between them.
+    JoinSyllables,
     /// Run the first action; when it does not apply, the second one.
     Either(Box<Action>, Box<Action>),
     Seq(Vec<Action>),
