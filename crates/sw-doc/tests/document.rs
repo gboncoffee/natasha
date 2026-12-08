@@ -135,6 +135,33 @@ fn what_the_text_means() {
 }
 
 #[test]
+fn images_are_spans_described_by_their_text() {
+    let src = "see <img src=\"pics/cat.png\" alt=\"A &quot;cat&quot; &lt;3\"/> and <b><img src=\"~/x.jpg\"/></b> here";
+    let t = parse(src).unwrap();
+    assert_eq!(t.text, "see A \"cat\" <3 and ~/x.jpg here");
+    assert!(t.marks.iter().any(|m| m.kind == Markup::Image(Name::new("pics/cat.png")) && &t.text[m.start..m.end] == "A \"cat\" <3"));
+    assert!(t.marks.iter().any(|m| m.kind == Markup::Image(Name::new("~/x.jpg")) && &t.text[m.start..m.end] == "~/x.jpg"));
+    round_trip(src);
+    // As HTML writes it, without a slash nor a text: its path is its text.
+    let t = parse("<img src=\"a.png\" alt=\"\">").unwrap();
+    assert_eq!(t.text, "a.png");
+    assert_eq!(print(&t), "<img src=\"a.png\"/>");
+    // Without a path, it is text.
+    assert_eq!(parse("<img alt=\"x\"/>").unwrap().text, "<img alt=\"x\"/>");
+    // Its text is plain: no span inside it, nor an image holding one.
+    let mut t = parse("an image").unwrap();
+    assert!(t.wrap(3, 8, Markup::Image(Name::new("i.png"))));
+    assert!(!t.wrap(4, 6, Markup::Bold) && !t.wrap(3, 8, Markup::Link(Name::new("x"))));
+    let mut t = parse("<b>a</b>b").unwrap();
+    assert!(!t.wrap(0, 2, Markup::Image(Name::new("i.png"))));
+    // Exported, as Markdown and HTML images.
+    let t = parse("<img src=\"c.png\" alt=\"A *cat*\"/>").unwrap();
+    assert_eq!(export::to_markdown(&t), "![A \\*cat\\*](c.png)\n");
+    let html = export::to_html(&t, "x");
+    assert!(html.contains("<p><img src=\"c.png\" alt=\"A *cat*\"></p>"), "{html}");
+}
+
+#[test]
 fn exports() {
     let src = "<h1>T</h1>\na <b>b</b> <code>c</code>\nnext\n\npara <a href=\"x#y\">l</a>\n<ul>\n<li>i</li>\n  <ol>\n  <li>n</li>\n  </ol>\n<li><input type=\"checkbox\" checked/> d</li>\n</ul>\n<pre lang=\"rs\">\nlet a = 1;\n</pre>\n";
     let t = parse(src).unwrap();

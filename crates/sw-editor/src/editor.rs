@@ -139,8 +139,9 @@ impl Selection {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Expansion {
     pub name: &'static str,
-    /// What it makes: `bold`, `italic`, `link`, `code`, `block`, `verse`,
-    /// `anchor`, `heading1`…`heading6`, `bullet`, `numbered` or `check`.
+    /// What it makes: `bold`, `italic`, `link`, `image`, `code`, `block`,
+    /// `verse`, `anchor`, `heading1`…`heading6`, `bullet`, `numbered` or
+    /// `check`.
     pub kind: &'static str,
 }
 
@@ -148,6 +149,7 @@ pub const EXPANSIONS: &[Expansion] = &[
     Expansion { name: "bold", kind: "bold" },
     Expansion { name: "italic", kind: "italic" },
     Expansion { name: "link", kind: "link" },
+    Expansion { name: "image", kind: "image" },
     Expansion { name: "code", kind: "code" },
     Expansion { name: "block", kind: "block" },
     Expansion { name: "verse", kind: "verse" },
@@ -703,6 +705,7 @@ impl Editor {
                     PromptKind::Open => Action::OpenDocument(text),
                     PromptKind::Rename => Action::Rename(text),
                     PromptKind::LinkTo => Action::MakeLink(text),
+                    PromptKind::Image => Action::MakeImage(text),
                     PromptKind::Language => Action::MakeBlock(text),
                     PromptKind::Anchor => Action::AddAnchor(text),
                     PromptKind::Tangle => Action::SetTangle(text),
@@ -749,6 +752,7 @@ impl Editor {
             }
             Action::DeleteDocument => return self.delete_document(),
             Action::MakeLink(target) => return self.make_link(target),
+            Action::MakeImage(path) => return self.make_image(path),
             Action::MakeBlock(lang) => return self.make_block(lang),
             Action::AddAnchor(name) => return self.add_anchor(name),
             Action::LinkHere => return self.link_here(),
@@ -1195,6 +1199,8 @@ impl Editor {
                 files.retain(|f| seen.insert(f.clone()));
                 files
             }
+            // The images next to the document.
+            PromptKind::Image => docs::images_in(&self.base_dir()),
             // The directory it has.
             PromptKind::TangleDir => self.doc.meta(tangle::DIR).map(str::to_string).into_iter().collect(),
             // No first: chosen until another answer is.

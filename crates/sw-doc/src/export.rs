@@ -119,6 +119,7 @@ fn md_line(t: &RichText, from: usize, to: usize) -> String {
         Markup::Bold => "**".into(),
         Markup::Italic => "*".into(),
         Markup::Link(_) => "[".into(),
+        Markup::Image(_) => "![".into(),
         Markup::Code => {
             let f = fence(content, 1);
             if content.starts_with('`') { format!("{f} ") } else { f }
@@ -128,7 +129,7 @@ fn md_line(t: &RichText, from: usize, to: usize) -> String {
     let close = |m: Markup, content: &str| match m {
         Markup::Bold => "**".into(),
         Markup::Italic => "*".into(),
-        Markup::Link(target) => format!("]({})", target.get()),
+        Markup::Link(target) | Markup::Image(target) => format!("]({})", target.get()),
         Markup::Code => {
             let f = fence(content, 1);
             if content.ends_with('`') { format!(" {f}") } else { f }
@@ -211,6 +212,8 @@ fn html_line(t: &RichText, from: usize, to: usize) -> String {
         Markup::Italic => "<em>".into(),
         Markup::Code => "<code>".into(),
         Markup::Link(target) => format!("<a href=\"{}\">", html_escape(&href(&target.get()))),
+        // Its text is its `alt`.
+        Markup::Image(src) => format!("<img src=\"{}\" alt=\"", html_escape(&src.get())),
         _ => String::new(),
     };
     let close = |m: Markup, _: &str| match m {
@@ -218,6 +221,7 @@ fn html_line(t: &RichText, from: usize, to: usize) -> String {
         Markup::Italic => "</em>".into(),
         Markup::Code => "</code>".into(),
         Markup::Link(_) => "</a>".into(),
+        Markup::Image(_) => "\">".into(),
         _ => String::new(),
     };
     let text = |s: &str, _: bool| html_escape(s);

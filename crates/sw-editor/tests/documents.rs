@@ -322,6 +322,29 @@ fn prompts_complete_fuzzily() {
 }
 
 #[test]
+fn images_are_offered_from_beside_the_document() {
+    let dir = home().join("pictured");
+    for f in ["a.png", "sub/b.JPG", ".hidden/c.png", "notes.txt", "deep/1/2/3/d.png"] {
+        sw_doc::files::write(&dir.join(f), b"x").unwrap();
+    }
+    let mut e = Editor::open_or_new(&dir.join("doc.sw")).unwrap();
+    keys(&mut e, &["Alt+X"]);
+    typing(&mut e, "make-image");
+    keys(&mut e, &["Ctrl+Enter"]);
+    let names: Vec<String> = e.prompt.as_ref().unwrap().matches.iter().map(|m| m.text.clone()).collect();
+    for n in ["a.png", "sub/b.JPG"] {
+        assert!(names.contains(&n.to_string()), "{n} in {names:?}");
+    }
+    assert_eq!(names.len(), 2, "{names:?}");
+    typing(&mut e, "b");
+    keys(&mut e, &["Enter"]);
+    assert_eq!(e.doc.body(), "<img src=\"sub/b.JPG\"/>");
+    // Its file is next to the document.
+    assert_eq!(docs::image_path("sub/b.JPG", &e.base_dir()), e.base_dir().join("sub/b.JPG"));
+    assert_eq!(docs::image_path("~/x.png", &e.base_dir()), home().join("x.png"));
+}
+
+#[test]
 fn commands_are_run_by_name() {
     let mut e = first("x\n");
     keys(&mut e, &["Alt+X"]);

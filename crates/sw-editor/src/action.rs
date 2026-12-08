@@ -30,6 +30,8 @@ pub enum PromptKind {
     Rename,
     /// The target of a link to make (`Link to: `).
     LinkTo,
+    /// The path of the file of an image to make (`Image: `).
+    Image,
     /// The language of a block of code to start (`Language: `).
     Language,
     /// The name of an anchor to add (`Anchor: `).
@@ -55,6 +57,7 @@ impl PromptKind {
             PromptKind::Open => "Open: ",
             PromptKind::Rename => "Name: ",
             PromptKind::LinkTo => "Link to: ",
+            PromptKind::Image => "Image: ",
             PromptKind::Language => "Language: ",
             PromptKind::Anchor => "Anchor: ",
             PromptKind::Command => "Command: ",
@@ -125,6 +128,9 @@ pub enum Action {
     DeleteDocument,
     /// Make the selected text a link to a target (or insert the target as one).
     MakeLink(String),
+    /// Make the selected text an image of the file at a path (or insert the
+    /// path as one).
+    MakeImage(String),
     /// Make the line of the cursor a block of code in a language.
     MakeBlock(String),
     /// Add an anchor of a name at the cursor.

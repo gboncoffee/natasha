@@ -135,6 +135,50 @@ pub fn title(path: &Path) -> Option<String> {
     crate::semantics::outline(&doc.text).into_iter().map(|h| h.text).find(|t| !t.is_empty())
 }
 
+/// The extensions of the files of images (see `Markup::Image`).
+pub const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "bmp"];
+
+/// The file of an image whose path is `src`, from a document in `base`:
+/// `~/x` is in the home directory, a relative path in `base`.
+pub fn image_path(src: &str, base: &Path) -> PathBuf {
+    match src.strip_prefix("~/") {
+        Some(rest) => home().join(rest),
+        None => files::normalize(&files::resolve(Some(base), src)),
+    }
+}
+
+/// The images in `dir` and in its subdirectories (not hidden ones, a few
+/// levels deep), by their paths relative to it, the last changed first.
+pub fn images_in(dir: &Path) -> Vec<String> {
+    const DEPTH: usize = 3;
+    const MAX: usize = 500;
+    fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+        let Ok(rd) = std::fs::read_dir(dir) else { return };
+        for e in rd.flatten() {
+            if out.len() >= MAX {
+                return;
+            }
+            let p = e.path();
+            if e.file_name().to_string_lossy().starts_with('.') {
+                continue;
+            }
+            if p.is_dir() {
+                if depth < DEPTH {
+                    walk(&p, depth + 1, out);
+                }
+            } else if p.extension().and_then(|x| x.to_str()).is_some_and(|x| IMAGE_EXTENSIONS.contains(&x.to_ascii_lowercase().as_str())) {
+                out.push(p);
+            }
+        }
+    }
+    let mut paths = vec![];
+    walk(dir, 0, &mut paths);
+    let changed = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    let mut paths: Vec<_> = paths.into_iter().map(|p| (changed(&p), p)).collect();
+    paths.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    paths.into_iter().filter_map(|(_, p)| p.strip_prefix(dir).ok()?.to_str().map(str::to_string)).collect()
+}
+
 /// Whether a document's file is one of `~/sw` (anonymous or named).
 pub fn in_docs_dir(path: &Path) -> bool {
     !is_path(&short_name(path))

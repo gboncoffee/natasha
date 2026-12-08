@@ -9,13 +9,15 @@ mod atlas;
 mod text;
 mod theme;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Align2, CentralPanel, Color32, Event, Panel, Rect, ScrollArea, Sense, Shape, Stroke, Vec2, pos2};
 use sw_editor::keys::key_event_name;
+use sw_doc::files::Stamp;
 use sw_doc::index::Index;
 use sw_doc::{docs, semantics, tangle};
 use sw_editor::{Action, BlockKind, Editor, Layout, Markup, Pos, View};
@@ -93,6 +95,48 @@ struct App {
     /// The documents of `~/sw`, for backlinks; and when they were last read.
     index: Index,
     indexed: Instant,
+    /// The pictures of the document's images, by their files.
+    pictures: HashMap<PathBuf, Picture>,
+}
+
+/// The picture of an image, as read from its file when it was as `stamp`
+/// says: a texture and its size in pixels (`None`: the file does not read
+/// as one).
+struct Picture {
+    stamp: Option<Stamp>,
+    texture: Option<(egui::TextureHandle, Vec2)>,
+}
+
+/// The largest side of a picture's texture, in pixels: larger pictures are
+/// scaled down.
+const MAX_TEXTURE: u32 = 2048;
+
+/// The tallest an image shows, in points.
+const MAX_IMAGE_HEIGHT: f32 = 480.0;
+
+/// Space under an image.
+const IMAGE_SPACE: f32 = 8.0;
+
+/// Height of the line shown for an image whose file does not read.
+const MISSING_IMAGE_HEIGHT: f32 = 16.0;
+
+/// Reads the picture of an image's file, at most `MAX_TEXTURE` pixels a side.
+fn read_picture(path: &Path) -> Result<egui::ColorImage, String> {
+    let img = image::ImageReader::open(path).map_err(|e| e.to_string())?.with_guessed_format().map_err(|e| e.to_string())?;
+    let img = img.decode().map_err(|e| e.to_string())?;
+    let img = if img.width() > MAX_TEXTURE || img.height() > MAX_TEXTURE { img.thumbnail(MAX_TEXTURE, MAX_TEXTURE) } else { img };
+    let rgba = img.to_rgba8();
+    Ok(egui::ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], rgba.as_raw()))
+}
+
+/// The size an image shows at, in points, from its size in pixels: as
+/// large as it is, at most `width` wide and `MAX_IMAGE_HEIGHT` tall.
+fn fit(pixels: Vec2, ppp: f32, width: f32) -> Vec2 {
+    let natural = pixels / ppp;
+    if natural.x <= 0.0 || natural.y <= 0.0 {
+        return Vec2::ZERO;
+    }
+    natural * (width / natural.x).min(MAX_IMAGE_HEIGHT / natural.y).min(1.0)
 }
 
 const MAX_WIDTH: f32 = 760.0;
@@ -280,6 +324,11 @@ impl App {
                 if s.stress && !s.code && !s.link {
                     style.color = rgba(palette::YELLOW);
                 }
+                // What describes an image.
+                if s.image {
+                    style.color = rgba(palette::PURPLE);
+                    style.font.italic = true;
+                }
                 if s.marker {
                     style.color = rgba(palette::COMMENT);
                 }
@@ -302,8 +351,25 @@ impl App {
         layout
     }
 
+    /// The picture of the image at `path`, read again when its file
+    /// changes: its texture and its size in pixels (`None`: it does not read).
+    fn picture(&mut self, ctx: &egui::Context, path: &Path) -> Option<(egui::TextureId, Vec2)> {
+        let stamp = Stamp::of(path);
+        if self.pictures.get(path).is_none_or(|p| p.stamp != stamp) {
+            let texture = read_picture(path).ok().map(|img| {
+                let size = Vec2::new(img.resolution()[0] as f32, img.resolution()[1] as f32);
+                (ctx.load_texture(path.display().to_string(), img, egui::TextureOptions::LINEAR), size)
+            });
+            self.pictures.insert(path.to_path_buf(), Picture { stamp, texture });
+        }
+        self.pictures[path].texture.as_ref().map(|(t, size)| (t.id(), *size))
+    }
+
     fn document(&mut self, ui: &mut egui::Ui) {
         let view = self.editor.view().clone();
+        // Where the paths of images are relative to, and the pictures shown.
+        let base = self.editor.base_dir();
+        let mut shown = HashSet::new();
         let width = ui.available_width().min(MAX_WIDTH);
         let ppp = ui.ctx().pixels_per_point();
         let cursor = self.editor.cursor_location();
@@ -331,12 +397,28 @@ impl App {
             let gutter = if block.counts.is_empty() { 0.0 } else { COUNT_GUTTER };
             let layout = self.layout_block(&view, i, ((width - 2.0 * pad - indent - gutter) * ppp).floor(), ppp, &mut next_cache);
             let gap = block.kind == BlockKind::Gap;
+            // Its images, above its text (one whose file does not read, as
+            // a line saying so).
+            let pictures: Vec<(Option<egui::TextureId>, Vec2, sw_doc::Name)> = block
+                .images
+                .iter()
+                .map(|src| {
+                    let path = docs::image_path(&src.get(), &base);
+                    let picture = self.picture(ui.ctx(), &path);
+                    shown.insert(path);
+                    match picture {
+                        Some((id, pixels)) => (Some(id), fit(pixels, ppp, width - 2.0 * pad - indent), *src),
+                        None => (None, Vec2::new(0.0, MISSING_IMAGE_HEIGHT), *src),
+                    }
+                })
+                .collect();
+            let above: f32 = pictures.iter().map(|(_, size, _)| size.y.ceil() + IMAGE_SPACE).sum();
             let size = match gap {
                 true => Vec2::new(0.0, GAP),
-                false => Vec2::new(layout.width / ppp + indent, layout.height / ppp) + Vec2::splat(2.0 * pad),
+                false => Vec2::new(layout.width / ppp + indent, layout.height / ppp + above) + Vec2::splat(2.0 * pad),
             };
             let (rect, response) = ui.allocate_exact_size(Vec2::new(width.max(size.x), size.y.ceil()), Sense::click_and_drag());
-            let origin = pos2(snap(rect.min.x + pad + indent), snap(rect.min.y + pad));
+            let origin = pos2(snap(rect.min.x + pad + indent), snap(rect.min.y + pad + above));
             placed.push((rect, origin));
             if response.drag_started_by(egui::PointerButton::Primary)
                 && let Some(p) = response.interact_pointer_pos()
@@ -368,6 +450,21 @@ impl App {
                 }
             }
             if ui.is_rect_visible(rect) {
+                // The images, in the middle of the column, one under the other.
+                let mut y = rect.min.y + pad;
+                for (id, size, src) in &pictures {
+                    match id {
+                        Some(id) => {
+                            let r = Rect::from_min_size(pos2(snap(rect.center().x - size.x / 2.0), snap(y)), *size);
+                            painter.image(*id, r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                        }
+                        None => {
+                            let look = Look::new(palette::COMMENT);
+                            self.text.paint_at(painter, pos2(rect.min.x + pad + indent, y), Align2::LEFT_TOP, &[(&format!("no image {src}"), look)]);
+                        }
+                    }
+                    y += size.y.ceil() + IMAGE_SPACE;
+                }
                 for bg in &layout.backgrounds {
                     let [x0, y0, x1, y1] = bg.rect;
                     let r = Rect::from_min_max(pos2(x0 / ppp, y0 / ppp), pos2(x1 / ppp, y1 / ppp)).translate(origin.to_vec2());
@@ -446,6 +543,8 @@ impl App {
         if let Some(at) = popup_at {
             self.suggestions(ui.ctx(), at);
         }
+        // The pictures of images no longer shown go.
+        self.pictures.retain(|p, _| shown.contains(p));
         self.cache = next_cache;
         self.layouts = layouts;
         if drag_started.is_some() {
@@ -840,6 +939,7 @@ fn main() -> eframe::Result {
                 prompt_height: 0.0,
                 index,
                 indexed: Instant::now(),
+                pictures: HashMap::new(),
             }))
         }),
     )
@@ -848,6 +948,16 @@ fn main() -> eframe::Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn images_show_as_large_as_they_are_within_the_column() {
+        // As large as it is (in points), at most as wide as the column and
+        // as tall as allowed, keeping its proportions.
+        assert_eq!(fit(Vec2::new(200.0, 100.0), 2.0, 700.0), Vec2::new(100.0, 50.0));
+        assert_eq!(fit(Vec2::new(1400.0, 700.0), 1.0, 700.0), Vec2::new(700.0, 350.0));
+        assert_eq!(fit(Vec2::new(100.0, MAX_IMAGE_HEIGHT * 2.0), 1.0, 700.0), Vec2::new(50.0, MAX_IMAGE_HEIGHT));
+        assert_eq!(fit(Vec2::ZERO, 1.0, 700.0), Vec2::ZERO);
+    }
 
     #[test]
     fn clicks_off_the_blocks_land_in_the_column() {

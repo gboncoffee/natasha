@@ -17,6 +17,8 @@ enum Make {
     Span(Markup),
     /// A link: its target is asked for, then inserted there.
     Link,
+    /// An image: the path of its file is asked for, then inserted there.
+    Image,
     /// A block of code: its language is asked for.
     Block,
     /// An anchor: its name is asked for.
@@ -378,17 +380,20 @@ impl Editor {
         let prefix = t.line_mark(start).is_none().then(|| &t.text[t.line_start(start)..start]);
         let alone = prefix.filter(|p| p.chars().all(|c| c == ' '));
         let indent = |p: &str| (p.len() / 2).min(u8::MAX as usize) as u8;
+        // An image's text is plain: nothing starts inside it.
+        let in_image = t.spans_at(At::new(start, 0)).iter().any(|&i| matches!(t.marks[i].kind, Markup::Image(_)));
         let span = |m: Markup| {
             // Not inside a span of the same kind (nor a link in a link).
             let same = |k: Markup| std::mem::discriminant(&k) == std::mem::discriminant(&m);
-            (!t.spans_at(At::new(start, 0)).iter().any(|&i| same(t.marks[i].kind))).then_some((Make::Span(m), remove))
+            (!in_image && !t.spans_at(At::new(start, 0)).iter().any(|&i| same(t.marks[i].kind))).then_some((Make::Span(m), remove))
         };
         match e.kind {
             "bold" => span(Markup::Bold),
             "italic" => span(Markup::Italic),
             "code" => span(Markup::Code),
             "link" => span(Markup::Link(Name::new("?"))).map(|_| (Make::Link, remove)),
-            "anchor" => Some((Make::Anchor, remove)),
+            "image" => span(Markup::Image(Name::new("?"))).map(|_| (Make::Image, remove)),
+            "anchor" => (!in_image).then_some((Make::Anchor, remove)),
             "block" => (alone? == "").then_some((Make::Block, remove)),
             "verse" => (alone? == "").then_some((Make::Line(Markup::Verse), remove)),
             "bullet" => Some((Make::Line(Markup::Bullet { indent: indent(alone?) }), remove + alone?.len())),
@@ -435,6 +440,7 @@ impl Editor {
                 self.set_caret(Pos::Text(inside));
             }
             Make::Link => ask(self, PromptKind::LinkTo),
+            Make::Image => ask(self, PromptKind::Image),
             Make::Block => ask(self, PromptKind::Language),
             Make::Anchor => ask(self, PromptKind::Anchor),
             Make::Line(m) => {
@@ -458,6 +464,20 @@ impl Editor {
     /// Makes the main selection's text a link to `target`; without a
     /// selection, inserts the target as a link to itself.
     pub(super) fn make_link(&mut self, target: &str) -> bool {
+        self.make_span_to(target, Markup::Link, "a link is text of one line, in no other link and not in code")
+    }
+
+    /// Makes the main selection's text an image of the file at `path` (what
+    /// describes it); without a selection, inserts the path as the text of
+    /// an image of it.
+    pub(super) fn make_image(&mut self, path: &str) -> bool {
+        self.make_span_to(path, Markup::Image, "an image is text of one line, with no formatting inside, in no other image and not in code")
+    }
+
+    /// Makes the main selection's text a span of `kind` to `target` (a link,
+    /// an image); without a selection, inserts the target as the text of
+    /// one. `refused`: why it could not be made.
+    fn make_span_to(&mut self, target: &str, kind: fn(Name) -> Markup, refused: &str) -> bool {
         let target = target.trim();
         let Some(sel) = self.selections.get(self.primary).copied() else { return false };
         let (Some(a), Some(b)) = (Editor::text_at(sel.anchor), Editor::text_at(sel.head)) else { return false };
@@ -471,11 +491,11 @@ impl Editor {
         }
         let mut done = false;
         self.edit_text(|t| {
-            done = !t.in_code(At::new(start, 0)) && t.wrap(start, end, Markup::Link(Name::new(target)));
+            done = !t.in_code(At::new(start, 0)) && t.wrap(start, end, kind(Name::new(target)));
             Shift::None
         });
         if !done {
-            self.status = "a link is text of one line, in no other link and not in code".into();
+            self.status = refused.into();
         }
         self.refresh();
         self.normalize();

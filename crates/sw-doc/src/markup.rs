@@ -38,9 +38,9 @@ impl std::fmt::Display for Name {
     }
 }
 
-/// Formatting of a range of the text. `Bold`, `Italic`, `Code` and `Link`
-/// are spans inside a line; the others make a whole line (its content,
-/// without the line break).
+/// Formatting of a range of the text. `Bold`, `Italic`, `Code`, `Link` and
+/// `Image` are spans inside a line; the others make a whole line (its
+/// content, without the line break).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Markup {
     /// `*...*`.
@@ -51,6 +51,10 @@ pub enum Markup {
     Code,
     /// `[...](target)`: a link to a place (see `docs::Target`).
     Link(Name),
+    /// `![...](path)`: an image, the picture in the file at a path
+    /// (relative to the document's directory; see `docs::image_path`); its
+    /// text describes it, plain (no other span inside it).
+    Image(Name),
     /// `#`, `##`, ... (level 1 to 6) at the start of a line.
     Heading(u8),
     /// `- ` at the start of a line, after `indent` levels of two spaces.
@@ -71,7 +75,7 @@ pub enum Markup {
 impl Markup {
     /// Whether it makes a whole line (rather than a span of text).
     pub fn is_line(self) -> bool {
-        !matches!(self, Markup::Bold | Markup::Italic | Markup::Code | Markup::Link(_))
+        !matches!(self, Markup::Bold | Markup::Italic | Markup::Code | Markup::Link(_) | Markup::Image(_))
     }
 
     /// Whether its text is code (verbatim: no markup inside it).
@@ -90,7 +94,7 @@ impl Markup {
         matches!(self, Markup::Bullet { .. } | Markup::Numbered { .. } | Markup::Check { .. })
     }
 
-    /// The marker that opens a span (`*`, `/`, `` ` ``, `[`), or what starts a line.
+    /// The marker that opens a span (`*`, `/`, `` ` ``, `[`, `![`), or what starts a line.
     pub fn marker(self) -> String {
         let pad = |indent: u8| "  ".repeat(indent as usize);
         match self {
@@ -98,6 +102,7 @@ impl Markup {
             Markup::Italic => "/".into(),
             Markup::Code => "`".into(),
             Markup::Link(_) => "[".into(),
+            Markup::Image(_) => "![".into(),
             Markup::Heading(l) => format!("{} ", "#".repeat(l.clamp(1, 6) as usize)),
             Markup::Bullet { indent } => format!("{}- ", pad(indent)),
             Markup::Numbered { indent, n } => format!("{}{n}. ", pad(indent)),
@@ -106,10 +111,10 @@ impl Markup {
         }
     }
 
-    /// The marker that closes a span (`*`, `/`, `` ` ``, `](target)`).
+    /// The marker that closes a span (`*`, `/`, `` ` ``, `](target)`, `](path)`).
     pub fn close_marker(self) -> String {
         match self {
-            Markup::Link(t) => format!("]({t})"),
+            Markup::Link(t) | Markup::Image(t) => format!("]({t})"),
             other => other.marker(),
         }
     }

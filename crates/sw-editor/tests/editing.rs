@@ -1,7 +1,7 @@
 //! Editing text: typing, moving, selecting, formatting and code.
 
 use sw_doc::text::At;
-use sw_editor::{Action, BlockKind, Editor, Markup, Motion, NoLayout, Pos};
+use sw_editor::{Action, BlockKind, Editor, Markup, Motion, Name, NoLayout, Pos};
 
 fn keys(e: &mut Editor, names: &[&str]) {
     for k in names {
@@ -314,6 +314,46 @@ fn links_are_started_by_their_name() {
     typing(&mut e, "\\c");
     let names: Vec<&str> = e.suggestions().iter().map(|s| s.name).collect();
     assert_eq!(names, ["code", "check"]);
+}
+
+#[test]
+fn images_are_started_by_their_name() {
+    let mut e = Editor::from_source("").unwrap();
+    typing(&mut e, "a \\ima");
+    keys(&mut e, &["Tab"]);
+    assert_eq!(e.prompt.as_ref().map(|p| p.question()), Some("Image: "));
+    typing(&mut e, "pics/cat.png");
+    keys(&mut e, &["Ctrl+Enter"]);
+    assert_eq!(source(&e), "a <img src=\"pics/cat.png\"/>");
+    // Its text describes it, plain: no formatting starts in it (the cursor
+    // is at its end, inside it).
+    typing(&mut e, " \\bo");
+    assert!(e.suggestions().is_empty());
+    keys(&mut e, &["Backspace", "Backspace", "Backspace"]);
+    typing(&mut e, "of a cat");
+    assert_eq!(source(&e), "a <img src=\"pics/cat.png\" alt=\"pics/cat.png of a cat\"/>");
+    // The selection is made one by the command, its text describing it.
+    let mut e = editor("A cat, sleeping.");
+    keys(&mut e, &["Shift+Right", "Shift+Right", "Shift+Right", "Shift+Right", "Shift+Right", "Alt+X"]);
+    typing(&mut e, "make-image");
+    keys(&mut e, &["Ctrl+Enter"]);
+    assert_eq!(e.prompt.as_ref().map(|p| p.question()), Some("Image: "));
+    typing(&mut e, "~/cat.png");
+    keys(&mut e, &["Ctrl+Enter"]);
+    assert_eq!(source(&e), "<img src=\"~/cat.png\" alt=\"A cat\"/>, sleeping.");
+    // Its block shows its picture, and its text as an image's.
+    let b = &e.view().blocks[0];
+    assert_eq!(b.images, [Name::new("~/cat.png")]);
+    assert!(b.runs.iter().any(|r| r.style.image && r.text == "A cat"), "{:?}", b.runs);
+    // Not in code.
+    let mut e = editor("<code>x</code>");
+    keys(&mut e, &["Right", "Shift+Right", "Alt+X"]);
+    typing(&mut e, "make-image");
+    keys(&mut e, &["Ctrl+Enter"]);
+    typing(&mut e, "x.png");
+    keys(&mut e, &["Ctrl+Enter"]);
+    assert_eq!(source(&e), "<code>x</code>");
+    assert!(e.status.starts_with("an image is"), "{}", e.status);
 }
 
 #[test]

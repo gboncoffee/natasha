@@ -28,6 +28,7 @@ A document (a `.sw` file) is text with markup, written like HTML:
 <meta creation="2026-12-06T14:30:05-03:00"/>
 <h1>A title</h1>
 Text with <b>bold</b>, <i>italic</i> and <i>nested <b>bold</b></i> spans, a <a href="notes#ideas">link</a>, an <a id="here"></a>anchor and <code>code</code>.
+<img src="pics/cat.png" alt="A cat, sleeping"/>
 Each line of text is a paragraph.
 <verse>
 A verse keeps its lines
@@ -56,6 +57,11 @@ ls -la | grep "<sw>"
   link inside it) are spans inside a line, closed on their line (a span not
   closed there is text). `<code>` is verbatim: nothing inside it is markup.
 * `<a id="name"></a>` is an **anchor**, a named place of the text.
+* `<img src="pics/cat.png" alt="A cat"/>` is an **image**: the picture in
+  the file at `src` (relative to the document's directory; `~/x.png` is in
+  the home directory), a span inside a line whose text, its `alt` (its
+  `src` when it has none), describes it. That text is plain: no other span
+  is inside it. PNG, JPEG, GIF, WebP and BMP pictures are shown.
 * `<h1>` to `<h6>` make a line a title. `<ul>` and `<ol>` (`start="3"`) hold
   `<li>` items, one line each (`value="7"` renumbers one), with the lists
   nested in an item after its text; an item starting with
@@ -167,7 +173,7 @@ the commands of the keys, each shown with its key.
 
 `Alt+X` asks `Command: ` and runs a command by its name, chosen the same way:
 what the keys do (`save`, `rename`, `toggle-panel`…, each shown with its key)
-and a few that have no key (`code-block`, `anchor`, `single-cursor`,
+and a few that have no key (`code-block`, `anchor`, `make-image`, `single-cursor`,
 `delete-document`, `tangle-to`, `default-language`, `default-tangle-to`,
 `tangle-dir`, `toggle-tangle-on-save`).
 
@@ -190,6 +196,15 @@ A link goes to a place of a document. Clicking its text follows it;
 a selection, it inserts the target as a link to itself): `Ctrl+K`, then
 `Ctrl+V`, links to the place copied.
 
+### Images
+
+An image is made as a link is: `make-image` (Format, Make Image…) asks
+`Image: ` for the path of its file, offering the pictures next to the
+document (in its directory and a few levels under it, the last changed
+first), and makes the selected text an image of it, that text describing
+it; without a selection, it inserts the path as the text of an image of it.
+`\image`, then `Tab`, asks the same where it is typed.
+
 ## Editing
 
 Text is edited in place, as in a word processor: each line of text is a
@@ -203,10 +218,14 @@ bold text, titles, lists and code as through plain text.
 
 * Formatted text shows formatted, its markup hidden: titles larger, bold and
   italic text as such, code in a monospace font, list items with a bullet,
-  their number or a box, a verse set in from the left. A verse, a block of
+  their number or a box, a verse set in from the left, an image's picture
+  above the text of its line (as large as it is, at most as wide as the
+  column; a line saying so when its file does not read as one) and its text
+  in italics, in color. A verse, a block of
   code or a title with no text shows what it is (`verse`, `code`, `title`),
   dimmed, so that it is still seen. The markers (`*` around bold text, `/`
   around italic text, `` ` `` around code, `[`…`](target)` around a link,
+  `![`…`](path)` around an image,
   `#1`… before a title, `1. ` before a numbered item, `⚓name` for an
   anchor) show only while the cursor is on them; a bullet item always shows
   its dot, a task its box, and clicking the box checks or unchecks it
@@ -217,9 +236,10 @@ bold text, titles, lists and code as through plain text.
 
   | Typed | Where | Tab gives |
   |---|---|---|
-  | `\bold`, `\italic`, `\code` | anywhere in the text (not inside a span of the same kind) | an empty span, the cursor inside |
-  | `\link` | anywhere in the text (not inside a link) | asks for a target and inserts a link to it, whose text is the target |
-  | `\anchor` | anywhere in the text | asks for a name and adds an anchor there |
+  | `\bold`, `\italic`, `\code` | anywhere in the text (not inside a span of the same kind, nor an image) | an empty span, the cursor inside |
+  | `\link` | anywhere in the text (not inside a link, nor an image) | asks for a target and inserts a link to it, whose text is the target |
+  | `\image` | anywhere in the text (not inside an image) | asks for the path of a picture and inserts an image of it, whose text is the path |
+  | `\anchor` | anywhere in the text (not inside an image) | asks for a name and adds an anchor there |
   | `\block` | alone at the start of a line | asks for a language (or none) and makes the line code |
   | `\verse` | alone at the start of a line | the line becomes a verse |
   | `\title`, `\h1`… `\h6` | alone at the start of a line | the line becomes a title |
@@ -416,7 +436,8 @@ or the name of a document of `~/sw`. Each line of text is
 a paragraph (empty ones are left out); a verse keeps its lines broken,
 without its scansion. In
 the HTML, prose is justified, titles are anchors by their slugs and links
-to other documents go to their `.html` files next to each other.
+to other documents go to their `.html` files next to each other. Images are
+images in both, their texts their descriptions.
 
 ## Architecture
 
@@ -425,7 +446,7 @@ to other documents go to their `.html` files next to each other.
 | `sw-doc` | Documents: rich text (`text.rs`: a string with its formatting as ranges, places as offsets and depths among markers, edits that move places along), the markup format (`format.rs`, parsed and printed with round trip), what the text means (`semantics.rs`), the index of the documents known, those of `~/sw` and those linked to (`index.rs`), export to Markdown and HTML (`export.rs`), where documents live and how links name places (`docs.rs`), and tangling blocks of code into files (`tangle.rs`). |
 | `sw-editor` | Editing kernel independent of any GUI: the view (styled blocks plus the places of the cursor), multiple selections kept valid across edits, undo, the editing actions (`action.rs`) and the keys and clicks that run them (`keys.rs`). |
 | `sw-text` | The typographic stack, independent of any GUI: fontconfig (loaded at run time) matches fonts, finds a fallback font for every character the requested one lacks and dictates rendering options; HarfRust shapes; UAX #14 line breaking and grapheme clusters give lines and cursor positions; FreeType hints and rasterizes. |
-| `sw-gui` | The egui window: turns key presses and clicks into key names, draws the view, the selections and the panel of what the document means (all text laid out by `sw-text`, `text.rs`), and provides layout for vertical motion. |
+| `sw-gui` | The egui window: turns key presses and clicks into key names, draws the view, the selections, the pictures of images and the panel of what the document means (all text laid out by `sw-text`, `text.rs`), and provides layout for vertical motion. |
 | `sw-cli` | `sw render`, `export`, `fmt`, `outline`, `tasks`, `links`, `backlinks`, `tangle`. |
 
 ### Text rendering

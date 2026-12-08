@@ -97,6 +97,7 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
     ("toggle-tangle-on-save", "", "tangle the document whenever it is saved, or stop"),
     ("return", "Alt+Left", "go back where the last link was followed from"),
     ("make-link", "Ctrl+K", "make the selection a link"),
+    ("make-image", "", "make the selection an image of a file (or insert one)"),
     ("link-here", "Ctrl+Shift+L", "copy a link to the cursor's place"),
     ("code-block", "", "make the line a block of code"),
     ("tangle-to", "", "set the file the block of code is tangled to"),
@@ -162,6 +163,7 @@ pub const MENUS: &[(&str, &[(&str, &str)])] = &[
         "Format",
         &[
             ("Make Link…", "make-link"),
+            ("Make Image…", "make-image"),
             ("Block of Code…", "code-block"),
             ("Tangle Block To…", "tangle-to"),
             ("Default Language…", "default-language"),
@@ -208,6 +210,7 @@ pub fn command(name: &str) -> Option<Action> {
     match name.trim() {
         "code-block" => Some(Action::Prompt(PromptKind::Language)),
         "anchor" => Some(Action::Prompt(PromptKind::Anchor)),
+        "make-image" => Some(Action::Prompt(PromptKind::Image)),
         "single-cursor" => Some(Action::SingleCursor),
         "delete-document" => Some(Action::Prompt(PromptKind::DeleteDocument)),
         "tangle-to" => Some(Action::Prompt(PromptKind::Tangle)),

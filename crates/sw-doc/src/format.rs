@@ -6,6 +6,8 @@
 //! - `<b>bold</b>`, `<i>italic</i>` and `<a href="target">a link</a>`:
 //!   spans inside a line (nestable, with no link inside a link);
 //! - `<code>text</code>`: code in the text, verbatim;
+//! - `<img src="cat.png" alt="A cat"/>`: an image, a span whose text is its
+//!   `alt` (its `src` when it has none);
 //! - `<a id="name"></a>`: an anchor, a named place of the text;
 //! - `<h1>Title</h1>` to `<h6>`: a title, a whole line;
 //! - lists, a line per item: `<ul>` and `<ol>` (`start="3"`) holding `<li>`
@@ -265,6 +267,17 @@ impl DocParser<'_> {
                         Some(_) => continue,
                         None => self.i = save,
                     }
+                }
+                // An image: `<img src="path" alt="text"/>`, its text the
+                // `alt` (the path, without one).
+                if t.is(false, "img")
+                    && let Some(src) = t.attr("src").flatten().filter(|s| !s.trim().is_empty())
+                {
+                    let alt = t.attr("alt").flatten().filter(|a| !a.is_empty()).unwrap_or(src).to_string();
+                    flush(&mut text, &mut out);
+                    out.push(Piece::Span(Markup::Image(Name::new(src)), vec![Piece::Text(alt)]));
+                    self.i += t.len;
+                    continue;
                 }
                 // An anchor: `<a id="name"></a>` (or `<a id="name"/>`).
                 if t.is(false, "a")
@@ -575,16 +588,28 @@ fn span_tag(m: Markup, open: bool) -> String {
     }
 }
 
+/// The tag of an image of the file at `src`, described by `text`.
+fn img_tag(src: &str, text: &str) -> String {
+    match text {
+        t if t == src => format!("<img src=\"{}\"/>", escape_attr(src)),
+        t => format!("<img src=\"{}\" alt=\"{}\"/>", escape_attr(src), escape_attr(t)),
+    }
+}
+
 /// Bytes `from..to` of a line of rich text, with its spans and anchors.
 fn print_inline(t: &RichText, from: usize, to: usize, out: &mut String) {
     let mut o = from;
     let mut anchors = t.anchors.iter().skip_while(|a| a.offset < from).peekable();
     loop {
+        // Anchors here (those inside an image, skipped with it, are lost).
+        while anchors.next_if(|a| a.offset < o).is_some() {}
         while let Some(a) = anchors.next_if(|a| a.offset == o) {
             out.push_str(&format!("<a id=\"{}\"></a>", escape_attr(&a.name.get())));
         }
-        // Tags of the spans that end and start here (empty ones are not written).
+        // Tags of the spans that end and start here (empty ones are not
+        // written); an image is one tag, its text in it.
         let seq = t.boundaries(o);
+        let mut image = None;
         let mut j = 0;
         while j < seq.len() {
             let m = t.marks[seq[j].mark];
@@ -592,8 +617,17 @@ fn print_inline(t: &RichText, from: usize, to: usize, out: &mut String) {
                 j += 2;
                 continue;
             }
-            out.push_str(&span_tag(m.kind, seq[j].open));
+            match m.kind {
+                Markup::Image(src) if seq[j].open => image = Some((src, m.end)),
+                Markup::Image(_) => {}
+                kind => out.push_str(&span_tag(kind, seq[j].open)),
+            }
             j += 1;
+        }
+        if let Some((src, end)) = image {
+            out.push_str(&img_tag(&src.get(), &t.text[o..end]));
+            o = end;
+            continue;
         }
         if o >= to {
             break;

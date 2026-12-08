@@ -6,6 +6,9 @@
 //! cursor is on them (inside a span or right next to it, anywhere on a
 //! formatted line), except a list item's bullet, number or box.
 //!
+//! An image shows its picture above the text of its block, and its text
+//! (what describes it) as such.
+//!
 //! A scanned verse shows its syllables apart (a dot between them, a place
 //! for the cursor on each side of it), the letters of its stressed
 //! syllables as such (the stress itself hidden, no place for the cursor
@@ -53,6 +56,8 @@ pub struct Style {
     pub button: Option<usize>,
     /// Letters of a stressed syllable of a verse.
     pub stress: bool,
+    /// The text of an image (what describes it).
+    pub image: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -93,6 +98,9 @@ pub struct ViewBlock {
     /// `sw_doc::verse::count`): where each line ends (a character index)
     /// and its count.
     pub counts: Vec<(usize, usize)>,
+    /// The paths of the images of its text, in order (see `Markup::Image`):
+    /// their pictures show above it.
+    pub images: Vec<Name>,
 }
 
 impl ViewBlock {
@@ -271,13 +279,15 @@ struct Builder<'a> {
     reveal: &'a [usize],
     /// Offsets of the cursors: the anchors there show.
     cursors: &'a [usize],
+    /// The images of the pending pieces.
+    images: Vec<Name>,
 }
 
 /// Builds the view of a text. With `source`, the document's markup is
 /// shown instead, as it is being edited. `reveal`: the marks whose markers
 /// show (see [`revealed_marks`]); `cursors`: the offsets of the cursors.
 pub fn build(t: &RichText, source: Option<&SourceView>, reveal: &[usize], cursors: &[usize]) -> View {
-    let mut b = Builder { view: View::default(), para: vec![], t, index: TextIndex::new(t), reveal, cursors };
+    let mut b = Builder { view: View::default(), para: vec![], t, index: TextIndex::new(t), reveal, cursors, images: vec![] };
     match source {
         Some(src) => b.source(src),
         None => b.text(),
@@ -387,6 +397,11 @@ impl Builder<'_> {
         let t = self.t;
         let verse = verse && verse::is_scanned(&t.text[from..to]);
         let syllables = if verse { verse::syllables(&t.text, from, to) } else { vec![] };
+        for m in t.marks.iter().filter(|m| from <= m.start && m.start < to && m.start < m.end) {
+            if let Markup::Image(src) = m.kind {
+                self.images.push(src);
+            }
+        }
         let mut o = from;
         // The style of the spans over `o`: it only changes where a span
         // starts or ends.
@@ -434,6 +449,7 @@ impl Builder<'_> {
                             s.underline = true;
                             s.button = Some(self.action(Action::Goto(target.get().to_string())));
                         }
+                        Markup::Image(_) => s.image = true,
                         _ => {}
                     }
                 }
@@ -488,10 +504,16 @@ impl Builder<'_> {
         if len > 0 {
             self.view.stops.push(Stop { block, display: len, pos: Pos::Source(src.buffer.len()) });
         }
-        self.view.blocks.push(ViewBlock { kind: BlockKind::Source, runs: vec![Run { text: runs, style }], len, counts: vec![] });
+        self.view.blocks.push(ViewBlock { kind: BlockKind::Source, runs: vec![Run { text: runs, style }], len, counts: vec![], images: vec![] });
         if let Some(e) = &src.error {
             let len = e.chars().count();
-            self.view.blocks.push(ViewBlock { kind: BlockKind::Error, runs: vec![Run { text: e.clone(), style: Style::default() }], len, counts: vec![] });
+            self.view.blocks.push(ViewBlock {
+                kind: BlockKind::Error,
+                runs: vec![Run { text: e.clone(), style: Style::default() }],
+                len,
+                counts: vec![],
+                images: vec![],
+            });
         }
     }
 
@@ -499,6 +521,7 @@ impl Builder<'_> {
     /// is shown as it is: every space counts.
     fn flush(&mut self, kind: BlockKind) {
         let pieces = std::mem::take(&mut self.para);
+        let images = std::mem::take(&mut self.images);
         let block = self.view.blocks.len();
         let mut runs: Vec<Run> = vec![];
         let mut stops = vec![];
@@ -528,7 +551,7 @@ impl Builder<'_> {
         }
         if len > 0 || !stops.is_empty() {
             self.view.stops.extend(stops);
-            self.view.blocks.push(ViewBlock { kind, runs, len, counts });
+            self.view.blocks.push(ViewBlock { kind, runs, len, counts, images });
         }
     }
 }

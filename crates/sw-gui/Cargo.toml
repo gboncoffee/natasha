@@ -10,3 +10,4 @@ sw-editor.workspace = true
 sw-doc.workspace = true
 eframe = "0.38.0"
 sw-text.workspace = true
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
