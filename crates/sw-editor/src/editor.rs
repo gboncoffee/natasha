@@ -588,6 +588,9 @@ impl Editor {
         if action.edits() && self.source.is_none() {
             self.settle_verses();
         }
+        if self.source.is_none() {
+            self.prune_empty_spans();
+        }
         if !typing {
             self.close_group();
         }

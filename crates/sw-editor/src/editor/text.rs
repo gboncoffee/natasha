@@ -52,9 +52,77 @@ impl Editor {
         after
     }
 
-    /// Deletes bytes `from..to` of the text.
+    /// Deletes bytes `from..to` of the text. A span whose whole text it
+    /// deletes from inside it (a link's, an image's) stays, empty, with the
+    /// cursors that were in it inside it, so that its text can be typed
+    /// again; it goes once no cursor is in it (see `prune_empty_spans`).
     fn text_delete(&mut self, from: At, to: usize) {
+        let t = &self.doc.text;
+        let a = from.offset;
+        let seq = t.boundaries(a);
+        let open = |i: usize| seq.iter().position(|k| k.mark == i && k.open);
+        // The innermost span the deletion empties that it starts inside of
+        // (an empty span holds no other one).
+        let emptied = t.spans_at(from).into_iter().filter(|&i| a < to && t.marks[i].start == a && t.marks[i].end == to).max_by_key(|&i| open(i));
+        let kept = emptied.map(|i| {
+            // The markers before its own that stay (of the spans not emptied).
+            let gone = |k: usize| t.marks[k].start >= a && t.marks[k].end <= to;
+            let before = seq[..open(i).unwrap_or(0)].iter().filter(|k| !gone(k.mark)).count();
+            let inside: Vec<(usize, bool)> = self
+                .selections
+                .iter()
+                .enumerate()
+                .flat_map(|(n, s)| [(n, true, s.head), (n, false, s.anchor)])
+                .filter(|&(_, _, p)| matches!(p, Pos::Text(x) if t.spans_at(x).contains(&i)))
+                .map(|(n, head, _)| (n, head))
+                .collect();
+            (t.marks[i].kind, before, inside)
+        });
         self.edit_text(|t| t.delete(from, to));
+        let Some((kind, before, inside)) = kept else { return };
+        // Its place: after the `before` markers of non-empty spans there.
+        let t = &self.doc.text;
+        let seq = t.boundaries(a);
+        let mut depth = 0;
+        let mut n = 0;
+        while n < before && depth < seq.len() {
+            let m = t.marks[seq[depth].mark];
+            n += usize::from(m.start < m.end);
+            depth += 1;
+        }
+        let mut place = At::new(a, depth as u8);
+        self.edit_text(|t| {
+            let (p, _) = t.add_span(place, kind);
+            place = p;
+            Shift::None
+        });
+        for (n, head) in inside {
+            let s = &mut self.selections[n];
+            *(if head { &mut s.head } else { &mut s.anchor }) = Pos::Text(place);
+        }
+    }
+
+    /// Removes the empty spans no cursor is in (made by `\bold`, or emptied
+    /// by deleting their text): they stay only while their text is typed.
+    pub(super) fn prune_empty_spans(&mut self) {
+        loop {
+            let t = &self.doc.text;
+            let places: Vec<At> = self
+                .selections
+                .iter()
+                .flat_map(|s| [s.head, s.anchor])
+                .filter_map(|p| match p {
+                    Pos::Text(a) => Some(a),
+                    _ => None,
+                })
+                .collect();
+            let unused = (0..t.marks.len()).find(|&i| {
+                let m = t.marks[i];
+                !m.is_line() && m.start == m.end && !places.iter().any(|&p| p.offset == m.start && t.spans_at(p).contains(&i))
+            });
+            let Some(i) = unused else { return };
+            self.edit_text(|t| t.remove_mark(i));
+        }
     }
 
     /// Deleting next to the cursor, when it is a marker (Backspace right

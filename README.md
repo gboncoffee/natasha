@@ -249,6 +249,10 @@ bold text, titles, lists and code as through plain text.
   right after an opening or closing marker, `Delete` right before one,
   `Backspace` at the start of a formatted line. `Ctrl+U` removes the
   innermost formatting around the cursor (a span, an anchor, the line's).
+  Deleting the whole text of a span from inside it (a link's, an image's,
+  a bold word's) leaves the span, empty, with the cursor in it, so that its
+  text can be typed again: an empty span (one started by its name too)
+  goes once no cursor is in it.
 * `Enter` in a list item starts the next one (numbered one more, its box
   empty), and in an empty item ends the list; in a title it goes on in a
   paragraph, and in a span it closes the span and opens it again in the new

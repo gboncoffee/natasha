@@ -357,6 +357,48 @@ fn images_are_started_by_their_name() {
 }
 
 #[test]
+fn a_span_emptied_from_inside_stays_while_the_cursor_is_in_it() {
+    // A link's whole text deleted from inside it: typed again, it is the link's.
+    let mut e = Editor::from_source("").unwrap();
+    typing(&mut e, "see \\link");
+    keys(&mut e, &["Tab"]);
+    typing(&mut e, "notes");
+    keys(&mut e, &["Ctrl+Enter"]);
+    assert_eq!(source(&e), "see <a href=\"notes\">notes</a>");
+    keys(&mut e, &["Backspace", "Backspace", "Backspace", "Backspace", "Backspace"]);
+    // Empty, it is not written; the cursor is in it, its markers shown.
+    assert_eq!(source(&e), "see ");
+    assert_eq!(first_line(&e), "see [](notes)");
+    typing(&mut e, "ideas");
+    assert_eq!(source(&e), "see <a href=\"notes\">ideas</a>");
+    // Once the cursor leaves it, empty, it goes.
+    keys(&mut e, &["Backspace", "Backspace", "Backspace", "Backspace", "Backspace", "Left"]);
+    assert!(e.doc.text.marks.is_empty(), "{:?}", e.doc.text.marks);
+    keys(&mut e, &["Right"]);
+    typing(&mut e, "x");
+    assert_eq!(source(&e), "see x");
+    // Deleting forward, and the selected text, from inside it, as well.
+    let mut e = editor("a <b>bold</b> c");
+    keys(&mut e, &["Right", "Right", "Right", "Delete", "Delete", "Delete", "Delete"]);
+    typing(&mut e, "B");
+    assert_eq!(source(&e), "a <b>B</b> c");
+    keys(&mut e, &["Shift+Left"]);
+    typing(&mut e, "new");
+    assert_eq!(source(&e), "a <b>new</b> c");
+    // Not when its markers are deleted with it.
+    let mut e = editor("a <b>bold</b> c");
+    keys(&mut e, &["Right", "Right", "Shift+End", "Shift+Left", "Shift+Left"]);
+    typing(&mut e, "x");
+    assert_eq!(source(&e), "a x c");
+    // An empty span made by its name goes too, once left.
+    let mut e = Editor::from_source("").unwrap();
+    typing(&mut e, "a \\bold");
+    keys(&mut e, &["Tab", "Left", "Right"]);
+    typing(&mut e, "b");
+    assert_eq!(source(&e), "a b");
+}
+
+#[test]
 fn enter_splits_formatted_text() {
     let mut e = editor("<b>ab</b>\n");
     keys(&mut e, &["Right", "Right", "Enter"]);
