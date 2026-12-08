@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use sw_doc::docs::{self, Location, Target};
 use sw_doc::semantics::{self, LineIndex};
 use sw_doc::text::{Anchor, At, Mark, RichText};
-use sw_doc::{Document, files, format, tangle};
+use sw_doc::{Document, files, format, site, tangle};
 
 use crate::action::{Action, Motion, PromptKind};
 use crate::fuzzy::{self, Match};
@@ -232,6 +232,8 @@ pub struct Editor {
     pub clipboard: String,
     /// Set when text was copied: the host puts the clipboard on the system's.
     pub copied: bool,
+    /// A URL a link was followed to: the host opens it (in a browser).
+    pub open_url: Option<String>,
     /// Marks whose markers are shown (the cursors are on them).
     reveal: Vec<usize>,
     /// The line asked for, while it is.
@@ -283,6 +285,7 @@ impl Editor {
             parent: None,
             clipboard: String::new(),
             copied: false,
+            open_url: None,
             reveal: vec![],
             prompt: None,
             jumps: vec![],
@@ -689,6 +692,13 @@ impl Editor {
             Action::Redo => return self.undo(true),
             Action::Save => self.save(),
             Action::Quit => self.quit = true,
+            // A URL is out of The Software: the host opens it.
+            Action::Goto(target) if docs::is_url(target) => {
+                let url = target.trim().to_string();
+                self.status = format!("opened {url}");
+                self.open_url = Some(url);
+                return true;
+            }
             Action::Goto(target) => match docs::resolve_target(target, Some(&self.base_dir())) {
                 Ok((doc, loc)) => return self.goto(doc.as_deref(), &loc, layout),
                 Err(e) => {
@@ -715,6 +725,7 @@ impl Editor {
                     PromptKind::DefaultLanguage => Action::SetDefaultLanguage(text),
                     PromptKind::DefaultTangle => Action::SetDefaultTangle(text),
                     PromptKind::TangleDir => Action::SetTangleDir(text),
+                    PromptKind::Export => Action::Export(text),
                     PromptKind::DeleteDocument if text == "yes" => Action::DeleteDocument,
                     PromptKind::DeleteDocument => {
                         self.status = "not deleted".into();
@@ -762,6 +773,7 @@ impl Editor {
             Action::ToggleCheck(at) => return self.toggle_check(*at),
             Action::TogglePanel => self.panel = !self.panel,
             Action::Tangle => return self.tangle(),
+            Action::Export(dir) => return self.export(dir),
             Action::SetTangle(target) => return self.set_tangle(target),
             Action::ToggleTangleOnSave => {
                 let on = self.doc.meta(tangle::ON_SAVE) == Some("yes");
@@ -1206,6 +1218,8 @@ impl Editor {
             PromptKind::Image => docs::images_in(&self.base_dir()),
             // The directory it has.
             PromptKind::TangleDir => self.doc.meta(tangle::DIR).map(str::to_string).into_iter().collect(),
+            // The directory it was exported to.
+            PromptKind::Export => self.doc.meta(site::DIR).map(str::to_string).into_iter().collect(),
             // No first: chosen until another answer is.
             PromptKind::DeleteDocument => vec!["no".into(), "yes".into()],
             PromptKind::Rename | PromptKind::Anchor => vec![],
@@ -1462,5 +1476,42 @@ impl Editor {
             self.status.push_str(&format!(" ({unchanged} unchanged)"));
         }
         true
+    }
+
+    /// Exports the document (as it is, saved or not) and those it links to
+    /// as a website (see `sw_doc::site`) in the directory `dir` (relative to
+    /// the document's; empty: its `export-dir`), which becomes its
+    /// `export-dir`.
+    fn export(&mut self, dir: &str) -> bool {
+        if std::mem::take(&mut self.source_dirty) {
+            self.reparse();
+        }
+        let dir = match dir.trim() {
+            "" => self.doc.meta(site::DIR).unwrap_or_default().to_string(),
+            d => d.to_string(),
+        };
+        if dir.is_empty() {
+            self.status = "no directory to export to".into();
+            return false;
+        }
+        let Some(path) = self.name.clone() else {
+            self.status = "cannot export: the document has no file".into();
+            return false;
+        };
+        let out = match dir.strip_prefix("~/") {
+            Some(rest) => docs::home().join(rest),
+            None => files::resolve(Some(&self.base_dir()), &dir),
+        };
+        match site::export(&path, &self.doc, &out) {
+            Ok(report) => {
+                self.set_meta(site::DIR, &dir);
+                self.status = format!("exported {} to {dir}", report.summary());
+                true
+            }
+            Err(e) => {
+                self.status = format!("cannot export: {e}");
+                false
+            }
+        }
     }
 }

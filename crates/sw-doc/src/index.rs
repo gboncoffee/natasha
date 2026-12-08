@@ -112,6 +112,7 @@ fn outside(dir: &Path, from: &Path, links: &[Link]) -> Vec<PathBuf> {
     let base = files::dir_of(from);
     links
         .iter()
+        .filter(|l| !docs::is_url(&l.target))
         .filter_map(|l| docs::resolve_target(&l.target, base.as_deref()).ok()?.0)
         .map(|p| files::normalize(&p))
         .filter(|p| p.extension().is_some_and(|x| x == "sw") && !p.is_dir() && !inside(dir, p))
@@ -253,8 +254,12 @@ impl Index {
         docs::resolve_target(&link.target, files::dir_of(from).as_deref())
     }
 
-    /// Why a link of the document at `from` leads nowhere (`None`: it leads somewhere).
+    /// Why a link of the document at `from` leads nowhere (`None`: it leads
+    /// somewhere, or out of The Software, to a URL).
     pub fn check(&self, from: &Path, link: &Link) -> Option<Broken> {
+        if docs::is_url(&link.target) {
+            return None;
+        }
         let (doc, loc) = match Index::target_of(from, link) {
             Ok(t) => t,
             Err(e) => return Some(Broken::Target(e)),
@@ -282,7 +287,7 @@ impl Index {
             if canon(&e.path) == target {
                 continue;
             }
-            for l in &e.links {
+            for l in e.links.iter().filter(|l| !docs::is_url(&l.target)) {
                 if let Ok((Some(doc), _)) = Index::target_of(&e.path, l)
                     && canon(&doc) == target
                 {

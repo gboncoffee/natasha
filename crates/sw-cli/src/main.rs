@@ -4,13 +4,16 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use sw_doc::index::Index;
-use sw_doc::{Document, docs, export, files, semantics, tangle};
+use sw_doc::{Document, docs, export, files, semantics, site, tangle};
 
 const USAGE: &str = "\
 usage:
   sw render <doc>                print the document as Markdown
   sw export md|html <doc> [out]  render the document as Markdown or HTML,
                                  to out or to standard output
+  sw export site <doc> <dir>     write the document and those it links to
+                                 (in its directory), as pages of HTML, to
+                                 dir, with the files they link to and show
   sw fmt <doc>                   print the document in canonical form
   sw outline <doc>               print its titles
   sw tasks [<doc>]               print its tasks (without a document, the
@@ -30,6 +33,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
         ["render", doc] => load(doc).map(|(_, d)| print!("{}", export::to_markdown(&d.text))),
+        ["export", "site", doc, dir] => export_site(doc, dir),
         ["export", format, doc] => export_to(format, doc, None),
         ["export", format, doc, out] => export_to(format, doc, Some(out)),
         ["fmt", doc] => load(doc).map(|(_, d)| print!("{}", d.source())),
@@ -74,7 +78,7 @@ fn export_to(format: &str, name: &str, out: Option<&str>) -> Result<(), String> 
     let text = match format {
         "md" | "markdown" => export::to_markdown(&doc.text),
         "html" => {
-            let title = semantics::outline(&doc.text).first().map_or_else(|| docs::short_name(&path), |h| h.text.clone());
+            let title = export::title(&doc.text).unwrap_or_else(|| docs::short_name(&path));
             export::to_html(&doc.text, &title)
         }
         _ => return Err(format!("no format {format} (md or html)")),
@@ -86,6 +90,20 @@ fn export_to(format: &str, name: &str, out: Option<&str>) -> Result<(), String> 
             Ok(())
         }
     }
+}
+
+/// Exports a document and those it links to as a website: each page and
+/// file, written or not (already as exported), then what was not exported.
+fn export_site(name: &str, dir: &str) -> Result<(), String> {
+    let (path, doc) = load(name)?;
+    let report = site::export(&path, &doc, Path::new(dir))?;
+    for (p, written) in report.pages.iter().chain(&report.files) {
+        println!("{}  {}", if *written { "written  " } else { "unchanged" }, Path::new(dir).join(p).display());
+    }
+    for s in &report.skipped {
+        eprintln!("not exported  {s}");
+    }
+    Ok(())
 }
 
 fn outline(doc: &Document) {

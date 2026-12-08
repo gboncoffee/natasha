@@ -46,6 +46,9 @@ pub enum PromptKind {
     DefaultTangle,
     /// The directory the document's blocks of code are tangled in (`Tangle directory: `).
     TangleDir,
+    /// The directory to export the document and those it links to in, as
+    /// a website (`Export to: `).
+    Export,
     /// Whether to delete the document (`Delete the document? (y/n) `), a
     /// question of yes or no (see [`PromptKind::is_yes_no`]).
     DeleteDocument,
@@ -65,6 +68,7 @@ impl PromptKind {
             PromptKind::DefaultLanguage => "Default language: ",
             PromptKind::DefaultTangle => "Default tangle to: ",
             PromptKind::TangleDir => "Tangle directory: ",
+            PromptKind::Export => "Export to: ",
             PromptKind::DeleteDocument => "Delete the document? (y/n) ",
         }
     }
@@ -165,6 +169,10 @@ pub enum Action {
     /// Set the directory the files the document's blocks of code are
     /// tangled to are relative to (empty: the document's own).
     SetTangleDir(String),
+    /// Export the document and those it links to as a website, in a
+    /// directory (empty: the document's `export-dir`), which becomes its
+    /// `export-dir`.
+    Export(String),
 }
 
 impl Action {

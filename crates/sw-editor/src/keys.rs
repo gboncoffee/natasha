@@ -95,6 +95,7 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
     ("delete-document", "", "delete the document, once confirmed"),
     ("tangle", "Ctrl+Shift+T", "write the blocks of code to their files (tangle)"),
     ("toggle-tangle-on-save", "", "tangle the document whenever it is saved, or stop"),
+    ("export-html", "", "write the document and those it links to as pages of HTML"),
     ("return", "Alt+Left", "go back where the last link was followed from"),
     ("make-link", "Ctrl+K", "make the selection a link"),
     ("make-image", "", "make the selection an image of a file (or insert one)"),
@@ -139,6 +140,8 @@ pub const MENUS: &[(&str, &[(&str, &str)])] = &[
             ("", ""),
             ("Tangle", "tangle"),
             ("Tangle on Save", "toggle-tangle-on-save"),
+            ("", ""),
+            ("Export HTML…", "export-html"),
             ("", ""),
             ("Quit", "quit"),
         ],
@@ -218,6 +221,7 @@ pub fn command(name: &str) -> Option<Action> {
         "default-tangle-to" => Some(Action::Prompt(PromptKind::DefaultTangle)),
         "tangle-dir" => Some(Action::Prompt(PromptKind::TangleDir)),
         "toggle-tangle-on-save" => Some(Action::ToggleTangleOnSave),
+        "export-html" => Some(Action::Prompt(PromptKind::Export)),
         n => COMMANDS.iter().find(|(c, k, _)| *c == n && !k.is_empty()).and_then(|(_, k, _)| key(k)),
     }
 }

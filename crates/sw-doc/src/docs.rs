@@ -68,9 +68,20 @@ pub fn anonymous_name() -> PathBuf {
     path
 }
 
+/// Whether a link target is a URL, a place out of The Software
+/// (`https://example.com/a#b`, `mailto:me@example.com`): a scheme, then
+/// `//` (or `mailto:`, `tel:`).
+pub fn is_url(target: &str) -> bool {
+    let target = target.trim();
+    let Some((scheme, rest)) = target.split_once(':') else { return false };
+    let mut chars = scheme.chars();
+    let scheme_ok = chars.next().is_some_and(|c| c.is_ascii_alphabetic()) && chars.all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c));
+    scheme_ok && (rest.starts_with("//") || matches!(scheme.to_ascii_lowercase().as_str(), "mailto" | "tel"))
+}
+
 /// Whether `name` (as written in a link) is a path rather than a name of a
 /// document of `~/sw`.
-fn is_path(name: &str) -> bool {
+pub(crate) fn is_path(name: &str) -> bool {
     name.starts_with('/') || name.starts_with("./") || name.starts_with("../") || name.starts_with("~/")
 }
 
@@ -265,6 +276,16 @@ mod tests {
         }
         for s in ["notes", "notes#ideas", "@3.5", "x@2"] {
             assert_eq!(t(s).to_string(), s);
+        }
+    }
+
+    #[test]
+    fn urls() {
+        for s in ["https://example.com", "http://a/b#c", "git+ssh://host/x", " ftp://x ", "mailto:me@example.com", "tel:+5541"] {
+            assert!(is_url(s), "{s}");
+        }
+        for s in ["notes", "notes#a:b", "./x:y", "/a/b", "~/x.sw", "c:/x", "1a://x", "://x", "@3.5"] {
+            assert!(!is_url(s), "{s}");
         }
     }
 

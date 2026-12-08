@@ -107,7 +107,7 @@ text.
 linked to from them, see [Your documents](#your-documents)), again when its
 file changes, to answer what only several documents say: the **backlinks** of a document
 (the links of the others to it), the links that **lead nowhere** (no such
-document, anchor or line), and the **open tasks** of all of them.
+document, anchor or line; URLs are not checked), and the **open tasks** of all of them.
 
 In the window, `Ctrl+Shift+O` shows them beside the document: the outline,
 the tasks not done, the documents linking to it and its links leading nowhere,
@@ -175,7 +175,7 @@ the commands of the keys, each shown with its key.
 what the keys do (`save`, `rename`, `toggle-panel`…, each shown with its key)
 and a few that have no key (`code-block`, `anchor`, `make-image`, `single-cursor`,
 `delete-document`, `tangle-to`, `default-language`, `default-tangle-to`,
-`tangle-dir`, `toggle-tangle-on-save`).
+`tangle-dir`, `toggle-tangle-on-save`, `export-html`).
 
 ### Links
 
@@ -190,6 +190,7 @@ A link goes to a place of a document. Clicking its text follows it;
 | `notes@12.5` | character 5 of its line 12 |
 | `#ideas`, `@3.5` | a place of the document of the link |
 | `./other`, `/a/b.sw` | a document by its path (relative to the document of the link) |
+| `https://example.com/a`, `mailto:me@example.com` | a URL: out of The Software, opened in the browser |
 
 `Ctrl+Shift+L` copies the target of the cursor's place (`notes@2.14`), and
 `Ctrl+K` asks for a target and makes the selected text a link to it (without
@@ -421,11 +422,78 @@ is edited with `Ctrl+E`. A block started with `\block`
 another is typed. A block of code shows its language and its file
 (`rust → src/main.rs`) at its top right.
 
+## Exporting
+
+A document is a page of HTML, and so, with the documents it links to, a
+website. `export-html` (File, Export HTML…) asks `Export to: ` for a
+directory (relative to the document's; `~/x` is in the home directory) and
+writes there the document as it is, saved or not, then every document it
+links to, those they link to, and so on, each a page:
+
+* A page is at the path of its document relative to the first one's
+  directory, `.html` for `.sw`: from `~/site/index.sw` to `~/public`,
+  `~/site/posts/a.sw` is `~/public/posts/a.html`. Only documents in that
+  directory (or under it) are exported.
+* The files they link to (`<a href="./cv.pdf">`) and the pictures of their
+  images are copied the same way; those out of that directory, to the
+  site's `files/`, by their names (`/home/me/Pictures/cat.jpg` is
+  `files/cat.jpg`, `files/cat-2.jpg` when another file has that name).
+* Links go from page to page by relative paths (`../index.html#ideas`); a
+  link to a line is one to its page. A URL is left as it is. A link to
+  what is not exported (a document out of the directory, or what is not
+  there) is only its text, and an image of it keeps its path; the status
+  bar counts them.
+* A file is written only when that changes what it holds; nothing else in
+  the directory is touched. Exporting a document where it is (into its
+  own directory) leaves its files as they are.
+* Pages are light or dark as the browser prefers; a button (at the end of
+  the sidebar, or of the page) chooses the other theme, which the browser
+  keeps for the next pages.
+
+The directory answered is kept in the document's metadata
+(`export-dir="../public"`) and offered first the next time (nothing,
+answered as typed: that one).
+
+Two sections are not text of the page: a title whose text is `@sidebar`
+or `@favicon` (at any level) starts one, which goes on until the next title
+of its level or a higher one:
+
+```html
+<h2>@sidebar</h2>
+<a href="./index">Me</a>
+
+<ul>
+<li><a href="./posts/index">Posts</a></li>
+<li><a href="https://git.example.com/">Git</a></li>
+</ul>
+Projects/
+<ul>
+<li><a href="./projects/calc">Calc</a></li>
+<li><a href="./projects/sw">The Software</a></li>
+</ul>
+<h2>@favicon</h2>
+<img src="pics/icon.png" alt="icon"/>
+<h1>Hello</h1>
+```
+
+* What follows `@sidebar` is the page's **sidebar**, beside its text (above
+  it on narrow screens): any text, usually lists of links. A list right
+  after a paragraph (its first item on the line after it, as `Projects/`)
+  is a **directory** named by that paragraph: only its name shows, and
+  clicking it shows the list under it (or hides it). A list after an
+  empty line is only a list. A link to the page itself is marked, and the
+  directory holding it shows its list from the start.
+* The picture of the first image after `@favicon` (or where its first link
+  goes) is the page's **icon**.
+* A page without either has those of the first document exported, their
+  links going where they go from it.
+
 ## Command line
 
 ```
 sw render <doc>                print the document as Markdown
 sw export md|html <doc> [out]  render it as Markdown or HTML
+sw export site <doc> <dir>     write it and the documents it links to as a website
 sw fmt <doc>                   print it in canonical form
 sw outline <doc>               its titles, with their lines and slugs
 sw tasks [<doc>]               its tasks (without a document: the open tasks of ~/sw
@@ -440,14 +508,18 @@ or the name of a document of `~/sw`. Each line of text is
 a paragraph (empty ones are left out); a verse keeps its lines broken,
 without its scansion. In
 the HTML, prose is justified, titles are anchors by their slugs and links
-to other documents go to their `.html` files next to each other. Images are
-images in both, their texts their descriptions.
+to other documents go to their `.html` files next to each other (a URL or a
+path to another file, to it); its `@sidebar` and `@favicon` are its sidebar
+and its icon. Images are images in both, their texts their descriptions.
+`sw export site` exports as `export-html` does (see
+[Exporting](#exporting)): it prints each page and file, written or not
+(`unchanged`), and what was not exported, with why.
 
 ## Architecture
 
 | Crate | Role |
 |---|---|
-| `sw-doc` | Documents: rich text (`text.rs`: a string with its formatting as ranges, places as offsets and depths among markers, edits that move places along), the markup format (`format.rs`, parsed and printed with round trip), what the text means (`semantics.rs`), the index of the documents known, those of `~/sw` and those linked to (`index.rs`), export to Markdown and HTML (`export.rs`), where documents live and how links name places (`docs.rs`), and tangling blocks of code into files (`tangle.rs`). |
+| `sw-doc` | Documents: rich text (`text.rs`: a string with its formatting as ranges, places as offsets and depths among markers, edits that move places along), the markup format (`format.rs`, parsed and printed with round trip), what the text means (`semantics.rs`), the index of the documents known, those of `~/sw` and those linked to (`index.rs`), export to Markdown and HTML (`export.rs`) and of a document and those it links to as a website (`site.rs`), where documents live and how links name places (`docs.rs`), and tangling blocks of code into files (`tangle.rs`). |
 | `sw-editor` | Editing kernel independent of any GUI: the view (styled blocks plus the places of the cursor), multiple selections kept valid across edits, undo, the editing actions (`action.rs`) and the keys and clicks that run them (`keys.rs`). |
 | `sw-text` | The typographic stack, independent of any GUI: fontconfig (loaded at run time) matches fonts, finds a fallback font for every character the requested one lacks and dictates rendering options; HarfRust shapes; UAX #14 line breaking and grapheme clusters give lines and cursor positions; FreeType hints and rasterizes. |
 | `sw-gui` | The egui window: turns key presses and clicks into key names, draws the view, the selections, the pictures of images and the panel of what the document means (all text laid out by `sw-text`, `text.rs`), and provides layout for vertical motion. |

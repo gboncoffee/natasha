@@ -458,3 +458,54 @@ fn documents_are_deleted_once_confirmed() {
     typing(&mut e, "Y");
     assert_eq!((e.short_name().as_str(), e.status.as_str()), ("first", "the first document is not deleted"));
 }
+
+#[test]
+fn documents_are_exported_with_those_they_link_to() {
+    let h = home();
+    let path = h.join("site/index.sw");
+    sw_doc::files::write(&h.join("site/posts/a.sw"), b"<h1>A</h1>\n<a href=\"../index\">home</a>\n").unwrap();
+    sw_doc::files::write(&path, b"<h1>@sidebar</h1>\n<a href=\"./index\">Home</a>\n<h1>Hi</h1>\n<a href=\"./posts/a\">a</a>\n").unwrap();
+    let mut e = Editor::open_or_new(&path).unwrap();
+    // The document as it is, saved or not.
+    keys(&mut e, &["Ctrl+End"]);
+    typing(&mut e, "!");
+    keys(&mut e, &["Alt+X"]);
+    typing(&mut e, "export-html");
+    keys(&mut e, &["Ctrl+Enter"]);
+    assert_eq!(e.prompt.as_ref().map(|p| p.question()), Some("Export to: "));
+    // No directory: none to offer, nor to export to.
+    assert!(e.prompt.as_ref().unwrap().matches.is_empty());
+    keys(&mut e, &["Ctrl+Enter"]);
+    assert_eq!(e.status, "no directory to export to");
+    keys(&mut e, &["Alt+X"]);
+    typing(&mut e, "export-html");
+    keys(&mut e, &["Ctrl+Enter"]);
+    typing(&mut e, "../public");
+    keys(&mut e, &["Enter"]);
+    assert_eq!(e.status, "exported 2 pages to ../public");
+    assert_eq!(e.doc.meta("export-dir"), Some("../public"));
+    let page = std::fs::read_to_string(h.join("public/index.html")).unwrap();
+    assert!(page.contains("<a href=\"posts/a.html\">a</a></p>\n<p>!</p>") && page.contains("<nav id=\"sidebar\">"), "{page}");
+    let page = std::fs::read_to_string(h.join("public/posts/a.html")).unwrap();
+    assert!(page.contains("<a href=\"../index.html\">Home</a>"), "{page}");
+    // Next time, the directory it was exported to is offered first.
+    keys(&mut e, &["Alt+X"]);
+    typing(&mut e, "export-html");
+    keys(&mut e, &["Ctrl+Enter"]);
+    assert_eq!(e.prompt.as_ref().unwrap().choice(), Some("../public"));
+    keys(&mut e, &["Enter"]);
+    assert_eq!(e.status, "exported 2 pages (2 unchanged) to ../public");
+}
+
+#[test]
+fn urls_are_links_out_of_the_software() {
+    let path = write_doc("urls", "<a href=\"https://example.com/a#b\">out</a> <a href=\"mailto:me@example.com\">me</a>\n");
+    let index = Index::docs(Some(&path));
+    let entry = index.entry(&path).unwrap();
+    assert!(entry.links.iter().all(|l| index.check(&path, l).is_none()), "{:?}", index.broken_links());
+    let mut e = Editor::open_or_new(&path).unwrap();
+    e.run(&Action::Goto("https://example.com/a#b".into()), &NoLayout);
+    assert_eq!(e.open_url.take().as_deref(), Some("https://example.com/a#b"));
+    assert_eq!(e.status, "opened https://example.com/a#b");
+    assert_eq!(e.short_name(), "urls");
+}

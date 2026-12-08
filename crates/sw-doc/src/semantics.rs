@@ -133,6 +133,37 @@ pub fn outline(t: &RichText) -> Vec<Heading> {
     out
 }
 
+/// The title of the section holding a page's sidebar when exported (see
+/// `export`).
+pub const SIDEBAR: &str = "@sidebar";
+/// The title of the section holding the picture of a page's icon when
+/// exported (see `export`).
+pub const FAVICON: &str = "@favicon";
+
+/// A section of the text: a title and what follows it, up to the next title
+/// of its level or a higher one (or the end).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Section {
+    /// The start of its title's line.
+    pub start: usize,
+    /// The end of its title's line, where its body starts.
+    pub body: usize,
+    /// Where it ends: the start of the next title of its level or a higher
+    /// one, or the end of the text.
+    pub end: usize,
+}
+
+/// The first section whose title's text is `title`.
+pub fn section(t: &RichText, title: &str) -> Option<Section> {
+    let mut headings = t.marks.iter().filter(|m| m.is_line()).filter_map(|m| match m.kind {
+        Markup::Heading(level) => Some((level, m.start, m.end)),
+        _ => None,
+    });
+    let (level, start, body) = headings.find(|&(_, s, e)| t.text[s..e].trim() == title)?;
+    let end = headings.find(|&(l, _, _)| l <= level).map_or(t.text.len(), |(_, s, _)| s);
+    Some(Section { start, body, end })
+}
+
 /// The places the text names: its anchors, then the slugs of its titles
 /// (an anchor wins over a title of the same name), with their offsets.
 pub fn anchors(t: &RichText) -> Vec<(String, usize)> {

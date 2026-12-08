@@ -709,6 +709,9 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.window(ui);
+        if let Some(url) = self.editor.open_url.take() {
+            ctx.open_url(egui::OpenUrl::new_tab(url));
+        }
         if self.editor.quit {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
