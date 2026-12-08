@@ -164,6 +164,33 @@ fn the_mouse_places_selects_and_drags() {
 }
 
 #[test]
+fn clicks_past_the_text_reach_its_end() {
+    // Below the text: its end, after the block it ends with.
+    let mut e = editor("ab\n<verse>\nv\n</verse>\n");
+    let end = e.doc.text.text.len();
+    assert!(e.pointer_end("Left", &NoLayout));
+    assert_eq!(e.cursor(), Some(Pos::After(end)));
+    typing(&mut e, "x");
+    assert_eq!(source(&e), "ab\n<verse>\nv\n</verse>\nx");
+    // Shift selects up to it, Alt adds a cursor there.
+    let mut e = editor("one two");
+    assert!(e.pointer("Left", 1, 0, 0, &NoLayout));
+    assert!(e.pointer_end("Shift+Left", &NoLayout));
+    assert_eq!(e.selected_text(), "one two");
+    let mut e = editor("one two");
+    assert!(e.pointer("Left", 1, 0, 0, &NoLayout));
+    assert!(e.pointer_end("Alt+Left", &NoLayout));
+    assert_eq!(e.selections().len(), 2);
+    // Near a link, between blocks, a click does not follow it.
+    let mut e = editor("<a href=\"#x\">link</a>\n<a id=\"x\"></a>there");
+    assert!(e.pointer_near("Left", 1, 0, 2, &NoLayout));
+    assert_eq!(e.cursor_location(), Some((0, 2)));
+    assert!(e.pointer("Left", 1, 0, 2, &NoLayout));
+    let there = e.doc.text.text.find("there").unwrap();
+    assert_eq!(e.cursor(), Some(Pos::Text(At::new(there, 0))));
+}
+
+#[test]
 fn words_selection_and_clipboard() {
     let mut e = editor("one two_2 three");
     keys(&mut e, &["Ctrl+Right", "Ctrl+Shift+Right"]);

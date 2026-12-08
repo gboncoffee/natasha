@@ -49,6 +49,31 @@ impl Layout for GuiLayout<'_> {
     }
 }
 
+/// Where a click on none of the blocks lands, from their rectangles (in
+/// order, one under the other).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Landing {
+    /// Beside the column of the text: nowhere.
+    Outside,
+    /// Above or between blocks: on the nearest one.
+    Block(usize),
+    /// Below the last block: the end of the text.
+    End,
+}
+
+fn landing(rects: &[Rect], p: egui::Pos2) -> Landing {
+    let (Some(first), Some(last)) = (rects.first(), rects.last()) else { return Landing::Outside };
+    if p.x < first.min.x || p.x > first.max.x {
+        return Landing::Outside;
+    }
+    if p.y >= last.max.y {
+        return Landing::End;
+    }
+    let distance = |r: &Rect| if p.y < r.min.y { r.min.y - p.y } else { (p.y - r.max.y).max(0.0) };
+    let nearest = (0..rects.len()).min_by(|&a, &b| distance(&rects[a]).total_cmp(&distance(&rects[b])));
+    nearest.map_or(Landing::Outside, Landing::Block)
+}
+
 /// A mouse drag in progress: the button (named like clicks), where it
 /// started and where it was last reported, as `(block, display)`.
 type Drag = (String, (usize, usize), (usize, usize));
@@ -287,7 +312,8 @@ impl App {
         let mut placed: Vec<(Rect, egui::Pos2)> = vec![];
         // Where the suggestions of the main cursor show: below its caret.
         let mut popup_at = None;
-        // Clicks that land on no block are outside the document's text.
+        // Clicks that land on no block: on the nearest one, at the end of
+        // the text or outside of it (see `landing`).
         let outside = ui.interact(ui.clip_rect(), ui.scope_id().with("outside"), Sense::click());
         // Whole physical pixels: glyphs must land on the pixel grid.
         let snap = |v: f32| (v * ppp).round() / ppp;
@@ -434,8 +460,23 @@ impl App {
         }
         if let Some((name, count, b, d)) = clicked {
             self.editor.pointer(&name, count, b, d, &layout);
-        } else if let Some((name, count)) = click_of(&outside, modifiers) {
-            self.editor.pointer_outside(&name, count, &layout);
+        } else if let Some((name, count)) = click_of(&outside, modifiers)
+            && let Some(p) = outside.interact_pointer_pos()
+        {
+            let rects: Vec<Rect> = placed.iter().map(|(r, _)| *r).collect();
+            match landing(&rects, p) {
+                Landing::Block(i) => {
+                    let (rect, origin) = placed[i];
+                    let local = (pos2(p.x, p.y.clamp(rect.min.y, rect.max.y - 1.0)) - origin) * ppp;
+                    self.editor.pointer_near(&name, count, i, self.layouts[i].hit(local.x, local.y), &layout);
+                }
+                Landing::End => {
+                    self.editor.pointer_end(&name, &layout);
+                }
+                Landing::Outside => {
+                    self.editor.pointer_outside(&name, count, &layout);
+                }
+            }
         }
     }
 }
@@ -781,6 +822,24 @@ fn main() -> eframe::Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clicks_off_the_blocks_land_in_the_column() {
+        let r = |y0: f32, y1: f32| Rect::from_min_max(pos2(100.0, y0), pos2(500.0, y1));
+        let rects = [r(10.0, 30.0), r(46.0, 60.0), r(68.0, 90.0)];
+        // Beside the column: nowhere.
+        assert_eq!(landing(&rects, pos2(50.0, 20.0)), Landing::Outside);
+        assert_eq!(landing(&rects, pos2(600.0, 200.0)), Landing::Outside);
+        // Above the first block, and between two, on the nearest.
+        assert_eq!(landing(&rects, pos2(300.0, 0.0)), Landing::Block(0));
+        assert_eq!(landing(&rects, pos2(300.0, 35.0)), Landing::Block(0));
+        assert_eq!(landing(&rects, pos2(300.0, 42.0)), Landing::Block(1));
+        assert_eq!(landing(&rects, pos2(300.0, 65.0)), Landing::Block(2));
+        // Below the last one, wherever in the column: the end.
+        assert_eq!(landing(&rects, pos2(100.0, 90.0)), Landing::End);
+        assert_eq!(landing(&rects, pos2(450.0, 700.0)), Landing::End);
+        assert_eq!(landing(&[], pos2(300.0, 20.0)), Landing::Outside);
+    }
 
     #[test]
     fn empty_environments_show_their_names() {

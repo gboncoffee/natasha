@@ -288,8 +288,11 @@ bold text, titles, lists and code as through plain text.
 Every typed character inserts itself. A click places the cursor (on a link,
 follows it), a double click selects the word and a triple click the line;
 `Shift`+click selects up to it, `Alt`+click adds a cursor, dragging selects,
-and a click outside the text leaves no cursor. Documents open without a
-cursor (an empty one can be typed into at once); a motion starts one.
+a click beside the end of a line is at its end, one between two blocks on
+the nearest (it follows no link), one below the text at its end (after a
+block, when it ends with one), and one beside the column of the text leaves
+no cursor. Documents open without a cursor (an empty one can be typed into
+at once); a motion starts one.
 
 The keymap is `sw_editor::keys::binding`; key names are those of
 `sw_editor::keys::key_event_name` (a typed character is named by itself;

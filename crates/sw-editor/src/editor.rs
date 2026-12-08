@@ -494,7 +494,6 @@ impl Editor {
     /// selects the word and a triple click the line; Shift+click selects up
     /// to it, Alt+click adds a cursor.
     pub fn pointer(&mut self, button: &str, count: u32, block: usize, display: usize, layout: &dyn Layout) -> bool {
-        use Action::*;
         if button == "Left"
             && count == 1
             && let Some(action) = self.view.button_at(block, display).cloned()
@@ -502,6 +501,14 @@ impl Editor {
             self.run(&action, layout);
             return true;
         }
+        self.pointer_near(button, count, block, display, layout)
+    }
+
+    /// Delivers a click near character `display` of `block` but not on its
+    /// text (in the space between blocks): as a click there, except that it
+    /// presses no button (a link is not followed, a box not checked).
+    pub fn pointer_near(&mut self, button: &str, count: u32, block: usize, display: usize, layout: &dyn Layout) -> bool {
+        use Action::*;
         let Some(p) = self.pos_at(block, display) else { return false };
         let action = match (button, count) {
             ("Left", 2) => Seq(vec![Move(Motion::To(p)), Move(Motion::WordRight), Extend(Motion::WordLeft)]),
@@ -522,6 +529,21 @@ impl Editor {
         let action = match button {
             "Left" => Action::Seq(vec![Action::Move(Motion::To(a)), Action::Extend(Motion::To(b))]),
             "Shift+Left" => Action::Extend(Motion::To(b)),
+            _ => return false,
+        };
+        self.run(&action, layout);
+        true
+    }
+
+    /// Delivers a click past the end of the text (below it): as a click on
+    /// its last place (after a block of code or a verse, when it ends with
+    /// one). `button` is named like clicks.
+    pub fn pointer_end(&mut self, button: &str, layout: &dyn Layout) -> bool {
+        let Some(p) = self.view.stops.last().map(|s| s.pos) else { return false };
+        let action = match button {
+            "Left" => Action::Move(Motion::To(p)),
+            "Shift+Left" => Action::Extend(Motion::To(p)),
+            "Alt+Left" => Action::AddCursor(Motion::To(p)),
             _ => return false,
         };
         self.run(&action, layout);
