@@ -40,6 +40,29 @@ fn code_is_verbatim() {
 }
 
 #[test]
+fn verses_are_lines_of_text() {
+    let src = "before\n<verse>\nA line, <i>with a span</i>,\n\n  and &lt;another&gt;\n</verse>\nafter";
+    let t = parse(src).unwrap();
+    assert_eq!(t.text, "before\nA line, with a span,\n\n  and <another>\nafter");
+    // Every line of it is a line of the verse, the empty one too.
+    let kinds: Vec<Option<Markup>> = t.lines().map(|(s, _)| t.line_kind(s)).collect();
+    assert_eq!(kinds, [None, Some(Markup::Verse), Some(Markup::Verse), Some(Markup::Verse), None]);
+    assert!(t.marks.iter().any(|m| m.kind == Markup::Italic && &t.text[m.start..m.end] == "with a span"));
+    round_trip(src);
+    round_trip("<verse>\nalone\n</verse>\n");
+    // An empty verse is an empty line of it; one not closed does not read.
+    let t = parse("<verse>\n</verse>\n").unwrap();
+    assert_eq!((t.text.as_str(), t.line_kind(0)), ("", Some(Markup::Verse)));
+    assert!(parse("<verse>\nnot closed\n").is_err());
+    // A verse and a block of code after it are two blocks.
+    round_trip("<verse>\nx\n</verse>\n<pre>\ny\n</pre>\n");
+    // Exported, its lines stay broken, its stanzas apart.
+    let t = parse("<verse>\none\n<b>two</b>\n\nthree\n</verse>\n").unwrap();
+    assert_eq!(export::to_markdown(&t), "one\\\n**two**\n\nthree\n");
+    assert!(export::to_html(&t, "V").contains("<p class=\"verse\">one\n<strong>two</strong>\n\nthree</p>"));
+}
+
+#[test]
 fn blocks_of_code_name_the_files_they_are_tangled_to() {
     let src = "<pre lang=\"rust\" tangle=\"src/a.rs\">\nx\n</pre>\n<pre lang=\"rust\" tangle=\"src/b.rs\">\ny\n</pre>\n<pre tangle=\"no\">\nz\n</pre>\n";
     round_trip(src);

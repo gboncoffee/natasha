@@ -29,6 +29,10 @@ A document (a `.sw` file) is text with markup, written like HTML:
 <h1>A title</h1>
 Text with <b>bold</b>, <i>italic</i> and <i>nested <b>bold</b></i> spans, a <a href="notes#ideas">link</a>, an <a id="here"></a>anchor and <code>code</code>.
 Each line of text is a paragraph.
+<verse>
+A verse keeps its lines
+  as they are written.
+</verse>
 <ul>
 <li>an item
   <ol>
@@ -44,9 +48,10 @@ ls -la | grep "<sw>"
 ```
 
 * Everything outside a tag is text, kept as written: spaces and line breaks
-  too: each line of text is a paragraph, an empty line an empty one. Only `<` and `>` are escaped, as `&lt;` and `&gt;` (`&amp;` stands for
-  `&` where it would read as one of them, `&quot;` for `"` in an attribute).
-  A tag that is none of these is text.
+  too: each line of text is a paragraph, an empty line an empty one. Only
+  `<` and `>` are escaped, as `&lt;` and `&gt;` (`&amp;` stands for `&`
+  where it would read as one of them, `&quot;` for `"` in an attribute). A
+  tag that is none of these is text.
 * `<b>`, `<i>`, `<code>` and `<a href="target">` (a [link](#links), with no
   link inside it) are spans inside a line, closed on their line (a span not
   closed there is text). `<code>` is verbatim: nothing inside it is markup.
@@ -60,13 +65,17 @@ ls -la | grep "<sw>"
   **block of code**: its lines, verbatim, escaped like any text.
   `tangle="src/lib.rs"` names the file it is written to (see
   [Literate programming](#literate-programming)).
+* `<verse>` and `</verse>`, each alone on a line, hold a **verse** (as
+  org-mode's `#+BEGIN_VERSE`): its lines, text with spans like any other,
+  broken as they are written, empty ones too.
 * The first line can be the document's metadata, a `<meta …/>` tag: when it
   was created and last changed, and the defaults of its blocks of code. It
   is not part of its text.
 
 A document is one text: a string, with its formatting as ranges over it
 (`sw_doc::text`). A block of code is a run of lines formatted as code in the
-same language, going to the same file. `sw fmt` prints the canonical markup.
+same language, going to the same file, and a verse a run of lines formatted
+as verse. `sw fmt` prints the canonical markup.
 
 Documents written when code was a language still open: their `<pre>` and
 `<pre closed>` blocks are blocks of code, and their `<code>` is code in the
@@ -171,18 +180,20 @@ a selection, it inserts the target as a link to itself): `Ctrl+K`, then
 Text is edited in place, as in a word processor: each line of text is a
 paragraph (`Enter` starts a new one; an empty line is an empty paragraph),
 and spaces are kept. Paragraphs, titles and list items are justified, the
-last line of each (or its only one) on the left; code is not. The document
+last line of each (or its only one) on the left; code and verses are not.
+The document
 is a column in the middle of the window. All the text is one piece:
 moving, selecting, deleting words or lines and several cursors go through
 bold text, titles, lists and code as through plain text.
 
 * Formatted text shows formatted, its markup hidden: titles larger, bold and
   italic text as such, code in a monospace font, list items with a bullet,
-  their number or a box. The markers (`*` around bold text, `/` around italic
-  text, `` ` `` around code, `[`…`](target)` around a link, `#1`… before a
-  title, `1. ` before a numbered item, `⚓name` for an anchor) show only while
-  the cursor is on them; a bullet item always shows its dot, a task its box,
-  and clicking the box checks or unchecks it (`Ctrl+Space` at the cursor).
+  their number or a box, a verse set in from the left. The markers (`*`
+  around bold text, `/` around italic text, `` ` `` around code,
+  `[`…`](target)` around a link, `#1`… before a title, `1. ` before a
+  numbered item, `⚓name` for an anchor) show only while the cursor is on
+  them; a bullet item always shows its dot, a task its box, and clicking the
+  box checks or unchecks it (`Ctrl+Space` at the cursor).
 * Typing a marker is only typing it (`*` is a star): formatting is started
   by its name after a backslash, then `Tab` (a prefix of the name is enough,
   `\bo`; `Ctrl+N` and `Ctrl+P` choose among several):
@@ -193,6 +204,7 @@ bold text, titles, lists and code as through plain text.
   | `\link` | anywhere in the text (not inside a link) | asks for a target and inserts a link to it, whose text is the target |
   | `\anchor` | anywhere in the text | asks for a name and adds an anchor there |
   | `\block` | alone at the start of a line | asks for a language (or none) and makes the line code |
+  | `\verse` | alone at the start of a line | the line becomes a verse |
   | `\title`, `\h1`… `\h6` | alone at the start of a line | the line becomes a title |
   | `\item`, `\numbered`, `\check` | alone at the start of a line (indented by two spaces per level) | the line becomes a list item, numbered item or task |
 
@@ -208,20 +220,25 @@ bold text, titles, lists and code as through plain text.
   `Enter` in a block of code always goes on in the block, empty lines too.
   `Backspace` at the start of a line of code joins it with the line before,
   and at the start of the block makes the line text again.
+* A verse is text broken in lines: `Enter` in it breaks the line and goes on
+  in the verse, empty lines too (between its stanzas), and its lines are on
+  the left, each as it is typed (a line too long for the column wraps, on
+  the left too). `Backspace` at the start of a line of it joins it with the
+  line before, and at the start of the verse makes the line text again.
 * Formatting is not made of pieces of text but of ranges over one text, so
   where a span starts or ends there are several places for the cursor: `a |*b*`
   is outside the span and `a *|b*` inside it. Moving right from inside a span,
   the cursor stops before its closing marker and then after it. A title or a
   list item has a place before it too, outside of it: text typed there is a
   plain line of its own before it.
-* A block of code has a place before it and one after it, outside of it,
-  each in the gap between the block and what is around it: the cursor shows
-  there as a line across the gap. The arrows go through them (`Down` from
-  its last line is after it) and a click on a gap places the cursor there.
-  Text typed there is prose, a plain line of its own before or after the
-  block; `Enter` after a block starts an empty line after it. After a block,
-  `Backspace` deletes the end of the block and `Delete` the start of the
-  line after it (an empty line, all of it).
+* A block of code or a verse has a place before it and one after it,
+  outside of it, each in the gap between the block and what is around it:
+  the cursor shows there as a line across the gap. The arrows go through
+  them (`Down` from its last line is after it) and a click on a gap places
+  the cursor there. Text typed there is prose, a plain line of its own
+  before or after the block; `Enter` after a block starts an empty line
+  after it. After a block, `Backspace` deletes the end of the block and
+  `Delete` the start of the line after it (an empty line, all of it).
 * `Ctrl+E` opens the whole document as its markup, its metadata line first,
   the cursor at the same place: every keystroke reads it again and, when it
   reads, the document follows; markup that does not read keeps the last
@@ -348,9 +365,9 @@ sw tangle <doc>...             write their blocks of code to their files
 ```
 
 `<doc>` is a file or the name of a document of `~/sw`. Each line of text is
-a paragraph (empty ones are left out). In the HTML, prose is justified,
-titles are anchors by their slugs and links to other documents go to their
-`.html` files next to each other.
+a paragraph (empty ones are left out); a verse keeps its lines broken. In
+the HTML, prose is justified, titles are anchors by their slugs and links
+to other documents go to their `.html` files next to each other.
 
 ## Architecture
 

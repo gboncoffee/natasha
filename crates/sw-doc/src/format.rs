@@ -16,7 +16,9 @@
 //! - `<pre>` (or `<pre lang="rust">`, `<pre lang="rust" tangle="src/lib.rs">`)
 //!   and `</pre>`, each alone on a line, around a block of code: its lines,
 //!   verbatim (escaped like text); `tangle` is the file it is written to
-//!   (see `tangle`).
+//!   (see `tangle`);
+//! - `<verse>` and `</verse>`, each alone on a line, around a verse: its
+//!   lines, text with spans, empty ones too.
 //!
 //! A tag that is not one of these, or a span not closed on its line, is
 //! text. A document may start with a metadata line, `<meta name="value"/>`.
@@ -164,6 +166,12 @@ fn pre_start(line: &str) -> Option<Markup> {
     let t = tag(line).filter(|t| t.is(false, "pre") && t.len == line.len())?;
     let attr = |name: &str| Name::new(t.attr(name).flatten().unwrap_or("").trim());
     Some(Markup::Pre { lang: attr("lang"), tangle: attr("tangle") })
+}
+
+/// Whether a line is a tag alone (`<verse>`, `</verse>`).
+fn is_tag_line(line: &str, close: bool, name: &str) -> bool {
+    let line = line.trim_end();
+    tag(line).is_some_and(|t| t.is(close, name) && t.len == line.len())
 }
 
 struct DocParser<'s> {
@@ -440,6 +448,43 @@ pub fn parse(src: &str) -> Result<RichText, ParseError> {
             p.i = close + 1;
             continue;
         }
+        if is_tag_line(&src[p.i..end], false, "verse") {
+            let mut j = (end + 1).min(len);
+            let mut empty = true;
+            let close = loop {
+                if j >= len {
+                    return Err(ParseError::at(src, p.i, "unterminated verse (missing a line with </verse>)"));
+                }
+                let e = line_end(j);
+                if is_tag_line(&src[j..e], true, "verse") {
+                    break e;
+                }
+                if pending {
+                    t.text.push('\n');
+                }
+                let start = t.text.len();
+                p.i = j;
+                let pieces = p.inline(&mut vec![], Stop::Line).unwrap_or_default();
+                append(&mut t, pieces);
+                add_line(&mut t, start, Markup::Verse);
+                pending = true;
+                empty = false;
+                j = e + 1;
+            };
+            if empty {
+                if pending {
+                    t.text.push('\n');
+                }
+                let start = t.text.len();
+                add_line(&mut t, start, Markup::Verse);
+                pending = true;
+            }
+            if close + 1 >= len {
+                break;
+            }
+            p.i = close + 1;
+            continue;
+        }
         if pending {
             t.text.push('\n');
         }
@@ -639,13 +684,14 @@ pub fn print(t: &RichText) -> String {
     let lines: Vec<(usize, usize, Option<Markup>)> = t.lines().map(|(s, e)| (s, e, t.line_kind(s))).collect();
     let is_list = |m: Option<Markup>| m.is_some_and(Markup::is_list);
     let mut k = 0;
-    let mut last_pre = false;
+    // The text ends with a block: its closing tag ends a line.
+    let mut last_block = false;
     while k < lines.len() {
         if k > 0 {
             out.push('\n');
         }
         let (start, end, m) = lines[k];
-        last_pre = false;
+        last_block = false;
         if is_list(m) {
             let run: Vec<(usize, usize, Markup)> =
                 lines[k..].iter().take_while(|l| is_list(l.2)).map(|&(s, e, m)| (s, e, m.expect("a list line"))).collect();
@@ -671,7 +717,18 @@ pub fn print(t: &RichText) -> String {
                     k += 1;
                 }
                 out.push_str("</pre>");
-                last_pre = true;
+                last_block = true;
+                continue;
+            }
+            Some(Markup::Verse) => {
+                out.push_str("<verse>\n");
+                while let Some(&(s, e, Some(Markup::Verse))) = lines.get(k) {
+                    print_inline(t, s, e, &mut out);
+                    out.push('\n');
+                    k += 1;
+                }
+                out.push_str("</verse>");
+                last_block = true;
                 continue;
             }
             Some(Markup::Heading(l)) => {
@@ -683,7 +740,7 @@ pub fn print(t: &RichText) -> String {
         }
         k += 1;
     }
-    if last_pre {
+    if last_block {
         out.push('\n');
     }
     out

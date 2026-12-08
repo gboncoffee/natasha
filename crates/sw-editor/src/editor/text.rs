@@ -73,9 +73,9 @@ impl Editor {
             && let Some(li) = t.line_mark(at.offset)
             && t.marks[li].start == at.offset
         {
-            // Inside a block of code, lines join as in plain text.
+            // Inside a block of code or a verse, lines join as in plain text.
             let kind = t.marks[li].kind;
-            let joins = matches!(kind, Markup::Pre { .. }) &&at.offset > 0 && t.line_kind(at.offset - 1) == Some(kind);
+            let joins = kind.is_block() && at.offset > 0 && t.line_kind(at.offset - 1) == Some(kind);
             if !joins {
                 self.edit_text(|t| t.remove_mark(li));
                 return true;
@@ -130,7 +130,7 @@ impl Editor {
                 self.insert_at(start, t);
             }
             Pos::After(offset) => {
-                // A plain line after the block of code, the cursor on it.
+                // A plain line after the block (of code, a verse), the cursor on it.
                 self.edit_text(|rt| rt.line_after(offset));
                 let start = Pos::Text(At::new(offset + 1, 0));
                 self.map(|q| if q == p { start } else { q });
@@ -197,7 +197,7 @@ impl Editor {
         self.suggestion = 0;
         // Before a formatted line, deleting forward is as at its start;
         // backward, it deletes what is before the line, the cursor staying
-        // before it. After a block of code, the other way around.
+        // before it. After a block of code or a verse, the other way around.
         self.map(|q| match q {
             Pos::Before(offset) if !backward => Pos::Text(At::new(offset, 0)),
             Pos::After(offset) if backward => Pos::Text(At::new(offset, 0)),
@@ -254,9 +254,9 @@ impl Editor {
         Some(Pos::Before(offset - removed))
     }
 
-    /// Delete after the block of code ending at `offset`: deletes the start
-    /// of the line after it (an empty line, all of it), the cursor staying
-    /// after the block.
+    /// Delete after the block of code or verse ending at `offset`: deletes
+    /// the start of the line after it (an empty line, all of it), the cursor
+    /// staying after the block.
     fn delete_after_block(&mut self, offset: usize) {
         let t = &self.doc.text.text;
         if offset >= t.len() {
@@ -276,8 +276,8 @@ impl Editor {
     /// What a markup expansion would do at the caret, and how many bytes of
     /// the text before the caret its trigger takes: `\name` typed there, a
     /// prefix of the expansion's name (`\bo` for `bold`). Spans and anchors
-    /// apply anywhere in the text; the kinds of a line and blocks of code
-    /// only alone at the start of a line (after its indentation).
+    /// apply anywhere in the text; the kinds of a line, blocks of code and
+    /// verses only alone at the start of a line (after its indentation).
     fn markup_at(&self, e: &Expansion) -> Option<(Make, usize)> {
         let sel = self.selections.get(self.primary)?;
         let Pos::Text(at) = sel.head else { return None };
@@ -305,6 +305,7 @@ impl Editor {
             "link" => span(Markup::Link(Name::new("?"))).map(|_| (Make::Link, remove)),
             "anchor" => Some((Make::Anchor, remove)),
             "block" => (alone? == "").then_some((Make::Block, remove)),
+            "verse" => (alone? == "").then_some((Make::Line(Markup::Verse), remove)),
             "bullet" => Some((Make::Line(Markup::Bullet { indent: indent(alone?) }), remove + alone?.len())),
             "numbered" => Some((Make::Line(Markup::Numbered { indent: indent(alone?), n: 1 }), remove + alone?.len())),
             "check" => Some((Make::Line(Markup::Check { indent: indent(alone?), done: false }), remove + alone?.len())),

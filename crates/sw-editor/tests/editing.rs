@@ -631,6 +631,38 @@ fn blocks_of_code_are_started_by_name() {
 }
 
 #[test]
+fn verses_break_their_lines_as_typed() {
+    let mut e = Editor::from_source("").unwrap();
+    typing(&mut e, "Poem:\n\\verse");
+    keys(&mut e, &["Tab"]);
+    // Enter goes on in the verse, empty lines too.
+    typing(&mut e, "one\ntwo\n\nthree");
+    keys(&mut e, &["Down"]);
+    typing(&mut e, "End.");
+    assert_eq!(source(&e), "Poem:\n<verse>\none\ntwo\n\nthree\n</verse>\nEnd.");
+    // One block of its lines, with a gap before and after it.
+    let blocks: Vec<(BlockKind, String)> = e.view().blocks.iter().map(|b| (b.kind, b.text())).collect();
+    let gap = (BlockKind::Gap, String::new());
+    assert_eq!(blocks[1..4], [gap.clone(), (BlockKind::Verse, "one\ntwo\n\nthree".into()), gap]);
+    // Its text is text: spans start in it.
+    keys(&mut e, &["Ctrl+Home", "Down", "Down", "Down", "End"]);
+    typing(&mut e, " \\bold");
+    keys(&mut e, &["Tab"]);
+    typing(&mut e, "too");
+    assert!(source(&e).contains("<verse>\none\ntwo <b>too</b>\n"), "{}", source(&e));
+    // Backspace at the start of a line joins it with the one before; at
+    // the start of the verse, the line is text again.
+    keys(&mut e, &["Home", "Backspace"]);
+    assert!(source(&e).contains("<verse>\nonetwo <b>too</b>\n\nthree\n</verse>"), "{}", source(&e));
+    keys(&mut e, &["Home", "Backspace"]);
+    assert_eq!(source(&e), "Poem:\nonetwo <b>too</b>\n<verse>\n\nthree\n</verse>\nEnd.");
+    // \verse only alone on its line.
+    let mut e = Editor::from_source("").unwrap();
+    typing(&mut e, "x \\verse");
+    assert!(e.suggestions().iter().all(|s| s.name != "verse"));
+}
+
+#[test]
 fn anchors_are_places_with_names() {
     let mut e = Editor::from_source("").unwrap();
     typing(&mut e, "one \\anchor");

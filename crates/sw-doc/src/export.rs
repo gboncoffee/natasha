@@ -1,7 +1,7 @@
 //! A document rendered as Markdown or as HTML.
 //!
 //! In the text, every line is a paragraph (an empty one is left out).
-//! Titles, list items and blocks of code are blocks of their own.
+//! Titles, list items, verses and blocks of code are blocks of their own.
 
 use crate::markup::Markup;
 use crate::semantics;
@@ -13,6 +13,8 @@ enum Block {
     Text(Vec<(usize, usize)>),
     Heading(u8, usize, usize),
     List(Vec<(Markup, usize, usize)>),
+    /// The lines of a verse.
+    Verse(Vec<(usize, usize)>),
     /// Lines of code of the same markup (language and file), and its language.
     Code(Markup, String, Vec<(usize, usize)>),
 }
@@ -26,6 +28,10 @@ fn blocks(t: &RichText) -> Vec<Block> {
                 _ => out.push(Block::Text(vec![(s, e)])),
             },
             Some(Markup::Heading(l)) => out.push(Block::Heading(l, s, e)),
+            Some(Markup::Verse) => match out.last_mut() {
+                Some(Block::Verse(lines)) => lines.push((s, e)),
+                _ => out.push(Block::Verse(vec![(s, e)])),
+            },
             Some(pre @ Markup::Pre { lang, .. }) => match out.last_mut() {
                 Some(Block::Code(k, _, lines)) if *k == pre => lines.push((s, e)),
                 _ => out.push(Block::Code(pre, lang.get().to_string(), vec![(s, e)])),
@@ -142,6 +148,13 @@ pub fn to_markdown(t: &RichText) -> String {
                 out.extend(paragraphs(t, &lines).map(|(s, e)| md_line(t, s, e)));
             }
             Block::Heading(l, s, e) => out.push(format!("{} {}", "#".repeat(l as usize), md_line(t, s, e))),
+            // Its stanzas (between empty lines) are paragraphs, their lines broken.
+            Block::Verse(lines) => {
+                for stanza in lines.split(|&(s, e)| t.text[s..e].trim().is_empty()).filter(|l| !l.is_empty()) {
+                    let rows: Vec<String> = stanza.iter().map(|&(s, e)| md_line(t, s, e)).collect();
+                    out.push(rows.join("\\\n"));
+                }
+            }
             Block::List(items) => {
                 let rows: Vec<String> = items
                     .iter()
@@ -264,7 +277,8 @@ code,pre{font-family:'Liberation Mono',monospace}\
 code{background:#f2f2f2;padding:0 .2em}\
 pre{background:#f2f2f2;padding:.8em;overflow:auto}\
 li{list-style-position:outside}\
-p,li,h1,h2,h3,h4,h5,h6{text-align:justify}";
+p,li,h1,h2,h3,h4,h5,h6{text-align:justify}\
+.verse{text-align:left;white-space:pre-wrap;margin-left:2em}";
 
 /// The text as a page of HTML, titled `title`.
 pub fn to_html(t: &RichText, title: &str) -> String {
@@ -281,6 +295,10 @@ pub fn to_html(t: &RichText, title: &str) -> String {
             Block::Heading(l, s, e) => {
                 let id = h.next().map(|h| h.slug.clone()).unwrap_or_default();
                 body.push_str(&format!("<h{l} id=\"{}\">{}</h{l}>\n", html_escape(&id), html_line(t, s, e)));
+            }
+            Block::Verse(lines) => {
+                let rows: Vec<String> = lines.iter().map(|&(s, e)| html_line(t, s, e)).collect();
+                body.push_str(&format!("<p class=\"verse\">{}</p>\n", rows.join("\n")));
             }
             Block::List(items) => {
                 html_list(t, &items, &mut body);

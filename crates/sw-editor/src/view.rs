@@ -1,6 +1,6 @@
 //! The view of a document: its text as styled blocks (a paragraph, which is
-//! a line of text, a formatted line, a block of code), and every place a
-//! cursor can be, in order, with where it is drawn.
+//! a line of text, a formatted line, a verse, a block of code), and every
+//! place a cursor can be, in order, with where it is drawn.
 //!
 //! Formatting shows as such, its markers hidden: they show only while a
 //! cursor is on them (inside a span or right next to it, anywhere on a
@@ -22,8 +22,9 @@ pub enum Pos {
     /// code), outside of it, at the byte offset where the line starts:
     /// typing there starts a plain line before it.
     Before(usize),
-    /// Right after a block of code, outside of it, at the byte offset where
-    /// its last line ends: typing there starts a plain line after it.
+    /// Right after a block of code or a verse, outside of it, at the byte
+    /// offset where its last line ends: typing there starts a plain line
+    /// after it.
     After(usize),
     /// In the document's markup, while it is open (`toggle_source`), at a byte offset.
     Source(usize),
@@ -62,8 +63,10 @@ pub enum BlockKind {
     /// A block of code, in a language (empty: none), tangled to a file
     /// (empty: as the document says; see `sw_doc::tangle::effective`).
     Pre { lang: Name, tangle: Name },
-    /// The place before or after a block of code, between it and what is
-    /// around it: no text, one stop (drawn as a line across the gap).
+    /// A verse: its lines, broken as written, each on the left.
+    Verse,
+    /// The place before or after a block of code or a verse, between it and
+    /// what is around it: no text, one stop (drawn as a line across the gap).
     Gap,
     /// The document's markup, open for editing.
     Source,
@@ -286,35 +289,40 @@ impl Builder<'_> {
     }
 
     /// The text: each line a block of its own (a paragraph, a formatted
-    /// line), and each block of code, a stop at every place of the text
-    /// (several between the markers of spans), markers where the cursor is.
+    /// line), and each block of code and verse, a stop at every place of the
+    /// text (several between the markers of spans), markers where the
+    /// cursor is.
     fn text(&mut self) {
         let t = self.t;
         let mut pos = 0;
         loop {
             let mut end = t.line_end(pos);
             match self.index.line_mark(pos) {
-                Some(li) if let pre @ Markup::Pre { lang, tangle } = t.marks[li].kind => {
-                    // The places before and after a block of code are gaps
-                    // of their own: with no marker, they would show as the
-                    // start and the end of its text.
+                Some(li) if t.marks[li].kind.is_block() => {
+                    // The places before and after a block of code or a
+                    // verse are gaps of their own: with no marker, they
+                    // would show as the start and the end of its text.
                     self.para.push(Piece::Stop(Pos::Before(pos)));
                     self.flush(BlockKind::Gap);
-                    let code = Style { code: true, ..Style::default() };
+                    let kind = t.marks[li].kind;
+                    let (base, block) = match kind {
+                        Markup::Pre { lang, tangle } => (Style { code: true, ..Style::default() }, BlockKind::Pre { lang, tangle }),
+                        _ => (Style::default(), BlockKind::Verse),
+                    };
                     loop {
-                        self.line(pos, end, &code);
+                        self.line(pos, end, &base);
                         // The next line, when it is of the same block.
                         let next = end + 1;
                         let same = end < t.text.len()
-                            && self.index.line_mark(next).is_some_and(|i| t.marks[i].kind == pre);
+                            && self.index.line_mark(next).is_some_and(|i| t.marks[i].kind == kind);
                         if !same {
                             break;
                         }
-                        self.para.push(Piece::Text { text: "\n".into(), style: code.clone() });
+                        self.para.push(Piece::Text { text: "\n".into(), style: base.clone() });
                         pos = next;
                         end = t.line_end(pos);
                     }
-                    self.flush(BlockKind::Pre { lang, tangle });
+                    self.flush(block);
                     self.para.push(Piece::Stop(Pos::After(end)));
                     self.flush(BlockKind::Gap);
                 }

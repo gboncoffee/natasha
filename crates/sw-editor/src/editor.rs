@@ -137,8 +137,8 @@ impl Selection {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Expansion {
     pub name: &'static str,
-    /// What it makes: `bold`, `italic`, `link`, `code`, `block`, `anchor`,
-    /// `heading1`…`heading6`, `bullet`, `numbered` or `check`.
+    /// What it makes: `bold`, `italic`, `link`, `code`, `block`, `verse`,
+    /// `anchor`, `heading1`…`heading6`, `bullet`, `numbered` or `check`.
     pub kind: &'static str,
 }
 
@@ -148,6 +148,7 @@ pub const EXPANSIONS: &[Expansion] = &[
     Expansion { name: "link", kind: "link" },
     Expansion { name: "code", kind: "code" },
     Expansion { name: "block", kind: "block" },
+    Expansion { name: "verse", kind: "verse" },
     Expansion { name: "anchor", kind: "anchor" },
     Expansion { name: "title", kind: "heading1" },
     Expansion { name: "h1", kind: "heading1" },
@@ -936,9 +937,9 @@ impl Editor {
         let ok = match p {
             Pos::Source(o) => self.source.as_ref().is_some_and(|s| o <= s.buffer.len() && s.buffer.is_char_boundary(o)),
             Pos::Before(o) => t.marks.iter().any(|m| m.is_line() && m.start == o),
-            // The end of the last line of a block of code.
+            // The end of the last line of a block of code or a verse.
             Pos::After(o) => {
-                t.line_kind(o).is_some_and(|k| matches!(k, sw_doc::Markup::Pre { .. }))
+                t.line_kind(o).is_some_and(sw_doc::Markup::is_block)
                     && t.line_end(o) == o
                     && (o >= t.text.len() || t.line_kind(o + 1) != t.line_kind(o))
             }

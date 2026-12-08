@@ -75,6 +75,9 @@ const MAX_WIDTH: f32 = 760.0;
 /// Space between two paragraphs (lines of text).
 const PARAGRAPH_SPACE: f32 = 8.0;
 
+/// How far a verse is set in from the left.
+const VERSE_INDENT: f32 = 24.0;
+
 /// Height of the gap before or after a block of code (see `BlockKind::Gap`),
 /// with the space around it as wide as between two other blocks.
 const GAP: f32 = 10.0;
@@ -84,7 +87,7 @@ fn block_font(kind: BlockKind) -> (f32, bool) {
     match kind {
         BlockKind::Source | BlockKind::Pre { .. } => (11.0, true),
         BlockKind::Error => (10.5, false),
-        BlockKind::Paragraph | BlockKind::Gap => (12.0, false),
+        BlockKind::Paragraph | BlockKind::Verse | BlockKind::Gap => (12.0, false),
         BlockKind::Line(Markup::Heading(level), _) => (
             match level {
                 1 => 24.0,
@@ -200,7 +203,8 @@ impl App {
             BlockKind::Error => palette::RED,
             _ => palette::FOREGROUND,
         };
-        // Prose is justified: paragraphs, titles and list items. The spaces
+        // Prose is justified: paragraphs, titles and list items (a verse
+        // is not: its lines are on the left, as they break). The spaces
         // of the markers shown (after a bullet, a number, a box) do not
         // stretch, nor break the line: they keep the marker with its text.
         let prose = matches!(block.kind, BlockKind::Paragraph | BlockKind::Line(..));
@@ -224,7 +228,7 @@ impl App {
                     strike: false,
                 };
                 // Code in the text: colored, on a lifted background.
-                if s.code && matches!(block.kind, BlockKind::Paragraph | BlockKind::Line(..)) {
+                if s.code && matches!(block.kind, BlockKind::Paragraph | BlockKind::Line(..) | BlockKind::Verse) {
                     style.color = rgba(palette::ORANGE);
                     style.background = Some(rgba(palette::SURFACE));
                 }
@@ -274,14 +278,15 @@ impl App {
         let snap = |v: f32| (v * ppp).round() / ppp;
         for (i, block) in view.blocks.iter().enumerate() {
             let pad = if matches!(block.kind, BlockKind::Source | BlockKind::Pre { .. }) { 8.0 } else { 0.0 };
-            let layout = self.layout_block(&view, i, ((width - 2.0 * pad) * ppp).floor(), ppp, &mut next_cache);
+            let indent = if block.kind == BlockKind::Verse { VERSE_INDENT } else { 0.0 };
+            let layout = self.layout_block(&view, i, ((width - 2.0 * pad - indent) * ppp).floor(), ppp, &mut next_cache);
             let gap = block.kind == BlockKind::Gap;
             let size = match gap {
                 true => Vec2::new(0.0, GAP),
-                false => Vec2::new(layout.width / ppp, layout.height / ppp) + Vec2::splat(2.0 * pad),
+                false => Vec2::new(layout.width / ppp + indent, layout.height / ppp) + Vec2::splat(2.0 * pad),
             };
             let (rect, response) = ui.allocate_exact_size(Vec2::new(width.max(size.x), size.y.ceil()), Sense::click_and_drag());
-            let origin = pos2(snap(rect.min.x + pad), snap(rect.min.y + pad));
+            let origin = pos2(snap(rect.min.x + pad + indent), snap(rect.min.y + pad));
             placed.push((rect, origin));
             if response.drag_started_by(egui::PointerButton::Primary)
                 && let Some(p) = response.interact_pointer_pos()

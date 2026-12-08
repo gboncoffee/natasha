@@ -299,7 +299,8 @@ impl RichText {
     /// A line break typed at a place: spans around it are closed before it
     /// and opened again after it; a list item goes on in a new item (an
     /// empty one stops being an item, and no line break is added); a
-    /// heading goes on in plain text; a line of code goes on in code.
+    /// heading goes on in plain text; a line of code goes on in code, and a
+    /// line of a verse in the verse.
     pub fn break_line(&mut self, at: At) -> (At, Shift) {
         let o = at.offset;
         if let Some(li) = self.line_mark(o) {

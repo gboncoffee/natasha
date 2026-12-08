@@ -2,10 +2,20 @@
 This is a document of The Software: text with markup, edited as it shows. Every kind of formatting it knows is here, and the editor knows what each one <i>means</i>.
 
 <h2>Formatting text</h2>
-Text can be <b>bold</b>, <i>italic</i>, <b>both <i>at once</i></b>, or <code>code in the text</code>, which is kept as it is: <code>*not bold*</code>. Type a backslash and a name, then Tab: <code>\bold</code>, <code>\italic</code>, <code>\code</code>, <code>\link</code>, <code>\anchor</code>; alone at the start of a line, <code>\h2</code>, <code>\item</code>, <code>\numbered</code>, <code>\check</code> or <code>\block</code>.
+Text can be <b>bold</b>, <i>italic</i>, <b>both <i>at once</i></b>, or <code>code in the text</code>, which is kept as it is: <code>*not bold*</code>. Type a backslash and a name, then Tab: <code>\bold</code>, <code>\italic</code>, <code>\code</code>, <code>\link</code>, <code>\anchor</code>; alone at the start of a line, <code>\h2</code>, <code>\item</code>, <code>\numbered</code>, <code>\check</code>, <code>\block</code> or <code>\verse</code>.
 
 Every line is a paragraph, justified as the window is wide: Enter starts a new one.
 An empty line is an empty paragraph.
+
+<h2>Verse</h2>
+A verse keeps its lines as they are typed, on the left:
+<verse>
+Enter breaks the line, and the verse goes on;
+  the spaces a line starts with stay,
+and an empty line sets a <i>stanza</i> apart.
+
+Type <code>\verse</code> alone on a line, then Tab, to start one.
+</verse>
 
 <h2>Lists and tasks</h2>
 <ul>
