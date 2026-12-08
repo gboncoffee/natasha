@@ -455,6 +455,19 @@ links to, those they link to, and so on, each a page:
   the sidebar, or of the page) chooses the other theme, which the browser
   keeps for the next pages.
 
+A block of code right after a paragraph that is only `@raw` (its first
+line on the line after it) is not code of the page: its text is written as
+it is, in place of both, in a page and in Markdown alike, to put HTML of
+one's own in them. Nothing in it is read: links in it are not followed,
+nor are the files they name copied.
+
+```html
+@raw
+<pre lang="html">
+&lt;iframe src="https://example.com/player"&gt;&lt;/iframe&gt;
+</pre>
+```
+
 The directory answered is kept in the document's metadata
 (`export-dir="../public"`) and offered first the next time (nothing,
 answered as typed: that one).

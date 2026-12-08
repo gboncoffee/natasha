@@ -177,3 +177,22 @@ fn exports() {
     assert!(html.contains("<ul><li>i\n<ol><li>n</li></ol></li>\n<li><input type=\"checkbox\" checked disabled> d</li></ul>"), "{html}");
     assert!(html.contains("<pre><code class=\"language-rs\">let a = 1;</code></pre>"), "{html}");
 }
+
+#[test]
+fn blocks_of_code_after_raw_are_exported_as_they_are() {
+    let src = "a\n@raw\n<pre lang=\"html\">\n&lt;div class=\"x\"&gt;&amp;amp; *b*&lt;/div&gt;\n&lt;br&gt;\n</pre>\nb\n";
+    let t = parse(src).unwrap();
+    assert_eq!(t.text, "a\n@raw\n<div class=\"x\">&amp; *b*</div>\n<br>\nb\n");
+    let html = export::to_html(&t, "R");
+    assert!(html.contains("<main>\n<p>a</p>\n<div class=\"x\">&amp; *b*</div>\n<br>\n<p>b</p>\n</main>"), "{html}");
+    assert_eq!(export::to_markdown(&t), "a\n\n<div class=\"x\">&amp; *b*</div>\n<br>\n\nb\n");
+    // Not right before it (an empty line between), `@raw` is text, and the
+    // block code.
+    let t = parse("@raw\n\n<pre>\n<b>\n</pre>\n").unwrap();
+    let html = export::to_html(&t, "R");
+    assert!(html.contains("<p>@raw</p>\n<pre><code>&lt;b&gt;</code></pre>"), "{html}");
+    // In a sidebar too.
+    let t = parse("<h1>@sidebar</h1>\n@raw\n<pre>\n<hr>\n</pre>\n<h1>T</h1>\n").unwrap();
+    let html = export::to_html(&t, "T");
+    assert!(html.contains("<nav id=\"sidebar\">\n<hr>\n<button"), "{html}");
+}

@@ -140,6 +140,10 @@ pub const SIDEBAR: &str = "@sidebar";
 /// exported (see `export`).
 pub const FAVICON: &str = "@favicon";
 
+/// The text of the paragraph right before a block of code whose text is
+/// written as it is when exported (raw HTML, say; see `export`).
+pub const RAW: &str = "@raw";
+
 /// A section of the text: a title and what follows it, up to the next title
 /// of its level or a higher one (or the end).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

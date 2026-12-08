@@ -60,6 +60,16 @@ fn blocks_where(t: &RichText, keep: &dyn Fn(usize) -> bool) -> Vec<Block> {
     out
 }
 
+/// When lines of text end with a paragraph that is only `@raw` (see
+/// `semantics::RAW`) on the line right before a block of code (the block
+/// `next`), the text of that block: exported as it is, in place of both.
+fn raw(t: &RichText, lines: &[(usize, usize)], next: Option<&Block>) -> Option<String> {
+    let &(s, e) = lines.last()?;
+    let Some(Block::Code(_, _, code)) = next else { return None };
+    let raw = t.text[s..e].trim() == semantics::RAW && e + 1 == code[0].0;
+    raw.then(|| code.iter().map(|&(s, e)| &t.text[s..e]).collect::<Vec<_>>().join("\n"))
+}
+
 /// The paragraphs of lines of text: those that are not empty.
 fn paragraphs<'a>(t: &'a RichText, lines: &'a [(usize, usize)]) -> impl Iterator<Item = (usize, usize)> + 'a {
     lines.iter().copied().filter(|&(s, e)| !t.text[s..e].trim().is_empty())
@@ -158,10 +168,17 @@ fn md_line(t: &RichText, from: usize, to: usize) -> String {
 /// The text as Markdown.
 pub fn to_markdown(t: &RichText) -> String {
     let mut out: Vec<String> = vec![];
-    for b in blocks(t) {
+    let mut blocks = blocks(t).into_iter().peekable();
+    while let Some(b) = blocks.next() {
         match b {
             Block::Text(lines) => {
-                out.extend(paragraphs(t, &lines).map(|(s, e)| md_line(t, s, e)));
+                let raw = raw(t, &lines, blocks.peek());
+                let n = lines.len() - usize::from(raw.is_some());
+                out.extend(paragraphs(t, &lines[..n]).map(|(s, e)| md_line(t, s, e)));
+                if let Some(r) = raw {
+                    blocks.next();
+                    out.push(r);
+                }
             }
             Block::Heading(l, s, e) => out.push(format!("{} {}", "#".repeat(l as usize), md_line(t, s, e))),
             // Its stanzas (between empty lines) are paragraphs, their lines broken.
@@ -349,9 +366,15 @@ fn html_blocks(t: &RichText, keep: &dyn Fn(usize) -> bool, links: &dyn Links, di
                     (Some(&(s, e)), Some(Block::List(items))) if dirs && e + 1 == items[0].1 && !t.text[s..e].trim().is_empty() => Some((s, e)),
                     _ => None,
                 };
-                let named = lines.len() - usize::from(dir.is_some());
+                let raw = raw(t, &lines, blocks.peek());
+                let named = lines.len() - usize::from(dir.is_some() || raw.is_some());
                 for (s, e) in paragraphs(t, &lines[..named]) {
                     body.push_str(&format!("<p>{}</p>\n", html_line(t, s, e, links)));
+                }
+                if let Some(r) = raw {
+                    blocks.next();
+                    body.push_str(&r);
+                    body.push('\n');
                 }
                 if let Some((s, e)) = dir
                     && let Some(Block::List(items)) = blocks.next()
