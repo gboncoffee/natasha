@@ -188,12 +188,14 @@ bold text, titles, lists and code as through plain text.
 
 * Formatted text shows formatted, its markup hidden: titles larger, bold and
   italic text as such, code in a monospace font, list items with a bullet,
-  their number or a box, a verse set in from the left. The markers (`*`
-  around bold text, `/` around italic text, `` ` `` around code,
-  `[`…`](target)` around a link, `#1`… before a title, `1. ` before a
-  numbered item, `⚓name` for an anchor) show only while the cursor is on
-  them; a bullet item always shows its dot, a task its box, and clicking the
-  box checks or unchecks it (`Ctrl+Space` at the cursor).
+  their number or a box, a verse set in from the left. A verse, a block of
+  code or a title with no text shows what it is (`verse`, `code`, `title`),
+  dimmed, so that it is still seen. The markers (`*` around bold text, `/`
+  around italic text, `` ` `` around code, `[`…`](target)` around a link,
+  `#1`… before a title, `1. ` before a numbered item, `⚓name` for an
+  anchor) show only while the cursor is on them; a bullet item always shows
+  its dot, a task its box, and clicking the box checks or unchecks it
+  (`Ctrl+Space` at the cursor).
 * Typing a marker is only typing it (`*` is a star): formatting is started
   by its name after a backslash, then `Tab` (a prefix of the name is enough,
   `\bo`; `Ctrl+N` and `Ctrl+P` choose among several):

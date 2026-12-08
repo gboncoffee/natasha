@@ -101,6 +101,21 @@ fn block_font(kind: BlockKind) -> (f32, bool) {
     }
 }
 
+/// What a block with no text shows, so that it is still seen: the name of
+/// what it is (a verse, a block of code, a title). Lines without text are
+/// shown by a bullet, a number or a box, and paragraphs are empty lines.
+fn placeholder(kind: BlockKind, text: &str) -> Option<&'static str> {
+    if !text.chars().all(|c| c == '\n') {
+        return None;
+    }
+    match kind {
+        BlockKind::Verse => Some("verse"),
+        BlockKind::Pre { .. } => Some("code"),
+        BlockKind::Line(Markup::Heading(_), _) => Some("title"),
+        _ => None,
+    }
+}
+
 /// Name (like a key: `"Shift+Left"`) and click count of a click on a widget.
 fn click_of(response: &egui::Response, modifiers: egui::Modifiers) -> Option<(String, u32)> {
     for (button, name) in [
@@ -332,6 +347,11 @@ impl App {
                 }
                 let mesh = self.text.atlas.mesh(&self.text.fonts, ui.ctx(), &layout, origin, ppp);
                 ui.painter().add(Shape::mesh(mesh));
+                if let Some(name) = placeholder(block.kind, &block.text()) {
+                    let (points, mono) = block_font(block.kind);
+                    let look = Look::new(palette::COMMENT).points(points);
+                    self.text.paint_at(painter, origin, Align2::LEFT_TOP, &[(name, if mono { look.mono() } else { look })]);
+                }
                 for d in &layout.decorations {
                     let [x0, y0, x1, y1] = d.rect;
                     let r = Rect::from_min_max(pos2(x0 / ppp, y0 / ppp), pos2(x1 / ppp, y1 / ppp)).translate(origin.to_vec2());
@@ -756,4 +776,20 @@ fn main() -> eframe::Result {
             }))
         }),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_environments_show_their_names() {
+        assert_eq!(placeholder(BlockKind::Verse, ""), Some("verse"));
+        assert_eq!(placeholder(BlockKind::Verse, "\n\n"), Some("verse"));
+        assert_eq!(placeholder(BlockKind::Verse, "a line"), None);
+        assert_eq!(placeholder(BlockKind::Line(Markup::Heading(2), false), ""), Some("title"));
+        // A title the cursor is on shows its marker instead.
+        assert_eq!(placeholder(BlockKind::Line(Markup::Heading(2), true), "#2 "), None);
+        assert_eq!(placeholder(BlockKind::Paragraph, ""), None);
+    }
 }
