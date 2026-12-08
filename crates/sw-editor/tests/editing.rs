@@ -109,9 +109,21 @@ fn several_cursors_type_together_and_undo_as_one() {
 }
 
 #[test]
-fn text_shows_as_written() {
-    let e = editor("one  two\n\n  three");
-    assert_eq!(e.view().blocks[0].text(), "one  two\n\n  three");
+fn every_line_is_a_paragraph() {
+    let mut e = editor("one  two\n\n  three");
+    let blocks: Vec<(BlockKind, String)> = e.view().blocks.iter().map(|b| (b.kind, b.text())).collect();
+    let para = |s: &str| (BlockKind::Paragraph, s.to_string());
+    assert_eq!(blocks, [para("one  two"), para(""), para("  three")]);
+    // Enter starts a new paragraph, Backspace at its start joins it with the one before.
+    keys(&mut e, &["Ctrl+Home", "Ctrl+Right"]);
+    keys(&mut e, &["Enter"]);
+    assert_eq!(e.view().blocks.len(), 4);
+    assert_eq!(e.cursor_location(), Some((1, 0)));
+    keys(&mut e, &["Backspace"]);
+    assert_eq!(e.view().blocks[0].text(), "one  two");
+    // Right from the end of a paragraph goes to the start of the next.
+    keys(&mut e, &["End", "Right"]);
+    assert_eq!(e.cursor_location(), Some((1, 0)));
 }
 
 #[test]
@@ -519,8 +531,10 @@ fn blocks_of_code_are_verbatim_lines() {
     let mut e = editor(src);
     // A block of its own, between the text around it, with a gap before and after it.
     let kinds: Vec<BlockKind> = e.view().blocks.iter().map(|b| b.kind).collect();
-    assert_eq!(kinds.len(), 5);
+    assert_eq!(kinds.len(), 6);
     assert_eq!((kinds[1], kinds[3]), (BlockKind::Gap, BlockKind::Gap));
+    // The text ends with a line break: an empty paragraph after "b".
+    assert_eq!((kinds[4], kinds[5]), (BlockKind::Paragraph, BlockKind::Paragraph));
     assert!(matches!(kinds[2], BlockKind::Pre { lang, .. } if &*lang.get() == "rust"));
     assert_eq!(e.view().plain(), "a\nlet x = 1;\nb\n");
     // Typing in it: markers and backslashes are only text.

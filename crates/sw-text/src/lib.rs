@@ -24,7 +24,7 @@ use freetype::face::LoadFlag;
 use freetype::render_mode::RenderMode;
 use harfrust::{Buffer, Direction, ShapeOptions, ShaperFont};
 
-pub use layout::{Background, Line, PlacedGlyph, Span, SpanStyle, TextLayout};
+pub use layout::{Align, Background, Line, PlacedGlyph, Span, SpanStyle, TextLayout};
 
 /// Font file contents shared by FreeType and HarfRust.
 #[derive(Clone)]

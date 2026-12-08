@@ -105,11 +105,12 @@ fn exports() {
     let t = parse(src).unwrap();
     assert_eq!(
         export::to_markdown(&t),
-        "# T\n\na **b** `c`\\\nnext\n\npara [l](x#y)\n\n- i\n  1. n\n- [x] d\n\n```rs\nlet a = 1;\n```\n"
+        "# T\n\na **b** `c`\n\nnext\n\npara [l](x#y)\n\n- i\n  1. n\n- [x] d\n\n```rs\nlet a = 1;\n```\n"
     );
     let html = export::to_html(&t, "T");
     assert!(html.contains("<h1 id=\"t\">T</h1>"), "{html}");
-    assert!(html.contains("<p>a <strong>b</strong> <code>c</code><br>\nnext</p>"), "{html}");
+    // Every line is a paragraph; an empty one is left out.
+    assert!(html.contains("<p>a <strong>b</strong> <code>c</code></p>\n<p>next</p>\n<p>para "), "{html}");
     assert!(html.contains("<a href=\"x.html#y\">l</a>"), "{html}");
     assert!(html.contains("<ul><li>i\n<ol><li>n</li></ol></li>\n<li><input type=\"checkbox\" checked disabled> d</li></ul>"), "{html}");
     assert!(html.contains("<pre><code class=\"language-rs\">let a = 1;</code></pre>"), "{html}");

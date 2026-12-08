@@ -1,8 +1,7 @@
 //! A document rendered as Markdown or as HTML.
 //!
-//! In the text, a line break is a line break, and an empty line starts a
-//! new paragraph. Titles, list items and blocks of code are blocks of their
-//! own.
+//! In the text, every line is a paragraph (an empty one is left out).
+//! Titles, list items and blocks of code are blocks of their own.
 
 use crate::markup::Markup;
 use crate::semantics;
@@ -10,7 +9,7 @@ use crate::text::RichText;
 
 /// A run of lines of the same kind of block.
 enum Block {
-    /// Plain lines (byte ranges).
+    /// Lines of text, each a paragraph (byte ranges).
     Text(Vec<(usize, usize)>),
     Heading(u8, usize, usize),
     List(Vec<(Markup, usize, usize)>),
@@ -40,9 +39,9 @@ fn blocks(t: &RichText) -> Vec<Block> {
     out
 }
 
-/// Text of a line split in paragraphs at empty lines.
-fn paragraphs(t: &RichText, lines: &[(usize, usize)]) -> Vec<Vec<(usize, usize)>> {
-    lines.split(|&(s, e)| t.text[s..e].trim().is_empty()).filter(|p| !p.is_empty()).map(<[_]>::to_vec).collect()
+/// The paragraphs of lines of text: those that are not empty.
+fn paragraphs<'a>(t: &'a RichText, lines: &'a [(usize, usize)]) -> impl Iterator<Item = (usize, usize)> + 'a {
+    lines.iter().copied().filter(|&(s, e)| !t.text[s..e].trim().is_empty())
 }
 
 /// Bytes `from..to` of a line with its spans, written by `open`/`close`
@@ -140,10 +139,7 @@ pub fn to_markdown(t: &RichText) -> String {
     for b in blocks(t) {
         match b {
             Block::Text(lines) => {
-                for p in paragraphs(t, &lines) {
-                    let rows: Vec<String> = p.iter().map(|&(s, e)| md_line(t, s, e)).collect();
-                    out.push(rows.join("\\\n"));
-                }
+                out.extend(paragraphs(t, &lines).map(|(s, e)| md_line(t, s, e)));
             }
             Block::Heading(l, s, e) => out.push(format!("{} {}", "#".repeat(l as usize), md_line(t, s, e))),
             Block::List(items) => {
@@ -267,7 +263,8 @@ const STYLE: &str = "body{max-width:42em;margin:2em auto;padding:0 1em;font-fami
 code,pre{font-family:'Liberation Mono',monospace}\
 code{background:#f2f2f2;padding:0 .2em}\
 pre{background:#f2f2f2;padding:.8em;overflow:auto}\
-li{list-style-position:outside}";
+li{list-style-position:outside}\
+p,li,h1,h2,h3,h4,h5,h6{text-align:justify}";
 
 /// The text as a page of HTML, titled `title`.
 pub fn to_html(t: &RichText, title: &str) -> String {
@@ -277,9 +274,8 @@ pub fn to_html(t: &RichText, title: &str) -> String {
     for b in blocks(t) {
         match b {
             Block::Text(lines) => {
-                for p in paragraphs(t, &lines) {
-                    let rows: Vec<String> = p.iter().map(|&(s, e)| html_line(t, s, e)).collect();
-                    body.push_str(&format!("<p>{}</p>\n", rows.join("<br>\n")));
+                for (s, e) in paragraphs(t, &lines) {
+                    body.push_str(&format!("<p>{}</p>\n", html_line(t, s, e)));
                 }
             }
             Block::Heading(l, s, e) => {

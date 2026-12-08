@@ -1,5 +1,5 @@
 //! Paragraph layout: font fallback per grapheme, shaping, line breaking
-//! (UAX #14) and cursor geometry.
+//! (UAX #14), alignment and cursor geometry.
 //!
 //! Positions are indices of characters (`char`s) of the concatenated text of
 //! all spans; the cursor only stops at grapheme boundaries.
@@ -7,7 +7,7 @@
 use unicode_linebreak::{BreakOpportunity, linebreaks};
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::{FaceId, FontStyle, FontSystem};
+use crate::{FaceId, FamilyId, FontStyle, FontSystem};
 
 /// Look of a span of text.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -27,6 +27,18 @@ pub struct SpanStyle {
 pub struct Span<'a> {
     pub text: &'a str,
     pub style: SpanStyle,
+}
+
+/// How the lines of a paragraph are aligned.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Align {
+    /// On the left.
+    #[default]
+    Left,
+    /// Lines wrapped for the width stretch their spaces to fill it (not
+    /// those of monospace text); the last line of a paragraph (ended by a
+    /// newline or by the text) and a line that is alone stay on the left.
+    Justify,
 }
 
 /// A glyph placed in the layout.
@@ -56,6 +68,12 @@ pub struct Line {
     pub baseline: f32,
     /// Unwrapped pen position of `start`.
     x0: f32,
+    /// Room added after each space between `stretch_from` and
+    /// `stretch_to` (its first visible character and its visible end),
+    /// when the line is justified.
+    stretch: f32,
+    stretch_from: usize,
+    stretch_to: usize,
 }
 
 /// A filled rectangle behind text: `[x0, y0, x1, y1]`.
@@ -79,6 +97,29 @@ pub struct TextLayout {
     xs: Vec<f32>,
     /// Whether a cursor may stop before each character (and at the end).
     boundary: Vec<bool>,
+    /// Spaces that stretch when a line is justified before each character
+    /// (and the end).
+    spaces: Vec<u32>,
+}
+
+/// Whether a character stretches in a justified line: a space between
+/// words (not a no-break space, which keeps what it joins together), unless
+/// it is monospace, which keeps its columns.
+fn stretches(c: char, style: &SpanStyle) -> bool {
+    c == ' ' && style.font.family != FamilyId::MONO
+}
+
+impl Line {
+    /// Position of character `i` on the line (`i` in `start..=end`), from
+    /// its unwrapped position.
+    fn x(&self, xs: &[f32], spaces: &[u32], i: usize) -> f32 {
+        let mut x = xs[i] - self.x0;
+        if self.stretch > 0.0 {
+            let n = |j: usize| spaces[j.clamp(self.stretch_from, self.stretch_to)];
+            x += self.stretch * (n(i) - n(self.stretch_from)) as f32;
+        }
+        x
+    }
 }
 
 /// Columns between tab stops, in spaces.
@@ -93,9 +134,14 @@ struct Item {
 }
 
 impl TextLayout {
-    /// Lays out `spans`, wrapping lines at `max_width` pixels. An empty text
-    /// still has one line, as tall as the first span's font.
+    /// Lays out `spans`, wrapping lines at `max_width` pixels, on the left.
+    /// An empty text still has one line, as tall as the first span's font.
     pub fn new(fs: &mut FontSystem, spans: &[Span], max_width: f32) -> TextLayout {
+        TextLayout::aligned(fs, spans, max_width, Align::Left)
+    }
+
+    /// Lays out `spans`, wrapping lines at `max_width` pixels, aligned as `align` says.
+    pub fn aligned(fs: &mut FontSystem, spans: &[Span], max_width: f32, align: Align) -> TextLayout {
         let default_style = spans.first().map(|s| s.style).unwrap_or(SpanStyle {
             font: FontStyle::default(),
             size: 16.0,
@@ -223,6 +269,13 @@ impl TextLayout {
             e
         };
         let width_of = |start: usize, end: usize| xs[visible_end(start, end)] - xs[start];
+        let mut spaces = Vec::with_capacity(n + 1);
+        let mut count = 0;
+        for (&c, &si) in chars.iter().zip(&span_of) {
+            spaces.push(count);
+            count += u32::from(stretches(c, &spans[si].style));
+        }
+        spaces.push(count);
         // (start, end, hard)
         let mut ranges: Vec<(usize, usize, bool)> = vec![];
         let mut start = 0;
@@ -305,11 +358,16 @@ impl TextLayout {
             let height = ascent + descent.ceil() + gap.round();
             let baseline = top + ascent;
             let x0 = xs[s];
-            for (_, g) in &glyphs[first..gi] {
-                placed.push(PlacedGlyph { x: g.x - x0, y: baseline + g.y, ..*g });
-            }
             let ve = visible_end(s, e);
-            width = width.max(xs[ve] - x0);
+            // A justified line wrapped for the width fills it: its spaces
+            // between words stretch (not those it starts with, which indent
+            // it, nor those it ends with).
+            let stretch_from = (s..ve).find(|&i| !chars[i].is_whitespace()).unwrap_or(ve);
+            let stretchy = spaces[ve] - spaces[stretch_from];
+            let stretch = match align {
+                Align::Justify if !hard && stretchy > 0 => ((max_width - (xs[ve] - x0)) / stretchy as f32).max(0.0),
+                _ => 0.0,
+            };
             let last = if e == n && (n == 0 || chars[n - 1] != '\n' || s == n) {
                 n
             } else if hard {
@@ -317,12 +375,17 @@ impl TextLayout {
             } else {
                 (s..e).rev().find(|&i| boundary[i]).unwrap_or(s)
             };
-            let line = Line { start: s, end: e, last: last.max(s), top, height, baseline, x0 };
+            let line = Line { start: s, end: e, last: last.max(s), top, height, baseline, x0, stretch, stretch_from, stretch_to: ve };
+            let x = |i: usize| line.x(&xs, &spaces, i);
+            for &(i, g) in &glyphs[first..gi] {
+                placed.push(PlacedGlyph { x: g.x - xs[i] + x(i), y: baseline + g.y, ..g });
+            }
+            width = width.max(x(ve));
             for (si, span) in spans.iter().enumerate() {
                 let Some(color) = span.style.background else { continue };
                 let (a, b) = (span_start[si].max(s), span_start[si + 1].min(if hard { e.min(last) } else { e }));
                 if a < b {
-                    backgrounds.push(Background { rect: [xs[a] - x0, top, xs[b] - x0, top + height], color });
+                    backgrounds.push(Background { rect: [x(a), top, x(b), top + height], color });
                 }
             }
             for (si, span) in spans.iter().enumerate() {
@@ -340,7 +403,7 @@ impl TextLayout {
                 let thickness = m.line_thickness.round().max(1.0);
                 let mut line_at = |center: f32| {
                     let y = (center - thickness / 2.0).round();
-                    decorations.push(Background { rect: [xs[a] - x0, y, xs[b] - x0, y + thickness], color: st.color });
+                    decorations.push(Background { rect: [x(a), y, x(b), y + thickness], color: st.color });
                 };
                 if st.underline {
                     line_at(baseline + m.underline_offset);
@@ -353,7 +416,7 @@ impl TextLayout {
             top += height;
         }
 
-        TextLayout { glyphs: placed, lines, backgrounds, decorations, width, height: top, xs, boundary }
+        TextLayout { glyphs: placed, lines, backgrounds, decorations, width, height: top, xs, boundary, spaces }
     }
 
     /// Number of cursor positions' characters (the text's length in chars).
@@ -363,6 +426,11 @@ impl TextLayout {
 
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+
+    /// Position of character `i` on line `l`.
+    fn x(&self, l: &Line, i: usize) -> f32 {
+        l.x(&self.xs, &self.spaces, i)
     }
 
     /// Index of the line showing cursor position `i`.
@@ -375,7 +443,7 @@ impl TextLayout {
     pub fn caret(&self, i: usize) -> (f32, f32, f32) {
         let i = i.min(self.len());
         let l = &self.lines[self.line_of(i)];
-        (self.xs[i] - l.x0, l.top, l.height)
+        (self.x(l, i), l.top, l.height)
     }
 
     /// Nearest cursor position to `x` on line `line`.
@@ -383,7 +451,7 @@ impl TextLayout {
         let l = &self.lines[line.min(self.lines.len() - 1)];
         (l.start..=l.last)
             .filter(|&i| self.boundary[i])
-            .min_by(|&a, &b| (self.xs[a] - l.x0 - x).abs().total_cmp(&(self.xs[b] - l.x0 - x).abs()))
+            .min_by(|&a, &b| (self.x(l, a) - x).abs().total_cmp(&(self.x(l, b) - x).abs()))
             .unwrap_or(l.start)
     }
 
@@ -409,8 +477,8 @@ impl TextLayout {
             if lo > hi {
                 continue;
             }
-            let x0 = self.xs[lo] - l.x0;
-            let mut x1 = self.xs[hi] - l.x0;
+            let x0 = self.x(l, lo);
+            let mut x1 = self.x(l, hi);
             if b > l.last {
                 x1 += (l.height * 0.3).round();
             }

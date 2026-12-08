@@ -27,8 +27,8 @@ A document (a `.sw` file) is text with markup, written like HTML:
 ```html
 <meta creation="2026-12-06T14:30:05-03:00"/>
 <h1>A title</h1>
-Text with <b>bold</b>, <i>italic</i> and <i>nested <b>bold</b></i> spans, a
-<a href="notes#ideas">link</a>, an <a id="here"></a>anchor and <code>code</code>.
+Text with <b>bold</b>, <i>italic</i> and <i>nested <b>bold</b></i> spans, a <a href="notes#ideas">link</a>, an <a id="here"></a>anchor and <code>code</code>.
+Each line of text is a paragraph.
 <ul>
 <li>an item
   <ol>
@@ -44,7 +44,7 @@ ls -la | grep "<sw>"
 ```
 
 * Everything outside a tag is text, kept as written: spaces and line breaks
-  too. Only `<` and `>` are escaped, as `&lt;` and `&gt;` (`&amp;` stands for
+  too: each line of text is a paragraph, an empty line an empty one. Only `<` and `>` are escaped, as `&lt;` and `&gt;` (`&amp;` stands for
   `&` where it would read as one of them, `&quot;` for `"` in an attribute).
   A tag that is none of these is text.
 * `<b>`, `<i>`, `<code>` and `<a href="target">` (a [link](#links), with no
@@ -168,8 +168,11 @@ a selection, it inserts the target as a link to itself): `Ctrl+K`, then
 
 ## Editing
 
-Text is edited in place, as in a plain text editor with a proportional font:
-newlines and spaces are kept, long lines wrap. All the text is one piece:
+Text is edited in place, as in a word processor: each line of text is a
+paragraph (`Enter` starts a new one; an empty line is an empty paragraph),
+and spaces are kept. Paragraphs, titles and list items are justified, the
+last line of each (or its only one) on the left; code is not. The document
+is a column in the middle of the window. All the text is one piece:
 moving, selecting, deleting words or lines and several cursors go through
 bold text, titles, lists and code as through plain text.
 
@@ -198,8 +201,9 @@ bold text, titles, lists and code as through plain text.
   `Backspace` at the start of a formatted line. `Ctrl+U` removes the
   innermost formatting around the cursor (a span, an anchor, the line's).
 * `Enter` in a list item starts the next one (numbered one more, its box
-  empty), and in an empty item ends the list; in a title it goes on in plain
-  text, and in a span it closes the span and opens it again on the new line.
+  empty), and in an empty item ends the list; in a title it goes on in a
+  paragraph, and in a span it closes the span and opens it again in the new
+  paragraph.
 * Code is verbatim: no formatting starts inside it, and `Tab` inserts spaces.
   `Enter` in a block of code always goes on in the block, empty lines too.
   `Backspace` at the start of a line of code joins it with the line before,
@@ -232,7 +236,7 @@ bold text, titles, lists and code as through plain text.
 
 | Key | Does |
 |---|---|
-| `Enter` | start a new line (or answer the question asked, as chosen) |
+| `Enter` | start a new paragraph (or answer the question asked, as chosen) |
 | `Ctrl+Enter` | answer the question asked as typed, not as chosen |
 | `Alt+X` | run a command by its name (`save`, `toggle-panel`, `code-block`…) |
 | `Tab` | format as the `\name` typed says, or insert two spaces |
@@ -343,9 +347,10 @@ sw backlinks <doc>             the links of documents of ~/sw to it
 sw tangle <doc>...             write their blocks of code to their files
 ```
 
-`<doc>` is a file or the name of a document of `~/sw`. In the HTML, titles
-are anchors by their slugs and links to other documents go to their `.html`
-files next to each other.
+`<doc>` is a file or the name of a document of `~/sw`. Each line of text is
+a paragraph (empty ones are left out). In the HTML, prose is justified,
+titles are anchors by their slugs and links to other documents go to their
+`.html` files next to each other.
 
 ## Architecture
 
@@ -377,6 +382,10 @@ text:
   configures for each font (`hintstyle`, `antialias`, `matrix`, `embolden`).
 - Glyphs are positioned at quarter pixels horizontally, on whole pixels
   vertically, and drawn 1:1 from a texture atlas.
+- Justified lines (all but the last of a paragraph, a title or a list item)
+  stretch the spaces between their words to fill the column, not those of
+  monospace text nor those of the markers shown (after a bullet, a number,
+  a box), which do not break the line either.
 
 Not supported yet: color emoji (color fonts are skipped in favor of outline
 ones such as Noto Emoji), LCD subpixel rendering (`rgba` other than `none` is

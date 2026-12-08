@@ -19,7 +19,7 @@ use sw_editor::keys::key_event_name;
 use sw_doc::index::Index;
 use sw_doc::{docs, semantics, tangle};
 use sw_editor::{Action, BlockKind, Editor, Layout, Markup, Pos, View};
-use sw_text::{FamilyId, FontStyle, FontSystem, Span, SpanStyle, TextLayout};
+use sw_text::{Align, FamilyId, FontStyle, FontSystem, Span, SpanStyle, TextLayout};
 use text::{Look, Text};
 use theme::palette;
 
@@ -71,6 +71,9 @@ struct App {
 }
 
 const MAX_WIDTH: f32 = 760.0;
+
+/// Space between two paragraphs (lines of text).
+const PARAGRAPH_SPACE: f32 = 8.0;
 
 /// Height of the gap before or after a block of code (see `BlockKind::Gap`),
 /// with the space around it as wide as between two other blocks.
@@ -197,10 +200,17 @@ impl App {
             BlockKind::Error => palette::RED,
             _ => palette::FOREGROUND,
         };
+        // Prose is justified: paragraphs, titles and list items. The spaces
+        // of the markers shown (after a bullet, a number, a box) do not
+        // stretch, nor break the line: they keep the marker with its text.
+        let prose = matches!(block.kind, BlockKind::Paragraph | BlockKind::Line(..));
+        let texts: Vec<String> =
+            block.runs.iter().map(|run| if run.style.marker { run.text.replace(' ', "\u{a0}") } else { run.text.clone() }).collect();
         let spans: Vec<Span> = block
             .runs
             .iter()
-            .map(|run| {
+            .zip(&texts)
+            .map(|(run, text)| {
                 let s = &run.style;
                 let code = mono || s.code;
                 let family = if code { FamilyId::MONO } else { base_family };
@@ -224,7 +234,7 @@ impl App {
                 if s.link {
                     style.color = rgba(palette::AQUA);
                 }
-                Span { text: &run.text, style }
+                Span { text, style }
             })
             .collect();
         let spans = if spans.is_empty() {
@@ -234,7 +244,8 @@ impl App {
         } else {
             spans
         };
-        let layout = Rc::new(TextLayout::new(&mut self.text.fonts, &spans, width_px));
+        let align = if prose { Align::Justify } else { Align::Left };
+        let layout = Rc::new(TextLayout::aligned(&mut self.text.fonts, &spans, width_px, align));
         next.insert(key, layout.clone());
         layout
     }
@@ -354,12 +365,13 @@ impl App {
             let is_item = |k: BlockKind| {
                 matches!(k, BlockKind::Line(Markup::Bullet { .. } | Markup::Numbered { .. } | Markup::Check { .. }, _))
             };
-            let next_is_item = view.blocks.get(i + 1).is_some_and(|b| is_item(b.kind));
-            let near_gap = gap || view.blocks.get(i + 1).is_some_and(|b| b.kind == BlockKind::Gap);
+            let next = view.blocks.get(i + 1).map(|b| b.kind);
+            let near_gap = gap || next == Some(BlockKind::Gap);
             // The space after a block (the window's style puts none between widgets).
             ui.add_space(match block.kind {
                 _ if near_gap => 5.0,
-                k if is_item(k) && next_is_item => 4.0,
+                k if is_item(k) && next.is_some_and(is_item) => 4.0,
+                BlockKind::Paragraph if next == Some(BlockKind::Paragraph) => PARAGRAPH_SPACE,
                 _ => 16.0,
             });
             layouts.push(layout);
@@ -605,7 +617,8 @@ impl App {
         CentralPanel::default().frame(frame).show(ui, |ui| {
             ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
                 ui.add_space(16.0);
-                self.document(ui);
+                // A column in the middle of the window.
+                ui.vertical_centered(|ui| self.document(ui));
                 if self.editor.view().blocks.is_empty() {
                     let at = ui.max_rect().center_top() + Vec2::new(0.0, 40.0);
                     self.text.paint_at(ui.painter(), at, Align2::CENTER_TOP, &[("empty document", Look::new(palette::COMMENT).points(12.0))]);

@@ -48,7 +48,7 @@ pub fn key_event_name(key: &str, ctrl: bool, alt: bool, shift: bool) -> Option<S
 /// several cursors (`Alt+Up`, `Alt+Down`, `Escape`), undo, saving,
 /// documents and links. Every typed character inserts itself.
 pub const KEYMAP: &[(&str, &str)] = &[
-    ("Enter", "start a new line (or answer the question asked, as chosen)"),
+    ("Enter", "start a new paragraph (or answer the question asked, as chosen)"),
     ("Ctrl+Enter", "answer the question asked as typed, not as chosen"),
     ("Tab", "format as the \\name typed says, or insert two spaces (complete an answer)"),
     ("Backspace / Delete", "delete (a marker: its formatting)"),

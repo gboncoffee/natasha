@@ -1,6 +1,6 @@
-//! The view of a document: its text as styled blocks (a paragraph, a
-//! formatted line, a block of code), and every place a cursor can be, in
-//! order, with where it is drawn.
+//! The view of a document: its text as styled blocks (a paragraph, which is
+//! a line of text, a formatted line, a block of code), and every place a
+//! cursor can be, in order, with where it is drawn.
 //!
 //! Formatting shows as such, its markers hidden: they show only while a
 //! cursor is on them (inside a span or right next to it, anywhere on a
@@ -53,6 +53,7 @@ pub struct Run {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BlockKind {
+    /// A line of text, empty or not.
     Paragraph,
     /// A line formatted by markup (a title, a list item); `true` when its
     /// marker is shown as it is written (the cursor is on the line), else
@@ -284,9 +285,9 @@ impl Builder<'_> {
         self.para.push(Piece::Text { text, style });
     }
 
-    /// The text: its lines, formatted lines and blocks of code as blocks of
-    /// their own, a stop at every place of the text (several between the
-    /// markers of spans), markers where the cursor is.
+    /// The text: each line a block of its own (a paragraph, a formatted
+    /// line), and each block of code, a stop at every place of the text
+    /// (several between the markers of spans), markers where the cursor is.
     fn text(&mut self) {
         let t = self.t;
         let mut pos = 0;
@@ -297,7 +298,6 @@ impl Builder<'_> {
                     // The places before and after a block of code are gaps
                     // of their own: with no marker, they would show as the
                     // start and the end of its text.
-                    self.flush(BlockKind::Paragraph);
                     self.para.push(Piece::Stop(Pos::Before(pos)));
                     self.flush(BlockKind::Gap);
                     let code = Style { code: true, ..Style::default() };
@@ -319,7 +319,6 @@ impl Builder<'_> {
                     self.flush(BlockKind::Gap);
                 }
                 Some(li) => {
-                    self.flush(BlockKind::Paragraph);
                     // A place before the line (its marker), outside of it.
                     self.para.push(Piece::Stop(Pos::Before(pos)));
                     let m = t.marks[li];
@@ -342,15 +341,10 @@ impl Builder<'_> {
                     self.line(pos, end, &base);
                     self.flush(BlockKind::Line(m.kind, shown));
                 }
+                // A line of text is a paragraph (an empty one too).
                 None => {
                     self.line(pos, end, &Style::default());
-                    if end < t.text.len() {
-                        if self.index.line_mark(end + 1).is_some() {
-                            self.flush(BlockKind::Paragraph);
-                        } else {
-                            self.para.push(Piece::Text { text: "\n".into(), style: Style::default() });
-                        }
-                    }
+                    self.flush(BlockKind::Paragraph);
                 }
             }
             if end >= t.text.len() {
@@ -358,7 +352,6 @@ impl Builder<'_> {
             }
             pos = end + 1;
         }
-        self.flush(BlockKind::Paragraph);
     }
 
     /// Bytes `from..to` of a line.
@@ -445,8 +438,7 @@ impl Builder<'_> {
     }
 
     /// Lays out the pending pieces as one block, recording the stops. Text
-    /// is shown as it is, like in a plain text editor: every space and
-    /// newline counts.
+    /// is shown as it is: every space counts.
     fn flush(&mut self, kind: BlockKind) {
         let pieces = std::mem::take(&mut self.para);
         let block = self.view.blocks.len();

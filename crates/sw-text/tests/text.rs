@@ -1,7 +1,7 @@
 //! These tests use the fonts installed on the machine (Liberation, plus any
 //! fonts covering CJK, Greek and emoji).
 
-use sw_text::{FamilyId, FontStyle, FontSystem, Span, SpanStyle, TextLayout};
+use sw_text::{Align, FamilyId, FontStyle, FontSystem, Span, SpanStyle, TextLayout};
 
 fn fs() -> FontSystem {
     FontSystem::new("Liberation Sans", "Liberation Mono").expect("fontconfig and Liberation fonts")
@@ -224,4 +224,63 @@ fn fallback_glyphs_do_not_make_lines_taller() {
         let l = layout(&mut fs, t, 1000.0);
         assert_eq!(l.height, plain.height, "{t}");
     }
+}
+
+#[test]
+fn justified_lines_fill_the_width_but_the_last() {
+    let mut fs = fs();
+    let text = "The quick brown fox jumps over the lazy dog and keeps running far away.";
+    let spans = [Span { text, style: style(16.0) }];
+    let left = TextLayout::new(&mut fs, &spans, 150.0);
+    let l = TextLayout::aligned(&mut fs, &spans, 150.0, Align::Justify);
+    assert!(l.lines.len() > 2);
+    // The same lines, the wrapped ones reaching the width.
+    let bounds = |l: &TextLayout| l.lines.iter().map(|l| (l.start, l.end, l.last, l.top)).collect::<Vec<_>>();
+    assert_eq!(bounds(&l), bounds(&left));
+    for line in &l.lines[..l.lines.len() - 1] {
+        let end = l.caret(line.last).0;
+        assert!((end - 150.0).abs() < 0.01, "{end}");
+        assert_eq!(l.caret(line.start).0, 0.0);
+    }
+    // The last line is as on the left.
+    let last = l.lines.last().unwrap();
+    for i in last.start..=last.last {
+        assert_eq!(l.caret(i).0, left.caret(i).0);
+    }
+    assert!(l.width <= 150.0 + 0.01);
+    for i in 0..=l.len() {
+        let (x, top, h) = l.caret(i);
+        assert_eq!(l.hit(x, top + h / 2.0), i, "position {i}");
+    }
+    // Glyphs move with their characters.
+    assert_eq!(l.glyphs.len(), left.glyphs.len());
+    assert!(l.glyphs.iter().zip(&left.glyphs).any(|(j, g)| j.x > g.x + 1.0));
+    // A line alone, and lines ended by newlines, stay on the left.
+    for text in ["Alone on its line.", "One line.\nAnother one.\n"] {
+        let spans = [Span { text, style: style(16.0) }];
+        let (j, l) = (TextLayout::aligned(&mut fs, &spans, 1000.0, Align::Justify), TextLayout::new(&mut fs, &spans, 1000.0));
+        assert!((0..=j.len()).all(|i| j.caret(i) == l.caret(i)));
+    }
+}
+
+#[test]
+fn justified_lines_keep_their_indent_and_no_break_spaces() {
+    let mut fs = fs();
+    let text = "  \u{2022}\u{a0}aaaa bbbb cccc dddd eeee ffff gggg hhhh";
+    let spans = [Span { text, style: style(16.0) }];
+    let left = TextLayout::new(&mut fs, &spans, 150.0);
+    let l = TextLayout::aligned(&mut fs, &spans, 150.0, Align::Justify);
+    assert!(l.lines.len() > 1);
+    // Up to the first space between words, nothing moves.
+    for i in 0..=5 {
+        assert_eq!(l.caret(i).0, left.caret(i).0, "position {i}");
+    }
+    assert!(l.caret(9).0 > left.caret(9).0);
+    // Monospace text keeps its columns.
+    let mono = SpanStyle { font: FontStyle { family: FamilyId::MONO, ..Default::default() }, ..style(16.0) };
+    let spans = [Span { text: "a b c d e f g h i j k l m n o p q r s t u v w x y z", style: mono }];
+    let left = TextLayout::new(&mut fs, &spans, 150.0);
+    let l = TextLayout::aligned(&mut fs, &spans, 150.0, Align::Justify);
+    assert!(l.lines.len() > 1);
+    assert!((0..=l.len()).all(|i| l.caret(i) == left.caret(i)));
 }
