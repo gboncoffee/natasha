@@ -195,9 +195,10 @@ impl Editor {
 
     pub(super) fn delete(&mut self, backward: bool) {
         self.suggestion = 0;
-        // Before a formatted line, deleting forward is as at its start;
-        // backward, it deletes what is before the line, the cursor staying
-        // before it. After a block of code or a verse, the other way around.
+        // Before a formatted line, deleting forward is as at its start, and
+        // after a block of code or a verse, deleting backward is as at its
+        // end. The other way, the cursor is outside of the line next to it,
+        // whose text is not its to delete: nothing is.
         self.map(|q| match q {
             Pos::Before(offset) if !backward => Pos::Text(At::new(offset, 0)),
             Pos::After(offset) if backward => Pos::Text(At::new(offset, 0)),
@@ -223,52 +224,11 @@ impl Editor {
                 Pos::Text(at) => {
                     self.text_delete_at(at, backward);
                 }
-                Pos::Before(offset) => {
-                    if let Some(p) = self.delete_before_line(offset) {
-                        self.selections[i] = Selection::caret(p);
-                    }
-                }
-                Pos::After(offset) => self.delete_after_block(offset),
+                Pos::Before(_) | Pos::After(_) => {}
             }
         }
         self.refresh();
         self.normalize();
-    }
-
-    /// Backspace before the formatted line at `offset`: deletes the end of
-    /// the line before it (an empty line, all of it), the cursor staying
-    /// before the formatted line.
-    fn delete_before_line(&mut self, offset: usize) -> Option<Pos> {
-        if offset == 0 {
-            return None;
-        }
-        let len = self.doc.text.text.len();
-        let bytes = self.doc.text.text.as_bytes();
-        let empty = offset == 1 || bytes[offset - 2] == b'\n';
-        if empty {
-            self.text_delete(At::new(offset - 1, 0), offset);
-        } else {
-            self.text_delete_at(At::new(offset - 1, 0), true);
-        }
-        let removed = len - self.doc.text.text.len();
-        Some(Pos::Before(offset - removed))
-    }
-
-    /// Delete after the block of code or verse ending at `offset`: deletes
-    /// the start of the line after it (an empty line, all of it), the cursor
-    /// staying after the block.
-    fn delete_after_block(&mut self, offset: usize) {
-        let t = &self.doc.text.text;
-        if offset >= t.len() {
-            return;
-        }
-        let next = offset + 1;
-        if next == t.len() || t.as_bytes()[next] == b'\n' {
-            // Joined, the empty line goes: the block keeps its mark.
-            self.text_delete(At::new(offset, 0), next);
-        } else {
-            self.text_delete_at(At::new(next, 0), false);
-        }
     }
 
     // ------------------------------------------------------------ markup

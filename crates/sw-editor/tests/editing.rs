@@ -513,16 +513,16 @@ fn text_starts_before_titles_and_items() {
     assert_eq!(source(&e), "intro\n<h1>Title</h1>\n\nx\n<ul>\n<li>item</li>\n</ul>\n");
     keys(&mut e, &["Ctrl+Z"]);
     assert_eq!(source(&e), "intro\n<h1>Title</h1>\n\n<ul>\n<li>item</li>\n</ul>\n");
-    let mut e = editor("ab\n\n<h1>T</h1>\n");
-    keys(&mut e, &["Down", "Down", "Home"]);
+    // Before a title, Backspace deletes nothing: what is before it is
+    // another line. Delete deletes from the title.
+    let mut e = editor("ab\n<h1>T</h1>\n");
+    keys(&mut e, &["Down", "Home"]);
     assert!(matches!(e.cursor(), Some(Pos::Before(_))), "{:?}", e.cursor());
-    for expected in ["ab\n<h1>T</h1>\n", "a\n<h1>T</h1>\n", "\n<h1>T</h1>\n", "<h1>T</h1>\n", "<h1>T</h1>\n"] {
-        keys(&mut e, &["Backspace"]);
-        assert_eq!(source(&e), expected);
-        assert!(matches!(e.cursor(), Some(Pos::Before(_))), "{:?}", e.cursor());
-    }
+    keys(&mut e, &["Backspace"]);
+    assert_eq!(source(&e), "ab\n<h1>T</h1>\n");
+    assert!(matches!(e.cursor(), Some(Pos::Before(_))), "{:?}", e.cursor());
     keys(&mut e, &["Delete"]);
-    assert_eq!(source(&e), "<h1></h1>\n");
+    assert_eq!(source(&e), "ab\n<h1></h1>\n");
 }
 
 #[test]
@@ -577,14 +577,20 @@ fn blocks_of_code_are_verbatim_lines() {
     assert_eq!(e.cursor(), Some(Pos::Before(2)));
     keys(&mut e, &["Left"]);
     assert_eq!(e.cursor(), Some(Pos::Text(At::new(1, 0))));
-    // After the block, Delete deletes the line after it (an empty one, all
-    // of it), and Backspace the end of the block.
-    let mut e = editor("a\n<pre>\nxy\n</pre>\n\nb\n");
+    // After the block, Delete deletes nothing (what is after it is another
+    // line), and Backspace the end of the block. Before it, Backspace
+    // deletes nothing, and Delete the start of the block.
+    let mut e = editor("a\n<pre>\nxy\n</pre>\nb\n");
     keys(&mut e, &["Down", "Down", "End", "Right", "Delete"]);
     assert_eq!(source(&e), "a\n<pre>\nxy\n</pre>\nb\n");
     assert_eq!(e.cursor(), Some(Pos::After(4)));
     keys(&mut e, &["Backspace"]);
     assert_eq!(source(&e), "a\n<pre>\nx\n</pre>\nb\n");
+    keys(&mut e, &["Home", "Left", "Backspace"]);
+    assert_eq!(e.cursor(), Some(Pos::Before(2)));
+    assert_eq!(source(&e), "a\n<pre>\nx\n</pre>\nb\n");
+    keys(&mut e, &["Delete"]);
+    assert_eq!(source(&e), "a\n<pre>\n\n</pre>\nb\n");
     // Backspace at the start of a line of code joins it with the line
     // before; at the start of the block, the line is no longer code.
     let mut e = editor(src);
@@ -656,6 +662,12 @@ fn verses_break_their_lines_as_typed() {
     assert!(source(&e).contains("<verse>\nonetwo <b>too</b>\n\nthree\n</verse>"), "{}", source(&e));
     keys(&mut e, &["Home", "Backspace"]);
     assert_eq!(source(&e), "Poem:\nonetwo <b>too</b>\n<verse>\n\nthree\n</verse>\nEnd.");
+    // Between a title and a verse, Backspace deletes nothing.
+    let mut e = editor("<h1>Title</h1>\n<verse>\nv\n</verse>\n");
+    keys(&mut e, &["Down"]);
+    assert!(matches!(e.cursor(), Some(Pos::Before(6))), "{:?}", e.cursor());
+    keys(&mut e, &["Backspace", "Backspace"]);
+    assert_eq!(source(&e), "<h1>Title</h1>\n<verse>\nv\n</verse>\n");
     // \verse only alone on its line.
     let mut e = Editor::from_source("").unwrap();
     typing(&mut e, "x \\verse");

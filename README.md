@@ -232,15 +232,17 @@ bold text, titles, lists and code as through plain text.
   is outside the span and `a *|b*` inside it. Moving right from inside a span,
   the cursor stops before its closing marker and then after it. A title or a
   list item has a place before it too, outside of it: text typed there is a
-  plain line of its own before it.
+  plain line of its own before it, `Delete` deletes from the line and
+  `Backspace` nothing (what is before it is another line).
 * A block of code or a verse has a place before it and one after it,
   outside of it, each in the gap between the block and what is around it:
   the cursor shows there as a line across the gap. The arrows go through
   them (`Down` from its last line is after it) and a click on a gap places
   the cursor there. Text typed there is prose, a plain line of its own
   before or after the block; `Enter` after a block starts an empty line
-  after it. After a block, `Backspace` deletes the end of the block and
-  `Delete` the start of the line after it (an empty line, all of it).
+  after it. After a block, `Backspace` deletes the end of the block, and
+  before it, `Delete` the start of the block; the other way, they delete
+  nothing (what is there is another line).
 * `Ctrl+E` opens the whole document as its markup, its metadata line first,
   the cursor at the same place: every keystroke reads it again and, when it
   reads, the document follows; markup that does not read keeps the last
