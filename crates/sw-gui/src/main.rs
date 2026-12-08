@@ -534,16 +534,24 @@ impl App {
             let selected = i == p.selected;
             // Runs of the characters matched, and of the others.
             let mut runs: Vec<(String, Look)> = vec![];
-            for (j, c) in m.text.chars().enumerate() {
-                let color = match (m.positions.contains(&j), selected) {
-                    (true, _) => palette::YELLOW,
-                    (false, true) => palette::FOREGROUND,
-                    (false, false) => palette::COMMENT,
-                };
-                match runs.last_mut() {
-                    Some((run, l)) if l.color == color => run.push(c),
-                    _ => runs.push((c.to_string(), Look::new(color).mono())),
+            let push = |runs: &mut Vec<(String, Look)>, text: &str, positions: &[usize], mono: bool| {
+                for (j, c) in text.chars().enumerate() {
+                    let color = match (positions.contains(&j), selected) {
+                        (true, _) => palette::YELLOW,
+                        (false, true) => palette::FOREGROUND,
+                        (false, false) => palette::COMMENT,
+                    };
+                    match runs.last_mut() {
+                        Some((run, l)) if l.color == color && l.mono == mono => run.push(c),
+                        _ => runs.push((c.to_string(), if mono { Look::new(color).mono() } else { Look::new(color) })),
+                    }
                 }
+            };
+            push(&mut runs, &m.text, &m.positions, true);
+            // A document shows its title.
+            if let Some(title) = &m.detail {
+                runs.push(("   ".into(), Look::new(palette::COMMENT)));
+                push(&mut runs, title, &m.detail_positions, false);
             }
             // A command shows its key and what it does.
             let about = (p.kind == sw_editor::PromptKind::Command)
@@ -721,7 +729,8 @@ impl App {
     /// The panel of what the document means: its outline, the documents
     /// linking to it, its links leading nowhere, its tasks not done.
     fn panel(&mut self, ui: &mut egui::Ui) {
-        if self.indexed.elapsed() > Duration::from_secs(2) {
+        // Another document: the documents it makes known with it.
+        if self.index.set_current(self.editor.name.as_deref()) || self.indexed.elapsed() > Duration::from_secs(2) {
             self.index.refresh();
             self.indexed = Instant::now();
         }
@@ -798,11 +807,12 @@ fn path_is_name(name: &str) -> bool {
 fn main() -> eframe::Result {
     if std::env::args().len() > 1 {
         eprintln!(
-            "usage: sw-gui\n\nOpens ~/sw/first.sw (in $SW_HOME instead of $HOME, when set). The other\ndocuments live in ~/sw too, and are reached from it by links."
+            "usage: sw-gui\n\nOpens ~/sw/first.sw (in $SW_HOME instead of $HOME, when set). The other\ndocuments live in ~/sw too, or elsewhere, linked from it, and are reached\nfrom it by links."
         );
         std::process::exit(2);
     }
     let path = docs::first();
+    let index = Index::docs(Some(&path));
     let editor = match Editor::open_or_new(&path) {
         Ok(e) => e,
         Err(e) => {
@@ -828,7 +838,7 @@ fn main() -> eframe::Result {
                 last_cursor: None,
                 drag: None,
                 prompt_height: 0.0,
-                index: Index::docs(),
+                index,
                 indexed: Instant::now(),
             }))
         }),

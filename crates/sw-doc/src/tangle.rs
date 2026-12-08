@@ -129,11 +129,13 @@ pub struct File {
 }
 
 /// The documents that may share files with the documents at `paths`: those
-/// of `~/sw` and those next to them (in the same directories), as their
-/// files are. Those that do not read are left out.
+/// known while each is edited (those of `~/sw`, those `first` links to and,
+/// from a document outside `~/sw`, those it links to: see
+/// `index::documents`) and those next to them (in the same directories), as
+/// their files are. Those that do not read are left out.
 pub fn neighbours(paths: &[&Path]) -> Vec<(PathBuf, Document)> {
-    let mut found = vec![];
-    crate::index::sw_files(&docs::docs_dir(), &mut found);
+    let currents: Vec<Option<&Path>> = if paths.is_empty() { vec![None] } else { paths.iter().map(|p| Some(*p)).collect() };
+    let mut found: Vec<PathBuf> = currents.into_iter().flat_map(|c| crate::index::documents(c, None)).collect();
     for dir in paths.iter().filter_map(|p| p.parent()) {
         let Ok(rd) = std::fs::read_dir(if dir.as_os_str().is_empty() { Path::new(".") } else { dir }) else { continue };
         found.extend(rd.flatten().map(|e| e.path()).filter(|p| p.is_file() && p.extension().is_some_and(|x| x == "sw")));

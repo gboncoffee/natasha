@@ -31,6 +31,8 @@ pub struct Prompt {
     pub selected: usize,
     /// The names of the documents (but this one), the last changed first.
     names: Vec<String>,
+    /// The texts of their first titles, by name, shown and matched with them.
+    titles: std::collections::HashMap<String, String>,
 }
 
 impl Prompt {
@@ -333,9 +335,10 @@ impl Editor {
         self.view = build(&self.doc.text, self.source.as_ref(), &self.reveal, &cursors);
     }
 
-    /// The directory of the document, where the names of its links are found.
-    pub fn base_dir(&self) -> Option<PathBuf> {
-        self.name.as_deref().and_then(files::dir_of)
+    /// The directory of the document, where the names of its links are
+    /// found (`~/sw`, for a document without a file).
+    pub fn base_dir(&self) -> PathBuf {
+        self.name.as_deref().and_then(files::dir_of).unwrap_or_else(docs::docs_dir)
     }
 
     // ------------------------------------------------------------ queries
@@ -681,7 +684,7 @@ impl Editor {
             Action::Redo => return self.undo(true),
             Action::Save => self.save(),
             Action::Quit => self.quit = true,
-            Action::Goto(target) => match docs::resolve_target(target, self.base_dir().as_deref()) {
+            Action::Goto(target) => match docs::resolve_target(target, Some(&self.base_dir())) {
                 Ok((doc, loc)) => return self.goto(doc.as_deref(), &loc, layout),
                 Err(e) => {
                     self.status = e;
@@ -728,10 +731,9 @@ impl Editor {
                 if name.is_empty() {
                     return false;
                 }
-                // Names are the user's, typed as in a shell: relative to the
-                // working directory, not to the document's.
-                let cwd = std::env::current_dir().ok();
-                let path = docs::find_document(name, cwd.as_deref());
+                // As a link of the document names it: a name is one of ~/sw,
+                // a relative path is next to the document.
+                let path = docs::doc_path(name, Some(&self.base_dir()));
                 return self.goto(Some(&path), &Location::Start, layout);
             }
             Action::Rename(name) => {
@@ -739,8 +741,7 @@ impl Editor {
                 if name.is_empty() {
                     return false;
                 }
-                let cwd = std::env::current_dir().ok();
-                let mut path = docs::doc_path(name, cwd.as_deref());
+                let mut path = docs::doc_path(name, Some(&self.base_dir()));
                 if path.extension().is_none() {
                     path.set_extension("sw");
                 }
@@ -1137,14 +1138,18 @@ impl Editor {
     /// Asks for a line of text: the prompt starts empty, offering what it
     /// can be.
     pub(crate) fn ask(&mut self, kind: PromptKind) {
-        let names = match kind {
+        let named = match kind {
             PromptKind::Open | PromptKind::LinkTo => {
                 let me = self.name.as_deref().map(docs::short_name);
-                docs::names().into_iter().filter(|n| Some(n) != me.as_ref()).collect()
+                // Its links as they are, saved or not.
+                let links = semantics::links(&self.doc.text);
+                docs::names(self.name.as_deref(), Some(&links)).into_iter().filter(|(n, _)| Some(n) != me.as_ref()).collect()
             }
             _ => vec![],
         };
-        self.prompt = Some(Prompt { kind, text: String::new(), cursor: 0, matches: vec![], selected: 0, names });
+        let names = named.iter().map(|(n, _)| n.clone()).collect();
+        let titles = named.into_iter().filter_map(|(n, t)| Some((n, t?))).collect();
+        self.prompt = Some(Prompt { kind, text: String::new(), cursor: 0, matches: vec![], selected: 0, names, titles });
         self.complete();
     }
 
@@ -1160,7 +1165,7 @@ impl Editor {
                     let t = if doc.is_empty() {
                         Some(self.doc.text.clone())
                     } else {
-                        Document::open(&docs::doc_path(doc, self.base_dir().as_deref())).ok().map(|d| d.text)
+                        Document::open(&docs::doc_path(doc, Some(&self.base_dir()))).ok().map(|d| d.text)
                     };
                     t.map(|t| semantics::anchors(&t).into_iter().map(|(a, _)| format!("{doc}#{a}")).collect()).unwrap_or_default()
                 };
@@ -1202,7 +1207,7 @@ impl Editor {
     fn complete(&mut self) {
         let Some(p) = self.prompt.as_ref() else { return };
         let candidates = self.candidates(p);
-        let matches = fuzzy::rank(&p.text, &candidates);
+        let matches = fuzzy::rank(&p.text, candidates.iter().map(|c| (c, p.titles.get(c))));
         let p = self.prompt.as_mut().unwrap();
         p.matches = matches;
         p.selected = 0;

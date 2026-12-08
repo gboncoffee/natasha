@@ -1,7 +1,10 @@
-//! The user's documents, all in `~/sw`. The program always starts at
+//! The user's documents, in `~/sw`. The program always starts at
 //! `~/sw/first.sw` (called `first`); an *anonymous* document is named after the time
 //! it was created (`~/sw/20261206-143005.sw`) until it is given a name
-//! (`~/sw/notes.sw`, called `notes`).
+//! (`~/sw/notes.sw`, called `notes`). Documents elsewhere are known when
+//! `first` links to them, and, while one of them is edited, those it links
+//! to (see `index::documents`); they are named by their paths
+//! (`~/src/calc/index.sw`).
 //!
 //! A *link target* names a document and a place in it:
 //!
@@ -92,50 +95,44 @@ pub fn doc_path(name: &str, base: Option<&Path>) -> PathBuf {
     path
 }
 
-/// The file of the document `name` that `open_document` opens: paths are
-/// `doc_path`'s, relative ones against `cwd` (`.sw` added to a path
-/// without an extension); a plain name (`notes`, `projects/today`) is looked
-/// for in `~/sw`, then in `cwd` (the working directory), and found in
-/// neither it is a new document of `~/sw`.
-pub fn find_document(name: &str, cwd: Option<&Path>) -> PathBuf {
-    let own = doc_path(name, cwd);
-    if name.starts_with("~/") || is_path(name) {
-        // As `import` does, `.sw` is added when the name does not end with it
-        // (`./notes/today` is `./notes/today.sw`), unless it names a file.
-        if own.extension().is_some() || files::exists(&own) {
-            return own;
-        }
-        let mut sw = own.into_os_string();
-        sw.push(".sw");
-        return sw.into();
-    }
-    let file = if name.ends_with(".sw") { name.to_string() } else { format!("{name}.sw") };
-    let here = cwd.map(|d| files::resolve(Some(d), &file));
-    [Some(own.clone()), here].into_iter().flatten().find(|p| files::exists(p)).unwrap_or(own)
+/// `path` relative to `dir`, when it is in it (links followed).
+fn relative_to(path: &Path, dir: &Path) -> Option<String> {
+    let rel = files::normalize(path).strip_prefix(dir).ok().map(Path::to_path_buf).or_else(|| {
+        let canon = std::fs::canonicalize(path).ok()?;
+        canon.strip_prefix(std::fs::canonicalize(dir).ok()?).ok().map(Path::to_path_buf)
+    })?;
+    rel.to_str().filter(|r| !r.is_empty()).map(str::to_string)
 }
 
 /// How a document's file is named in links and shown: a name of `~/sw`
-/// (`notes`, `first`), or its path.
+/// (`notes`, `first`), or its path (`~/src/calc/index.sw` in the home
+/// directory).
 pub fn short_name(path: &Path) -> String {
-    let dir = docs_dir();
-    let rel = path.strip_prefix(&dir).ok().map(Path::to_path_buf).or_else(|| {
-        let canon = std::fs::canonicalize(path).ok()?;
-        canon.strip_prefix(std::fs::canonicalize(&dir).ok()?).ok().map(Path::to_path_buf)
-    });
-    match rel.and_then(|r| r.to_str().map(str::to_string)) {
-        Some(r) => r.strip_suffix(".sw").unwrap_or(&r).to_string(),
+    if let Some(r) = relative_to(path, &docs_dir()) {
+        return r.strip_suffix(".sw").unwrap_or(&r).to_string();
+    }
+    match relative_to(path, &home()) {
+        Some(r) => format!("~/{r}"),
         None => path.display().to_string(),
     }
 }
 
-/// The names of the documents of `~/sw`, the last changed first.
-pub fn names() -> Vec<String> {
-    let mut paths = vec![];
-    crate::index::sw_files(&docs_dir(), &mut paths);
+/// The names of the documents known while the document at `current` is
+/// edited, its links being `links` (see `index::documents`), each with the
+/// text of its first title (if it has one): the last changed first (those
+/// not written yet last).
+pub fn names(current: Option<&Path>, links: Option<&[crate::semantics::Link]>) -> Vec<(String, Option<String>)> {
+    let paths = crate::index::documents(current, links);
     let changed = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
     let mut paths: Vec<_> = paths.into_iter().map(|p| (changed(&p), p)).collect();
     paths.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-    paths.into_iter().map(|(_, p)| short_name(&p)).collect()
+    paths.into_iter().map(|(_, p)| (short_name(&p), title(&p))).collect()
+}
+
+/// The text of the first title of the document at `path`, if it has one.
+pub fn title(path: &Path) -> Option<String> {
+    let doc = crate::Document::open(path).ok()?;
+    crate::semantics::outline(&doc.text).into_iter().map(|h| h.text).find(|t| !t.is_empty())
 }
 
 /// Whether a document's file is one of `~/sw` (anonymous or named).
@@ -237,6 +234,8 @@ mod tests {
         assert_eq!(short_name(&home.join("sw/notes.sw")), "notes");
         assert_eq!(short_name(&home.join("sw/first.sw")), "first");
         assert_eq!(short_name(Path::new("/elsewhere/x.sw")), "/elsewhere/x.sw");
+        assert_eq!(short_name(&home.join("src/calc/index.sw")), "~/src/calc/index.sw");
+        assert_eq!(doc_path(&short_name(&home.join("src/calc/index.sw")), None), home.join("src/calc/index.sw"));
         assert!(in_docs_dir(&home.join("sw/notes.sw")) && !in_docs_dir(&home.join("first.sw")));
         assert_eq!(first(), home.join("sw/first.sw"));
     }

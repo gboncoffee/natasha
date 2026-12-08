@@ -97,8 +97,9 @@ text.
 * its **links**, and its **blocks of code** with their languages;
 * counts of all that, and of its words.
 
-`sw_doc::index` reads every document of `~/sw` (again when its file changes)
-to answer what only several documents say: the **backlinks** of a document
+`sw_doc::index` reads every document it knows (those of `~/sw` and those
+linked to from them, see [Your documents](#your-documents)), again when its
+file changes, to answer what only several documents say: the **backlinks** of a document
 (the links of the others to it), the links that **lead nowhere** (no such
 document, anchor or line), and the **open tasks** of all of them.
 
@@ -112,19 +113,28 @@ done.
 Your documents live in **`~/sw`**. The window always opens
 **`~/sw/first.sw`** (`first`), the first of them (a new one, until it is
 saved); the others are reached from it by [links](#links) (`$SW_HOME` stands
-for the home directory when set):
+for the home directory when set).
+
+Documents elsewhere are known by being linked to: those `first` links to
+(`<a href="~/src/calc/index.sw">`) are offered with those of `~/sw` and what
+they say counts with what those say; and, while one of them is edited, so
+are the documents outside `~/sw` it links to, those they link to, and so on
+(`~/src/calc/index.sw` → `./parser.sw` → `./lexer.sw`), as its links are,
+saved or not. A document linked to is known before it is written, to be
+opened and written. They are named by their paths (`~/src/calc/index.sw`,
+`/srv/notes.sw`).
 
 * `Ctrl+T` starts an **anonymous** document, named after the time it was
   created (`~/sw/20261206-143005.sw`, written there when saved), and enters
   it; `Alt+Left` comes back.
-* `Ctrl+O` asks `Open: ` and enters the document of that name, looked for in
-  `~/sw` (`notes`), then in the working directory; found in neither, it is a
-  new document of `~/sw`. A path (`./x`, `/a/b.sw`, `~/x.sw`) is opened as it
-  is, relative to the working directory (`.sw` added when it has no
-  extension).
+* `Ctrl+O` asks `Open: ` and enters the document of that name, one of `~/sw`
+  (`notes`; a new one when there is none). A path (`./x`, `/a/b.sw`,
+  `~/x.sw`) is opened as a link of the document goes to it: relative to the
+  document's directory (`.sw` added when it has no extension).
 * `Ctrl+R` asks for a **name**: `ideas` makes the document `~/sw/ideas.sw`
   (saved there, its old file in `~/sw` removed). A name that is taken is
-  refused, and `first` keeps its name. A path names a document anywhere.
+  refused, and `first` keeps its name. A path names a document anywhere
+  (relative to the document's directory).
 * `delete-document` (File, Delete…) asks `Delete the document? (y/n)`:
   answered yes, it deletes the document's file, for good, and goes back to
   the document it was visited from (or `first`). A document not saved yet
@@ -137,8 +147,10 @@ While it is, typing, deleting and the horizontal motions edit it; `Enter`
 answers it and `Escape` drops it.
 
 What it can be is offered below it, matched **fuzzily** as in a fuzzy finder
-(`prtd` matches `projects/today`), the best match selected: the documents of
-`~/sw` to open (the last changed first) and, to link to, those documents and
+(`prtd` matches `projects/today`), the best match selected: the documents
+known to open (the last changed first), each with the text of its first
+title, which is matched too (`Plan` finds `projects/today` when that is its
+first title), and, to link to, those documents and
 the places of this one (after `#`, the places of the document named before
 it); languages of code. `Up` and `Down` (or `Ctrl+N` and `Ctrl+P`) choose a
 match, `Tab` completes the line to it and `Enter` answers with it;
@@ -364,8 +376,9 @@ fn not_written() {}
   Files no block goes to any more are left as they are. Only documents
   (`.sw` files) are tangled, and never written to.
 * A project can be several documents: a file is made of the blocks going to
-  it of **every document** that may share it (those of `~/sw` and those next
-  to the document tangled), ordered by the documents' files
+  it of **every document** that may share it (those known while the
+  document tangled is edited, see [Your documents](#your-documents), and
+  those next to it), ordered by the documents' files
   (`calc/01-intro`, `calc/02-parser`…), then as they are in each. Tangling
   any of them writes the whole file.
 
@@ -391,13 +404,15 @@ sw render <doc>                print the document as Markdown
 sw export md|html <doc> [out]  render it as Markdown or HTML
 sw fmt <doc>                   print it in canonical form
 sw outline <doc>               its titles, with their lines and slugs
-sw tasks [<doc>]               its tasks (without a document: the open tasks of ~/sw)
+sw tasks [<doc>]               its tasks (without a document: the open tasks of ~/sw
+                               and of the documents first links to)
 sw links <doc>                 its links, those leading nowhere marked
-sw backlinks <doc>             the links of documents of ~/sw to it
+sw backlinks <doc>             the links of the documents known with it to it
 sw tangle <doc>...             write their blocks of code to their files
 ```
 
-`<doc>` is a file or the name of a document of `~/sw`. Each line of text is
+`<doc>` is a file (relative to the working directory, as for any command)
+or the name of a document of `~/sw`. Each line of text is
 a paragraph (empty ones are left out); a verse keeps its lines broken,
 without its scansion. In
 the HTML, prose is justified, titles are anchors by their slugs and links
@@ -407,7 +422,7 @@ to other documents go to their `.html` files next to each other.
 
 | Crate | Role |
 |---|---|
-| `sw-doc` | Documents: rich text (`text.rs`: a string with its formatting as ranges, places as offsets and depths among markers, edits that move places along), the markup format (`format.rs`, parsed and printed with round trip), what the text means (`semantics.rs`), the index of `~/sw` (`index.rs`), export to Markdown and HTML (`export.rs`), where documents live and how links name places (`docs.rs`), and tangling blocks of code into files (`tangle.rs`). |
+| `sw-doc` | Documents: rich text (`text.rs`: a string with its formatting as ranges, places as offsets and depths among markers, edits that move places along), the markup format (`format.rs`, parsed and printed with round trip), what the text means (`semantics.rs`), the index of the documents known, those of `~/sw` and those linked to (`index.rs`), export to Markdown and HTML (`export.rs`), where documents live and how links name places (`docs.rs`), and tangling blocks of code into files (`tangle.rs`). |
 | `sw-editor` | Editing kernel independent of any GUI: the view (styled blocks plus the places of the cursor), multiple selections kept valid across edits, undo, the editing actions (`action.rs`) and the keys and clicks that run them (`keys.rs`). |
 | `sw-text` | The typographic stack, independent of any GUI: fontconfig (loaded at run time) matches fonts, finds a fallback font for every character the requested one lacks and dictates rendering options; HarfRust shapes; UAX #14 line breaking and grapheme clusters give lines and cursor positions; FreeType hints and rasterizes. |
 | `sw-gui` | The egui window: turns key presses and clicks into key names, draws the view, the selections and the panel of what the document means (all text laid out by `sw-text`, `text.rs`), and provides layout for vertical motion. |

@@ -8,6 +8,11 @@ pub struct Match {
     pub text: String,
     /// The characters of `text` (indices of chars) the query matched.
     pub positions: Vec<usize>,
+    /// What is shown after the text, matched as well (a document's title).
+    pub detail: Option<String>,
+    /// The characters of `detail` the query matched (when it matched
+    /// better than `text`).
+    pub detail_positions: Vec<usize>,
 }
 
 const MATCH: i32 = 16;
@@ -85,14 +90,23 @@ pub fn score(query: &str, candidate: &str) -> Option<(i32, Vec<usize>)> {
     Some((total, positions))
 }
 
-/// The candidates `query` matches, best first (shorter ones first among
-/// equals, then in their order).
-pub fn rank<'a>(query: &str, candidates: impl IntoIterator<Item = &'a String>) -> Vec<Match> {
+/// The candidates `query` matches, each with what is shown after it (a
+/// document's title), matched as well: best first (shorter ones first among
+/// equals, then in their order). A candidate scores as the best of its text
+/// and its detail.
+pub fn rank<'a>(query: &str, candidates: impl IntoIterator<Item = (&'a String, Option<&'a String>)>) -> Vec<Match> {
     let mut scored: Vec<(i32, usize, Match)> = candidates
         .into_iter()
-        .filter_map(|c| {
-            let (s, positions) = score(query, c)?;
-            Some((s, c.chars().count(), Match { text: c.clone(), positions }))
+        .filter_map(|(c, detail)| {
+            let on_text = score(query, c);
+            let on_detail = detail.and_then(|d| score(query, d));
+            let (s, len, positions, detail_positions) = match (on_text, on_detail) {
+                (Some((s, _)), Some((t, q))) if t > s => (t, detail?.chars().count(), vec![], q),
+                (Some((s, p)), _) => (s, c.chars().count(), p, vec![]),
+                (None, Some((t, q))) => (t, detail?.chars().count(), vec![], q),
+                (None, None) => return None,
+            };
+            Some((s, len, Match { text: c.clone(), positions, detail: detail.cloned(), detail_positions }))
         })
         .collect();
     if !query.is_empty() {
@@ -107,7 +121,7 @@ mod tests {
 
     fn ranked(query: &str, candidates: &[&str]) -> Vec<String> {
         let c: Vec<String> = candidates.iter().map(|s| s.to_string()).collect();
-        rank(query, &c).into_iter().map(|m| m.text).collect()
+        rank(query, c.iter().map(|c| (c, None))).into_iter().map(|m| m.text).collect()
     }
 
     #[test]
@@ -126,6 +140,20 @@ mod tests {
         assert_eq!(ranked("ide", &["slide", "ideas"]), ["ideas", "slide"]);
         // Without a query, every candidate, in order.
         assert_eq!(ranked("", &["b", "a"]), ["b", "a"]);
+    }
+
+    #[test]
+    fn details_match_too() {
+        let c: Vec<(String, Option<String>)> =
+            vec![("calendar".into(), None), ("~/src/x/index.sw".into(), Some("Calculator".into())), ("calc".into(), Some("Old".into()))];
+        let m = rank("calcu", c.iter().map(|(t, d)| (t, d.as_ref())));
+        assert_eq!(m.len(), 1);
+        assert_eq!((m[0].text.as_str(), m[0].positions.clone(), m[0].detail_positions.clone()), ("~/src/x/index.sw", vec![], vec![0, 1, 2, 3, 4]));
+        // The text, when it matches as well as the detail.
+        let m = rank("calc", c.iter().map(|(t, d)| (t, d.as_ref())));
+        assert_eq!(m[0].text, "calc");
+        assert_eq!((m[0].positions.clone(), m[0].detail.as_deref()), (vec![0, 1, 2, 3], Some("Old")));
+        assert!(m.iter().any(|m| m.text == "~/src/x/index.sw" && m.detail_positions == [0, 1, 2, 3]));
     }
 
     #[test]

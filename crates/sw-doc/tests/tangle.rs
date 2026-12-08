@@ -78,6 +78,21 @@ fn files_are_relative_to_the_document_and_shared_with_those_next_to_it() {
 }
 
 #[test]
+fn files_are_shared_with_the_documents_linked_to() {
+    let h = home();
+    let dir = h.join("linked");
+    let meta = "<meta tangle-dir=\"~/linked/out\" tangle=\"all.txt\"/>\n";
+    let index = doc(&dir.join("index.sw"), &format!("{meta}See <a href=\"./parts/part\">the part</a>.\n<pre>\nfrom index\n</pre>\n"));
+    let part = doc(&dir.join("parts/part.sw"), &format!("{meta}Up to <a href=\"../index.sw\">the index</a>.\n<pre>\nfrom part\n</pre>\n"));
+    // Not next to each other, but one links to the other: either is the whole file.
+    for d in [index, part] {
+        let _ = std::fs::remove_file(dir.join("out/all.txt"));
+        tangle::tangle(&[d]).unwrap();
+        assert_eq!(read(&dir.join("out/all.txt")), "from index\n\nfrom part\n");
+    }
+}
+
+#[test]
 fn documents_are_not_tangled_to() {
     let h = home();
     let dir = h.join("refuse");

@@ -1,7 +1,12 @@
-//! What the documents of `~/sw` say about each other: links between them
-//! (and the backlinks they make), links that lead nowhere, open tasks.
+//! What the documents say about each other: links between them (and the
+//! backlinks they make), links that lead nowhere, open tasks.
+//!
+//! The documents are those of `~/sw` and those outside it that `first`
+//! links to; while a document outside `~/sw` is edited, the documents
+//! outside `~/sw` it links to too, and those they link to, and so on
+//! ([`documents`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::docs::{self, Location};
@@ -69,11 +74,18 @@ fn canon(p: &Path) -> PathBuf {
     std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
 }
 
-/// The documents of a directory (and its subdirectories), read again when
-/// their files change.
+/// The documents of a directory (and its subdirectories), and those
+/// outside it that are linked to (see [`documents`]), read again when their
+/// files change.
 #[derive(Default)]
 pub struct Index {
     dir: PathBuf,
+    /// The document whose links make the documents outside `dir` they go
+    /// to known (`first`, for `~/sw`).
+    first: Option<PathBuf>,
+    /// The document being edited: outside `dir`, the documents outside
+    /// `dir` it links to are known, recursively.
+    current: Option<PathBuf>,
     entries: BTreeMap<PathBuf, (Option<Stamp>, Entry)>,
 }
 
@@ -89,38 +101,137 @@ pub(crate) fn sw_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// Whether the file `path` is in `dir` (or its subdirectories).
+fn inside(dir: &Path, path: &Path) -> bool {
+    files::normalize(path).starts_with(files::normalize(dir)) || canon(path).starts_with(canon(dir))
+}
+
+/// The documents outside `dir` that the links of the document at `from`
+/// go to: `.sw` files, written or not yet.
+fn outside(dir: &Path, from: &Path, links: &[Link]) -> Vec<PathBuf> {
+    let base = files::dir_of(from);
+    links
+        .iter()
+        .filter_map(|l| docs::resolve_target(&l.target, base.as_deref()).ok()?.0)
+        .map(|p| files::normalize(&p))
+        .filter(|p| p.extension().is_some_and(|x| x == "sw") && !p.is_dir() && !inside(dir, p))
+        .collect()
+}
+
+/// The documents outside `dir` that are known: those `first` links to and,
+/// when `current` is outside `dir`, it and those it links to, and those
+/// they link to, and so on (only through documents outside `dir`).
+/// `links_of` gives the links of a document (`None`: it does not read).
+fn reached(dir: &Path, first: Option<&Path>, current: Option<&Path>, mut links_of: impl FnMut(&Path) -> Option<Vec<Link>>) -> Vec<PathBuf> {
+    let mut known = vec![];
+    let mut keys = HashSet::new();
+    let mut know = |p: &Path, known: &mut Vec<PathBuf>| {
+        if keys.insert(canon(p)) {
+            known.push(p.to_path_buf());
+        }
+    };
+    if let Some(first) = first
+        && let Some(links) = links_of(first)
+    {
+        for p in outside(dir, first, &links) {
+            know(&p, &mut known);
+        }
+    }
+    if let Some(current) = current.filter(|c| !inside(dir, c)) {
+        know(current, &mut known);
+        let mut followed = HashSet::new();
+        let mut todo = vec![current.to_path_buf()];
+        while let Some(p) = todo.pop() {
+            if !followed.insert(canon(&p)) {
+                continue;
+            }
+            let Some(links) = links_of(&p) else { continue };
+            for q in outside(dir, &p, &links) {
+                know(&q, &mut known);
+                todo.push(q);
+            }
+        }
+    }
+    known
+}
+
+/// The files of the documents known while the document at `current` is
+/// edited: those of `~/sw`; those outside it that `first` links to; and,
+/// when `current` is outside `~/sw`, it and the documents outside `~/sw` it
+/// links to, recursively. Those linked to are known before they are written.
+/// `links` are those of `current` as it is edited, saved or not (`None`:
+/// those of its file).
+pub fn documents(current: Option<&Path>, links: Option<&[Link]>) -> Vec<PathBuf> {
+    let dir = docs::docs_dir();
+    let mut paths = vec![];
+    sw_files(&dir, &mut paths);
+    paths.extend(reached(&dir, Some(&docs::first()), current, |p| match links {
+        Some(l) if current == Some(p) => Some(l.to_vec()),
+        _ => Document::open(p).ok().map(|d| semantics::links(&d.text)),
+    }));
+    paths
+}
+
 impl Index {
-    /// The documents of `dir`, read now.
+    /// The documents of `dir`, read now (none outside it).
     pub fn new(dir: &Path) -> Index {
-        let mut index = Index { dir: dir.to_path_buf(), entries: BTreeMap::new() };
+        let mut index = Index { dir: dir.to_path_buf(), ..Index::default() };
         index.refresh();
         index
     }
 
-    /// The documents of `~/sw`.
-    pub fn docs() -> Index {
-        Index::new(&docs::docs_dir())
+    /// The documents known while the document at `current` is edited (see
+    /// [`documents`]), read now.
+    pub fn docs(current: Option<&Path>) -> Index {
+        let mut index = Index { dir: docs::docs_dir(), first: Some(docs::first()), current: current.map(Path::to_path_buf), ..Index::default() };
+        index.refresh();
+        index
     }
 
-    /// Reads the documents whose files changed (and forgets removed ones).
+    /// Changes the document being edited (see [`documents`]): whether it
+    /// changed, and the index is to be refreshed.
+    pub fn set_current(&mut self, current: Option<&Path>) -> bool {
+        if self.current.as_deref() == current {
+            return false;
+        }
+        self.current = current.map(Path::to_path_buf);
+        true
+    }
+
+    /// Reads a document again when its file changed: its links (`None`: it
+    /// has never read).
+    fn read(&mut self, path: &Path) -> Option<Vec<Link>> {
+        let stamp = Stamp::of(path);
+        if !self.entries.get(path).is_some_and(|(s, _)| *s == stamp)
+            && let Ok(doc) = Document::open(path)
+        {
+            self.entries.insert(path.to_path_buf(), (stamp, Entry::of(path, &doc)));
+        }
+        self.entries.get(path).map(|(_, e)| e.links.clone())
+    }
+
+    /// Reads the documents whose files changed (and forgets removed ones,
+    /// and those no longer linked to).
     pub fn refresh(&mut self) {
         let mut paths = vec![];
         sw_files(&self.dir, &mut paths);
-        self.entries.retain(|p, _| paths.contains(p));
-        for p in paths {
-            let stamp = Stamp::of(&p);
-            if self.entries.get(&p).is_some_and(|(s, _)| *s == stamp) {
-                continue;
-            }
-            if let Ok(doc) = Document::open(&p) {
-                self.entries.insert(p.clone(), (stamp, Entry::of(&p, &doc)));
-            }
+        for p in &paths {
+            self.read(p);
         }
+        let (dir, first, current) = (self.dir.clone(), self.first.clone(), self.current.clone());
+        let reached = reached(&dir, first.as_deref(), current.as_deref(), |p| self.read(p));
+        // Those only linked to are read too.
+        for p in &reached {
+            self.read(p);
+        }
+        paths.extend(reached);
+        let paths: HashSet<PathBuf> = paths.into_iter().collect();
+        self.entries.retain(|p, _| paths.contains(p));
     }
 
     /// Replaces what is known of a document (one being edited).
     pub fn update(&mut self, path: &Path, doc: &Document) {
-        if path.starts_with(&self.dir) {
+        if path.starts_with(&self.dir) || self.entries.contains_key(path) {
             self.entries.insert(path.to_path_buf(), (Stamp::of(path), Entry::of(path, doc)));
         }
     }

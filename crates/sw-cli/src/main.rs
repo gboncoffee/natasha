@@ -14,9 +14,13 @@ usage:
   sw fmt <doc>                   print the document in canonical form
   sw outline <doc>               print its titles
   sw tasks [<doc>]               print its tasks (without a document, the
-                                 open tasks of every document of ~/sw)
+                                 open tasks of every document of ~/sw and
+                                 of those first links to)
   sw links <doc>                 print its links, those leading nowhere marked
-  sw backlinks <doc>             print the links of documents of ~/sw to it
+  sw backlinks <doc>             print the links of the documents known
+                                 with it to it (those of ~/sw, those first
+                                 links to and, from a document outside
+                                 ~/sw, those it links to, recursively)
   sw tangle <doc>...             write the blocks of code of the documents
                                  to the files they are tangled to
 
@@ -55,8 +59,7 @@ fn path_of(name: &str) -> Result<PathBuf, String> {
     if files::exists(p) {
         return Ok(p.to_path_buf());
     }
-    let cwd = std::env::current_dir().ok();
-    let found = docs::find_document(name, cwd.as_deref());
+    let found = docs::doc_path(name, None);
     if files::exists(&found) { Ok(found) } else { Err(format!("no document {name}")) }
 }
 
@@ -99,14 +102,14 @@ fn tasks(doc: &Document) {
 }
 
 fn all_tasks() {
-    let index = Index::docs();
+    let index = Index::docs(None);
     for (e, t) in index.open_tasks() {
         println!("{}@{}  [ ] {}", e.name, t.line, t.text);
     }
 }
 
 fn links(path: &Path, doc: &Document) {
-    let index = Index::docs();
+    let index = Index::docs(Some(path));
     for l in semantics::links(&doc.text) {
         let why = index.check(path, &l).map(|b| format!("  ({b})")).unwrap_or_default();
         println!("{:>5}  {} \u{2192} {}{why}", l.line, l.text, l.target);
@@ -114,7 +117,7 @@ fn links(path: &Path, doc: &Document) {
 }
 
 fn backlinks(path: &Path) {
-    let index = Index::docs();
+    let index = Index::docs(Some(path));
     for (e, l) in index.backlinks(path) {
         println!("{}@{}  {} \u{2192} {}", e.name, l.line, l.text, l.target);
     }

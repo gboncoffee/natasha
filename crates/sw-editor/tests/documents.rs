@@ -191,7 +191,7 @@ fn e_name(e: &Editor) -> PathBuf {
 }
 
 #[test]
-fn documents_are_opened_by_name_from_sw_then_the_cwd() {
+fn documents_are_opened_by_name_from_sw() {
     let h = home();
     write_doc("opened", "an opened document\n");
     let mut e = first("opening\n");
@@ -199,7 +199,7 @@ fn documents_are_opened_by_name_from_sw_then_the_cwd() {
         keys(e, &["Ctrl+O"]);
         assert_eq!(e.prompt.as_ref().map(|p| p.question()), Some("Open: "));
         typing(e, name);
-        keys(e, &["Enter"]);
+        keys(e, &["Ctrl+Enter"]);
         assert!(e.prompt.is_none());
     };
     open(&mut e, "opened");
@@ -208,29 +208,30 @@ fn documents_are_opened_by_name_from_sw_then_the_cwd() {
     assert!(e.view().plain().starts_with("an opened document"));
     keys(&mut e, &["Alt+Left"]);
     assert_eq!(e.depth(), 0);
-    // In the working directory; not next to the document opening it.
-    let dir = h.join("cwd");
+    // A name is one of ~/sw only, not one next to the document opening it.
     let other = h.join("elsewhere");
-    std::fs::create_dir_all(dir.join("sub")).unwrap();
-    std::fs::create_dir_all(&other).unwrap();
+    std::fs::create_dir_all(other.join("sub")).unwrap();
     std::fs::write(other.join("from.sw"), "from elsewhere\n").unwrap();
     std::fs::write(other.join("beside.sw"), "next to it\n").unwrap();
-    std::fs::write(dir.join("beside.sw"), "beside it\n").unwrap();
-    std::fs::write(dir.join("sub/deep.sw"), "deep\n").unwrap();
-    std::env::set_current_dir(&dir).unwrap();
+    std::fs::write(other.join("sub/deep.sw"), "deep\n").unwrap();
     let mut b = Editor::open_or_new(&other.join("from.sw")).unwrap();
     open(&mut b, "beside");
-    assert_eq!(e_name(&b), dir.join("beside.sw"));
+    assert_eq!(b.name.as_deref(), Some(&*h.join("sw/beside.sw")));
+    assert!(!h.join("sw/beside.sw").exists());
     keys(&mut b, &["Alt+Left"]);
-    for name in ["sub/deep", "./sub/deep", "./sub/deep.sw"] {
+    // A relative path is next to the document, as in its links.
+    for name in ["./beside", "./sub/deep", "./sub/deep.sw", "~/elsewhere/sub/deep"] {
         open(&mut b, name);
-        assert_eq!(e_name(&b), dir.join("sub/deep.sw"), "{name}");
+        let want = if name.ends_with("beside") { other.join("beside.sw") } else { other.join("sub/deep.sw") };
+        assert_eq!(e_name(&b), std::fs::canonicalize(want).unwrap(), "{name}");
         keys(&mut b, &["Alt+Left"]);
     }
-    // ~/sw comes first.
-    write_doc("beside", "mine\n");
-    open(&mut b, "beside");
-    assert_eq!(e_name(&b), h.join("sw/beside.sw"));
+    // And so is a new name given as one.
+    keys(&mut b, &["Ctrl+R"]);
+    typing(&mut b, "./sub/moved");
+    keys(&mut b, &["Enter"]);
+    assert_eq!(b.short_name(), "~/elsewhere/sub/moved.sw");
+    assert!(other.join("sub/moved.sw").exists(), "{}", b.status);
     // In none: a new document of ~/sw.
     open(&mut e, "brand_new");
     assert_eq!(e.name.as_deref(), Some(&*h.join("sw/brand_new.sw")));
@@ -300,6 +301,16 @@ fn prompts_complete_fuzzily() {
     keys(&mut e, &["Ctrl+Enter"]);
     assert_eq!(e.short_name(), "pro");
     keys(&mut e, &["Alt+Left"]);
+    // A document shows its first title, and is found by it.
+    keys(&mut e, &["Ctrl+O"]);
+    let m = e.prompt.as_ref().unwrap().matches.iter().find(|m| m.text == "projects/today").cloned().unwrap();
+    assert_eq!(m.detail.as_deref(), Some("Plan"));
+    typing(&mut e, "Plan");
+    let m = &e.prompt.as_ref().unwrap().matches[0];
+    assert_eq!((m.text.as_str(), m.detail_positions.as_slice()), ("projects/today", &[0, 1, 2, 3][..]));
+    keys(&mut e, &["Enter"]);
+    assert_eq!(e.short_name(), "projects/today");
+    keys(&mut e, &["Alt+Left"]);
     // Links: after `#`, the places of the document named before it.
     keys(&mut e, &["Ctrl+K"]);
     typing(&mut e, "projects/today#id");
@@ -361,7 +372,7 @@ fn documents_are_tangled_by_command_and_on_save() {
     // A change of the document, to be saved.
     assert!(e.modified());
     keys(&mut e, &["Ctrl+S"]);
-    assert_eq!(e.status, format!("saved {}; tangled 1 file", path.display()));
+    assert_eq!(e.status, "saved ~/lit/notes.sw; tangled 1 file");
     assert_eq!(std::fs::read_to_string(&out).unwrap(), "fn main() {} // 12\n");
     assert!(std::fs::read_to_string(&path).unwrap().contains(" tangle-on-save=\"yes\""));
     // Without blocks to tangle, nothing is.
