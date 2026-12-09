@@ -103,9 +103,9 @@ pub struct ViewBlock {
     /// `sw_doc::verse::count`): where each line ends (a character index)
     /// and its count.
     pub counts: Vec<(usize, usize)>,
-    /// The paths of the images of its text, in order (see `Markup::Image`):
-    /// their pictures show above it.
-    pub images: Vec<Name>,
+    /// The paths of the images of its text, in order, with their tags (see
+    /// `Markup::Image`): their pictures show above it.
+    pub images: Vec<(Name, Name)>,
 }
 
 impl ViewBlock {
@@ -285,7 +285,7 @@ struct Builder<'a> {
     /// Offsets of the cursors: the anchors there show.
     cursors: &'a [usize],
     /// The images of the pending pieces.
-    images: Vec<Name>,
+    images: Vec<(Name, Name)>,
 }
 
 /// Builds the view of a text. With `source`, the document's markup is
@@ -422,8 +422,8 @@ impl Builder<'_> {
         let verse = verse && verse::is_scanned(&t.text[from..to]);
         let syllables = if verse { verse::syllables(&t.text, from, to) } else { vec![] };
         for m in t.marks.iter().filter(|m| from <= m.start && m.start < to && m.start < m.end) {
-            if let Markup::Image(src) = m.kind {
-                self.images.push(src);
+            if let Markup::Image(src, tags) = m.kind {
+                self.images.push((src, tags));
             }
         }
         let mut o = from;
@@ -473,7 +473,7 @@ impl Builder<'_> {
                             s.underline = true;
                             s.button = Some(self.action(Action::Goto(target.get().to_string())));
                         }
-                        Markup::Image(_) => s.image = true,
+                        Markup::Image(..) => s.image = true,
                         _ => {}
                     }
                 }

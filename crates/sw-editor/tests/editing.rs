@@ -343,7 +343,7 @@ fn images_are_started_by_their_name() {
     assert_eq!(source(&e), "<img src=\"~/cat.png\" alt=\"A cat\"/>, sleeping.");
     // Its block shows its picture, and its text as an image's.
     let b = &e.view().blocks[0];
-    assert_eq!(b.images, [Name::new("~/cat.png")]);
+    assert_eq!(b.images, [(Name::new("~/cat.png"), Name::new(""))]);
     assert!(b.runs.iter().any(|r| r.style.image && r.text == "A cat"), "{:?}", b.runs);
     // Not in code.
     let mut e = editor("<code>x</code>");
@@ -1085,6 +1085,37 @@ fn page_keys_go_by_paragraphs() {
 }
 
 #[test]
+fn images_are_tagged_in_them_or_right_after_them() {
+    let mut e = editor("me <img src=\"me.png\" alt=\"Me\"/> x");
+    let offered = |e: &Editor| -> Vec<String> { e.prompt.as_ref().unwrap().matches.iter().map(|m| m.text.clone()).collect() };
+    // In it, the command tags it.
+    keys(&mut e, &["Right", "Right", "Right", "Right", "Alt+X"]);
+    typing(&mut e, "tag");
+    keys(&mut e, &["Ctrl+Enter"]);
+    assert_eq!(offered(&e), ["favicon", "hidden"]);
+    typing(&mut e, "fav");
+    keys(&mut e, &["Enter"]);
+    assert_eq!(e.status, "the image is tagged favicon");
+    assert_eq!(source(&e), "me <img src=\"me.png\" alt=\"Me\" tags=\"favicon\"/> x");
+    assert_eq!(e.view().blocks[0].images, [(Name::new("me.png"), Name::new("favicon"))]);
+    // \tag right after it, too.
+    keys(&mut e, &["End", "Left", "Left"]);
+    typing(&mut e, "\\tag");
+    keys(&mut e, &["Tab"]);
+    assert_eq!(e.prompt.as_ref().map(|p| p.question()), Some("Tag: "));
+    typing(&mut e, "hidden");
+    keys(&mut e, &["Enter"]);
+    assert_eq!(e.status, "the image is tagged hidden");
+    assert_eq!(source(&e), "me <img src=\"me.png\" alt=\"Me\" tags=\"favicon hidden\"/> x");
+    // Away from it, the document.
+    keys(&mut e, &["Home"]);
+    keys(&mut e, &["Alt+X"]);
+    typing(&mut e, "tag");
+    keys(&mut e, &["Ctrl+Enter"]);
+    assert_eq!(offered(&e), ["no_date", "hidden"]);
+}
+
+#[test]
 fn tags_are_given_to_the_title_the_block_of_code_or_the_document() {
     let mut e = editor("<h2>Nav</h2>\nx\n<pre lang=\"html\">\n<hr>\n</pre>\n");
     let offered = |e: &Editor| -> Vec<String> { e.prompt.as_ref().unwrap().matches.iter().map(|m| m.text.clone()).collect() };
@@ -1099,7 +1130,7 @@ fn tags_are_given_to_the_title_the_block_of_code_or_the_document() {
     typing(&mut e, "\\tag");
     keys(&mut e, &["Tab"]);
     assert_eq!(e.prompt.as_ref().map(|p| p.question()), Some("Tag: "));
-    assert_eq!(offered(&e), ["sidebar", "footer", "favicon"]);
+    assert_eq!(offered(&e), ["sidebar", "footer", "hidden"]);
     typing(&mut e, "side");
     keys(&mut e, &["Enter"]);
     assert_eq!(e.status, "the title is tagged sidebar");
@@ -1115,7 +1146,7 @@ fn tags_are_given_to_the_title_the_block_of_code_or_the_document() {
     // In (or right after) a block of code, the block: all its lines.
     keys(&mut e, &["Ctrl+End"]);
     tag(&mut e);
-    assert_eq!(offered(&e), ["raw"]);
+    assert_eq!(offered(&e), ["raw", "hidden"]);
     keys(&mut e, &["Enter"]);
     assert_eq!(e.status, "the block of code is tagged raw");
     assert!(source(&e).ends_with("<pre lang=\"html\" tags=\"raw\">\n&lt;hr&gt;\n</pre>\n"), "{}", source(&e));
@@ -1123,7 +1154,7 @@ fn tags_are_given_to_the_title_the_block_of_code_or_the_document() {
     keys(&mut e, &["Ctrl+End", "PageUp", "PageUp"]);
     assert_eq!(e.cursor(), Some(Pos::Text(At::new(4, 0))));
     tag(&mut e);
-    assert_eq!(offered(&e), ["no_date"]);
+    assert_eq!(offered(&e), ["no_date", "hidden"]);
     keys(&mut e, &["Enter"]);
     assert_eq!(e.status, "the document is tagged no_date");
     tag(&mut e);

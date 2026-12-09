@@ -3,7 +3,8 @@
 //!
 //! In the text, every line is a paragraph (an empty one is left out).
 //! Titles, list items, verses, blocks of code and quotes (of paragraphs and
-//! verses) are blocks of their own.
+//! verses) are blocks of their own. What is tagged `hidden` (see `tags`) is
+//! left out: a title with its section, a block of code, an image.
 
 use crate::markup::Markup;
 use crate::semantics::{self, Section};
@@ -25,8 +26,25 @@ enum Block {
     Quote(Vec<Block>),
 }
 
-fn blocks(t: &RichText) -> Vec<Block> {
-    blocks_where(t, &|_| true)
+/// Whether markup is tagged `hidden` (see `tags::HIDDEN`): what it formats
+/// is not exported.
+fn is_hidden(m: Markup) -> bool {
+    m.tags().is_some_and(|tags| tags::has(&tags.get(), tags::HIDDEN))
+}
+
+/// The lines of the text that are not exported: those of the sections of
+/// its titles tagged `hidden`, and those of its blocks of code tagged so.
+struct Hidden(Vec<Section>);
+
+impl Hidden {
+    fn of(t: &RichText) -> Hidden {
+        Hidden(semantics::sections(t, tags::HIDDEN))
+    }
+
+    /// Whether the line starting at `s` is not exported.
+    fn line(&self, t: &RichText, s: usize) -> bool {
+        self.0.iter().any(|x| inside(s, x)) || t.line_kind(s).is_some_and(is_hidden)
+    }
 }
 
 /// The blocks of the lines that `keep` keeps (by their starts): a line left
@@ -83,13 +101,30 @@ fn raw(t: &RichText, m: Markup, lines: &[(usize, usize)]) -> Option<String> {
     tags::has(&tags, tags::RAW).then(|| lines.iter().map(|&(s, e)| &t.text[s..e]).collect::<Vec<_>>().join("\n"))
 }
 
+/// Whether bytes `from..to` of a line show nothing once exported: only
+/// spaces, besides its hidden images.
+fn blank(t: &RichText, from: usize, to: usize) -> bool {
+    let mut o = from;
+    let mut images: Vec<(usize, usize)> =
+        t.marks.iter().filter(|m| !m.is_line() && is_hidden(m.kind) && m.start >= from && m.end <= to).map(|m| (m.start, m.end)).collect();
+    images.sort();
+    for (s, e) in images.into_iter().chain([(to, to)]) {
+        if s > o && !t.text[o..s].trim().is_empty() {
+            return false;
+        }
+        o = o.max(e);
+    }
+    true
+}
+
 /// The paragraphs of lines of text: those that are not empty.
 fn paragraphs<'a>(t: &'a RichText, lines: &'a [(usize, usize)]) -> impl Iterator<Item = (usize, usize)> + 'a {
-    lines.iter().copied().filter(|&(s, e)| !t.text[s..e].trim().is_empty())
+    lines.iter().copied().filter(|&(s, e)| !blank(t, s, e))
 }
 
 /// Bytes `from..to` of a line with its spans, written by `open`/`close`
-/// for each span and `text` for each run of text.
+/// for each span and `text` for each run of text; a hidden image is left
+/// out.
 fn inline(
     t: &RichText,
     from: usize,
@@ -104,12 +139,22 @@ fn inline(
     let mut code = 0;
     let mut anchors = t.anchors.iter().skip_while(|a| a.offset < from).peekable();
     loop {
+        // Anchors in a hidden image go with it.
+        while anchors.next_if(|a| a.offset < o).is_some() {}
         while let Some(a) = anchors.next_if(|a| a.offset == o) {
             out.push_str(&anchor(&a.name.get()));
         }
+        // The end of a hidden image starting here.
+        let mut skip = None;
         for k in t.boundaries(o) {
             let m = t.marks[k.mark];
             if m.start == m.end {
+                continue;
+            }
+            if is_hidden(m.kind) {
+                if k.open {
+                    skip = Some(m.end);
+                }
                 continue;
             }
             let content = &t.text[m.start..m.end];
@@ -123,6 +168,10 @@ fn inline(
         }
         if o >= to {
             break;
+        }
+        if let Some(end) = skip {
+            o = end;
+            continue;
         }
         let next = t.next_span_edge(o).min(to);
         let next = t.anchors.iter().map(|a| a.offset).filter(|&a| a > o && a < next).min().unwrap_or(next);
@@ -156,7 +205,7 @@ fn md_line(t: &RichText, from: usize, to: usize) -> String {
         Markup::Bold => "**".into(),
         Markup::Italic => "*".into(),
         Markup::Link(_) => "[".into(),
-        Markup::Image(_) => "![".into(),
+        Markup::Image(..) => "![".into(),
         Markup::Code => {
             let f = fence(content, 1);
             if content.starts_with('`') { format!("{f} ") } else { f }
@@ -166,7 +215,7 @@ fn md_line(t: &RichText, from: usize, to: usize) -> String {
     let close = |m: Markup, content: &str| match m {
         Markup::Bold => "**".into(),
         Markup::Italic => "*".into(),
-        Markup::Link(target) | Markup::Image(target) => format!("]({})", target.get()),
+        Markup::Link(target) | Markup::Image(target, _) => format!("]({})", target.get()),
         Markup::Code => {
             let f = fence(content, 1);
             if content.ends_with('`') { format!(" {f}") } else { f }
@@ -178,9 +227,10 @@ fn md_line(t: &RichText, from: usize, to: usize) -> String {
     inline(t, from, to, &open, &close, &text, &anchor)
 }
 
-/// The text as Markdown.
+/// The text as Markdown (but for what is hidden).
 pub fn to_markdown(t: &RichText) -> String {
-    let mut s = md_blocks(t, blocks(t)).join("\n\n");
+    let hidden = Hidden::of(t);
+    let mut s = md_blocks(t, blocks_where(t, &|s| !hidden.line(t, s))).join("\n\n");
     s.push('\n');
     s
 }
@@ -240,9 +290,9 @@ fn md_blocks(t: &RichText, blocks: Vec<Block>) -> Vec<String> {
 // ---------------------------------------------------------------------- HTML
 //
 // A page is the text but for its special sections, those of the titles
-// tagged `sidebar`, `footer` and `favicon` (see `tags`): the body of the
-// first is the page's sidebar, of the second its footer, and the picture of
-// the third its icon.
+// tagged `sidebar` and `footer` (see `tags`): the body of the first is the
+// page's sidebar, of the second its footer. The picture of its image tagged
+// `favicon` is its icon. What is hidden is in none of them.
 
 pub(crate) fn html_escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
@@ -309,7 +359,7 @@ fn html_line(t: &RichText, from: usize, to: usize, links: &dyn Links) -> String 
             None => String::new(),
         },
         // Its text is its `alt`.
-        Markup::Image(src) => format!("<img src=\"{}\" alt=\"", html_escape(&links.src(&src.get()))),
+        Markup::Image(src, _) => format!("<img src=\"{}\" alt=\"", html_escape(&links.src(&src.get()))),
         _ => String::new(),
     };
     let close = |m: Markup, _: &str| match m {
@@ -317,7 +367,7 @@ fn html_line(t: &RichText, from: usize, to: usize, links: &dyn Links) -> String 
         Markup::Italic => "</em>".into(),
         Markup::Code => "</code>".into(),
         Markup::Link(target) if links.href(&target.get()).is_some() => "</a>".into(),
-        Markup::Image(_) => "\">".into(),
+        Markup::Image(..) => "\">".into(),
         _ => String::new(),
     };
     let text = |s: &str, _: bool| html_escape(s);
@@ -440,31 +490,37 @@ fn html_of(t: &RichText, blocks: Vec<Block>, headings: &[semantics::Heading], li
     body
 }
 
-/// The special sections of the text (the sidebar's, the footer's, the
-/// icon's).
+/// The special sections of the text (the sidebar's, the footer's).
 fn special(t: &RichText) -> Vec<Section> {
-    [tags::SIDEBAR, tags::FOOTER, tags::FAVICON].into_iter().filter_map(|tag| semantics::section(t, tag)).collect()
+    [tags::SIDEBAR, tags::FOOTER].into_iter().filter_map(|tag| semantics::section(t, tag)).collect()
 }
 
 fn inside(s: usize, section: &Section) -> bool {
     section.start <= s && s < section.end
 }
 
-/// The text of the page: all of it but its special sections, as HTML.
+/// The text of the page: all of it but its special sections and what is
+/// hidden, as HTML.
 pub fn body(t: &RichText, links: &dyn Links) -> String {
     let special = special(t);
-    html_blocks(t, &|s| !special.iter().any(|x| inside(s, x)), links, false)
+    let hidden = Hidden::of(t);
+    html_blocks(t, &|s| !special.iter().any(|x| inside(s, x)) && !hidden.line(t, s), links, false)
 }
 
 /// The body of the section whose title has the tag `tag` (without another
-/// special section inside it), as HTML, its lists named by the paragraphs right before them
-/// directories (see `html_blocks`). A special section the section is inside
-/// of (a footer titled `<h6>` under a sidebar titled `<h1>`) leaves it
-/// whole.
+/// special section inside it, nor what is hidden), as HTML, its lists named
+/// by the paragraphs right before them directories (see `html_blocks`). A
+/// special section the section is inside of (a footer titled `<h6>` under a
+/// sidebar titled `<h1>`) leaves it whole. `None` when no title has the
+/// tag, or when that title is hidden.
 fn part(t: &RichText, tag: &str, links: &dyn Links) -> Option<String> {
     let sec = semantics::section(t, tag)?;
+    let hidden = Hidden::of(t);
+    if hidden.line(t, sec.start) {
+        return None;
+    }
     let others: Vec<Section> = special(t).into_iter().filter(|x| *x != sec && inside(x.start, &sec)).collect();
-    Some(html_blocks(t, &|s| s > sec.start && s < sec.end && !others.iter().any(|x| inside(s, x)), links, true))
+    Some(html_blocks(t, &|s| s > sec.start && s < sec.end && !others.iter().any(|x| inside(s, x)) && !hidden.line(t, s), links, true))
 }
 
 /// The page's sidebar: the body of the section of its title tagged
@@ -479,22 +535,13 @@ pub fn footer(t: &RichText, links: &dyn Links) -> Option<String> {
     part(t, tags::FOOTER, links)
 }
 
-/// The page's icon: the picture of the first image of the section of its
-/// title tagged `favicon` (or where its first link goes).
+/// The page's icon: the picture of its first image tagged `favicon`
+/// (shown on the page too, unless it is hidden).
 pub fn favicon(t: &RichText, links: &dyn Links) -> Option<String> {
-    let sec = semantics::section(t, tags::FAVICON)?;
-    let marks = || t.marks.iter().filter(|m| m.start >= sec.body && m.end <= sec.end && m.start < m.end);
-    marks()
-        .find_map(|m| match m.kind {
-            Markup::Image(src) => Some(links.src(&src.get())),
-            _ => None,
-        })
-        .or_else(|| {
-            marks().find_map(|m| match m.kind {
-                Markup::Link(target) => links.href(&target.get()),
-                _ => None,
-            })
-        })
+    t.marks.iter().filter(|m| m.start < m.end).find_map(|m| match m.kind {
+        Markup::Image(src, tags) if tags::has(&tags.get(), tags::FAVICON) => Some(links.src(&src.get())),
+        _ => None,
+    })
 }
 
 /// When the document was created, as its page says it at its top
@@ -515,10 +562,15 @@ pub fn date(doc: &crate::Document) -> Option<String> {
 }
 
 /// The title of the page: the text of its first title out of its special
-/// sections, if it has one.
+/// sections and not hidden, if it has one.
 pub fn title(t: &RichText) -> Option<String> {
     let special = special(t);
-    semantics::outline(t).into_iter().filter(|h| !special.iter().any(|x| inside(h.offset, x))).map(|h| h.text).find(|t| !t.is_empty())
+    let hidden = Hidden::of(t);
+    semantics::outline(t)
+        .into_iter()
+        .filter(|h| !special.iter().any(|x| inside(h.offset, x)) && !hidden.line(t, h.offset))
+        .map(|h| h.text)
+        .find(|t| !t.is_empty())
 }
 
 /// The colors of the dark theme (those of the light one are in [`STYLE`]).

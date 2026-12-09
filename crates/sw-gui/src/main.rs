@@ -413,20 +413,20 @@ impl App {
             let gap = block.kind == BlockKind::Gap;
             // Its images, above its text (one whose file does not read, as
             // a line saying so).
-            let pictures: Vec<(Option<egui::TextureId>, Vec2, sw_doc::Name)> = block
+            let pictures: Vec<(Option<egui::TextureId>, Vec2, sw_doc::Name, sw_doc::Name)> = block
                 .images
                 .iter()
-                .map(|src| {
+                .map(|&(src, tags)| {
                     let path = docs::image_path(&src.get(), &base);
                     let picture = self.picture(ui.ctx(), &path);
                     shown.insert(path);
                     match picture {
-                        Some((id, pixels)) => (Some(id), fit(pixels, ppp, width - 2.0 * pad - indent), *src),
-                        None => (None, Vec2::new(0.0, MISSING_IMAGE_HEIGHT), *src),
+                        Some((id, pixels)) => (Some(id), fit(pixels, ppp, width - 2.0 * pad - indent), src, tags),
+                        None => (None, Vec2::new(0.0, MISSING_IMAGE_HEIGHT), src, tags),
                     }
                 })
                 .collect();
-            let above: f32 = pictures.iter().map(|(_, size, _)| size.y.ceil() + IMAGE_SPACE).sum();
+            let above: f32 = pictures.iter().map(|(_, size, ..)| size.y.ceil() + IMAGE_SPACE).sum();
             let size = match gap {
                 true => Vec2::new(0.0, GAP),
                 false => Vec2::new(layout.width / ppp + indent, layout.height / ppp + above) + Vec2::splat(2.0 * pad),
@@ -500,7 +500,7 @@ impl App {
             if ui.is_rect_visible(rect) {
                 // The images, in the middle of the column, one under the other.
                 let mut y = rect.min.y + pad;
-                for (id, size, src) in &pictures {
+                for (id, size, src, tags) in &pictures {
                     match id {
                         Some(id) => {
                             let r = Rect::from_min_size(pos2(snap(rect.center().x - size.x / 2.0), snap(y)), *size);
@@ -510,6 +510,12 @@ impl App {
                             let look = Look::new(palette::COMMENT);
                             self.text.paint_at(painter, pos2(rect.min.x + pad + indent, y), Align2::LEFT_TOP, &[(&format!("no image {src}"), look)]);
                         }
+                    }
+                    // Its tags, on the right, as a title's.
+                    let shown = sw_doc::tags::shown(&tags.get());
+                    if !shown.is_empty() {
+                        let look = Look::new(palette::COMMENT).mono().points(theme::LABEL_POINTS);
+                        self.text.paint_at(painter, pos2(rect.max.x - pad, y), Align2::RIGHT_TOP, &[(&shown, look)]);
                     }
                     y += size.y.ceil() + IMAGE_SPACE;
                 }

@@ -1,18 +1,23 @@
-//! Tags: words given to a title, a block of code or a whole document, which
-//! say what it is for, as org-mode's tags do. They are written in a `tags`
-//! attribute, several separated by spaces: on a title
+//! Tags: words given to a title, a block of code, an image or a whole
+//! document, which say what it is for, as org-mode's tags do. They are
+//! written in a `tags` attribute, several separated by spaces: on a title
 //! (`<h2 tags="sidebar">Navigation</h2>`), on a block of code
-//! (`<pre lang="html" tags="raw">`) and in the document's metadata
-//! (`<meta tags="no_date"/>`). Any word is a tag; those of [`TITLE`],
-//! [`BLOCK`] and [`DOCUMENT`] mean something when the document is exported
-//! (see `export` and `site`).
+//! (`<pre lang="html" tags="raw">`), on an image
+//! (`<img src="me.png" tags="favicon hidden"/>`) and in the document's
+//! metadata (`<meta tags="no_date"/>`). Any word is a tag; those of
+//! [`TITLE`], [`BLOCK`], [`IMAGE`] and [`DOCUMENT`] mean something when the
+//! document is exported (see `export` and `site`).
 
 /// A title's section is the page's sidebar.
 pub const SIDEBAR: &str = "sidebar";
 /// A title's section is the page's footer.
 pub const FOOTER: &str = "footer";
-/// The picture of a title's section is the page's icon.
+/// An image's picture is the page's icon.
 pub const FAVICON: &str = "favicon";
+/// What is tagged is not exported: a title with its section, a block of
+/// code, an image, or a document (its page is not made, a link to it is
+/// only its text).
+pub const HIDDEN: &str = "hidden";
 /// A block of code is exported as it is (HTML of one's own, say).
 pub const RAW: &str = "raw";
 /// The document's page does not say when it was created.
@@ -25,14 +30,18 @@ pub const META: &str = "tags";
 pub const TITLE: &[(&str, &str)] = &[
     (SIDEBAR, "its section is the page's sidebar"),
     (FOOTER, "its section is the page's footer"),
-    (FAVICON, "its picture is the page's icon"),
+    (HIDDEN, "it and its section are not exported"),
 ];
 
 /// The tags meaning something on a block of code, and what.
-pub const BLOCK: &[(&str, &str)] = &[(RAW, "exported as it is, not as code")];
+pub const BLOCK: &[(&str, &str)] = &[(RAW, "exported as it is, not as code"), (HIDDEN, "not exported")];
+
+/// The tags meaning something on an image, and what.
+pub const IMAGE: &[(&str, &str)] = &[(FAVICON, "its picture is the page's icon"), (HIDDEN, "not exported")];
 
 /// The tags meaning something on a document, and what.
-pub const DOCUMENT: &[(&str, &str)] = &[(NO_DATE, "its page does not say when it was created")];
+pub const DOCUMENT: &[(&str, &str)] =
+    &[(NO_DATE, "its page does not say when it was created"), (HIDDEN, "not exported when linked to")];
 
 /// The tags of a list of them (`"sidebar footer"`).
 pub fn list(tags: &str) -> impl Iterator<Item = &str> {

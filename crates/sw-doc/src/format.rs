@@ -7,7 +7,8 @@
 //!   spans inside a line (nestable, with no link inside a link);
 //! - `<code>text</code>`: code in the text, verbatim;
 //! - `<img src="cat.png" alt="A cat"/>`: an image, a span whose text is its
-//!   `alt` (its `src` when it has none);
+//!   `alt` (its `src` when it has none), `tags="favicon"` its tags (see
+//!   `tags`);
 //! - `<a id="name"></a>`: an anchor, a named place of the text;
 //! - `<h1>Title</h1>` to `<h6>`: a title, a whole line (`tags="sidebar"`:
 //!   its tags, see `tags`);
@@ -276,14 +277,14 @@ impl DocParser<'_> {
                         None => self.i = save,
                     }
                 }
-                // An image: `<img src="path" alt="text"/>`, its text the
-                // `alt` (the path, without one).
+                // An image: `<img src="path" alt="text" tags="a b"/>`, its
+                // text the `alt` (the path, without one).
                 if t.is(false, "img")
                     && let Some(src) = t.attr("src").flatten().filter(|s| !s.trim().is_empty())
                 {
                     let alt = t.attr("alt").flatten().filter(|a| !a.is_empty()).unwrap_or(src).to_string();
                     flush(&mut text, &mut out);
-                    out.push(Piece::Span(Markup::Image(Name::new(src)), vec![Piece::Text(alt)]));
+                    out.push(Piece::Span(Markup::Image(Name::new(src), tags_of(&t)), vec![Piece::Text(alt)]));
                     self.i += t.len;
                     continue;
                 }
@@ -647,12 +648,12 @@ fn span_tag(m: Markup, open: bool) -> String {
     }
 }
 
-/// The tag of an image of the file at `src`, described by `text`.
-fn img_tag(src: &str, text: &str) -> String {
-    match text {
-        t if t == src => format!("<img src=\"{}\"/>", escape_attr(src)),
-        t => format!("<img src=\"{}\" alt=\"{}\"/>", escape_attr(src), escape_attr(t)),
-    }
+/// The tag of an image of the file at `src`, described by `text`, with the
+/// tags `tags`.
+fn img_tag(src: &str, text: &str, tags: &str) -> String {
+    let alt = if text == src { String::new() } else { format!(" alt=\"{}\"", escape_attr(text)) };
+    let tags = if tags.is_empty() { String::new() } else { format!(" tags=\"{}\"", escape_attr(tags)) };
+    format!("<img src=\"{}\"{alt}{tags}/>", escape_attr(src))
 }
 
 /// Bytes `from..to` of a line of rich text, with its spans and anchors.
@@ -677,14 +678,14 @@ fn print_inline(t: &RichText, from: usize, to: usize, out: &mut String) {
                 continue;
             }
             match m.kind {
-                Markup::Image(src) if seq[j].open => image = Some((src, m.end)),
-                Markup::Image(_) => {}
+                Markup::Image(src, tags) if seq[j].open => image = Some((src, tags, m.end)),
+                Markup::Image(..) => {}
                 kind => out.push_str(&span_tag(kind, seq[j].open)),
             }
             j += 1;
         }
-        if let Some((src, end)) = image {
-            out.push_str(&img_tag(&src.get(), &t.text[o..end]));
+        if let Some((src, tags, end)) = image {
+            out.push_str(&img_tag(&src.get(), &t.text[o..end], &tags.get()));
             o = end;
             continue;
         }

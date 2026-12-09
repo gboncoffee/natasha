@@ -50,8 +50,7 @@ fn site(root: &Path) -> PathBuf {
          <ul>\n<li><a href=\"./index\">Home</a></li>\n<li><a href=\"https://git.example.com/\">Git</a></li>\n</ul>\n\
          Posts/\n\
          <ul>\n<li><a href=\"./posts/a\">A</a></li>\n</ul>\n\
-         <h2 tags=\"favicon\">Icon</h2>\n\
-         <img src=\"../icons/fav.png\"/>\n\
+         <img src=\"../icons/fav.png\" tags=\"favicon hidden\"/>\n\
          <h1>Hello</h1>\n\
          See <a href=\"./posts/a#later\">the post</a>, <a href=\"./cv.pdf\">my CV</a>, <a href=\"notes/x\">notes</a>, <a href=\"../elsewhere/index\">elsewhere</a> and <a href=\"./missing\">nothing</a>.\n\
          <img src=\"pics/me.png\" alt=\"Me\"/>\n\
@@ -106,9 +105,10 @@ fn a_document_and_those_it_links_to_are_pages() {
     assert!(nav.starts_with("\n<p><a href=\"#hello\">Gabriel</a></p>\n\n<ul><li><a href=\"index.html\" aria-current=\"page\">Home</a></li>"), "{nav}");
     assert!(nav.contains("<a href=\"https://git.example.com/\">Git</a>"), "{nav}");
     assert!(nav.contains("<details><summary>Posts/</summary>\n<ul><li><a href=\"posts/a.html\">A</a></li></ul></details>"), "{nav}");
-    assert!(nav.ends_with("<button id=\"themetoggle\" type=\"button\" hidden>Toggle dark mode</button>\n"), "{nav}");
+    // The icon, hidden, is not shown.
+    assert!(nav.ends_with("</details>\n<button id=\"themetoggle\" type=\"button\" hidden>Toggle dark mode</button>\n"), "{nav}");
     let main = between(&html, "<main>", "</main>");
-    assert!(!main.contains("Navigation") && !main.contains("Icon") && !main.contains("Posts"), "{main}");
+    assert!(!main.contains("Navigation") && !main.contains("fav.png\" alt=\"\"") && !main.contains("Posts"), "{main}");
     assert!(main.contains("<a href=\"posts/a.html#later\">the post</a>"), "{main}");
     assert!(main.contains("<a href=\"cv.pdf\">my CV</a>"), "{main}");
     assert!(main.contains("<img src=\"pics/me.png\" alt=\"Me\">") && main.contains("<img src=\"files/fav-2.png\" alt=\"Other\">"), "{main}");
@@ -162,7 +162,7 @@ fn a_site_exported_where_it_is_keeps_its_files() {
 
 #[test]
 fn a_page_alone_has_its_sidebar_and_icon() {
-    let doc = Document::parse("<h1 tags=\"favicon\">I</h1>\n<a href=\"./i.png\">icon</a>\n<h1>T</h1>\nt\n<h2 tags=\"sidebar\">S</h2>\n<a href=\"notes\">Notes</a>\n").unwrap();
+    let doc = Document::parse("<h1>T</h1>\n<img src=\"./i.png\" tags=\"favicon hidden\"/>t\n<h2 tags=\"sidebar\">S</h2>\n<a href=\"notes\">Notes</a>\n").unwrap();
     let html = export::to_html(&doc.text, "T");
     assert!(html.contains("<link rel=\"icon\" href=\"./i.png\">"), "{html}");
     assert!(html.contains("<body class=\"sidebar\">\n<nav id=\"sidebar\">\n<p><a href=\"notes.html\">Notes</a></p>\n<button id=\"themetoggle\""), "{html}");
@@ -184,6 +184,28 @@ fn pages_are_light_or_dark_as_the_browser_prefers_or_the_reader_chooses() {
     assert!(script.contains("localStorage.getItem(\"theme\")") && script.contains("getElementById(\"themetoggle\")"), "{script}");
     // In the head: the theme chosen is set before the page shows.
     assert!(html.find("<script>").unwrap() < html.find("</head>").unwrap());
+}
+
+#[test]
+fn documents_tagged_hidden_are_not_exported_but_for_the_root() {
+    let root = home().join("drafts");
+    let index = root.join("index.sw");
+    write(&index, "<h1>Hi</h1>\nSee <a href=\"./draft\">the draft</a> and <a href=\"./done\">the done</a>.\n");
+    write(&root.join("draft.sw"), "<meta tags=\"hidden\"/>\n<h1>Draft</h1>\n<a href=\"./done\">done</a>\n");
+    write(&root.join("done.sw"), "<h1>Done</h1>\n");
+    let out = home().join("drafts-public");
+    let report = site::export(&index, &Document::open(&index).unwrap(), &out).unwrap();
+    assert!(!out.join("draft.html").exists() && out.join("done.html").exists());
+    // A link to it is only its text, and said so.
+    let html = read(&out.join("index.html"));
+    assert!(html.contains("<p>See the draft and <a href=\"done.html\">the done</a>.</p>"), "{html}");
+    assert_eq!(report.skipped.len(), 1, "{:?}", report.skipped);
+    assert_eq!((report.skipped[0].target.as_str(), report.skipped[0].why.as_str()), ("./draft", "the document is hidden"));
+    // Exported itself, it is.
+    let draft = root.join("draft.sw");
+    let report = site::export(&draft, &Document::open(&draft).unwrap(), &out).unwrap();
+    assert_eq!(report.pages.len(), 2, "{:?}", report.pages);
+    assert!(out.join("draft.html").exists());
 }
 
 #[test]
@@ -240,10 +262,10 @@ fn footers_are_written_and_had_as_sidebars_are() {
 
 #[test]
 fn a_footer_inside_the_sidebar_is_still_the_footer() {
-    // The sidebar's section goes on to the end, holding the footer's and the
-    // icon's, titled lower: each is still its own, and out of the sidebar.
+    // The sidebar's section goes on to the end, holding the footer's and a
+    // hidden one, titled lower: each is still its own, and out of the sidebar.
     let doc = Document::parse(
-        "<h1>Hi</h1>\nhi\n<h1 tags=\"sidebar\">Nav</h1>\n<h2>Me</h2>\n<a href=\"notes\">Notes</a>\n<h6 tags=\"footer\">F</h6>\n© me\n<h6 tags=\"favicon\">I</h6>\n<img src=\"i.png\"/>\n",
+        "<h1>Hi</h1>\nhi\n<h1 tags=\"sidebar\">Nav</h1>\n<h2>Me</h2>\n<a href=\"notes\">Notes</a>\n<h6 tags=\"footer\">F</h6>\n© me\n<h6 tags=\"hidden\">I</h6>\n<img src=\"i.png\"/>\n",
     )
     .unwrap();
     let html = export::to_html(&doc.text, "x");

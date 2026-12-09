@@ -52,9 +52,10 @@ pub enum Markup {
     /// `[...](target)`: a link to a place (see `docs::Target`).
     Link(Name),
     /// `![...](path)`: an image, the picture in the file at a path
-    /// (relative to the document's directory; see `docs::image_path`); its
-    /// text describes it, plain (no other span inside it).
-    Image(Name),
+    /// (relative to the document's directory; see `docs::image_path`), with
+    /// its tags (see `tags`; empty: none); its text describes it, plain (no
+    /// other span inside it).
+    Image(Name, Name),
     /// `#`, `##`, ... (level 1 to 6) at the start of a line; with its tags
     /// (see `tags`), separated by spaces (empty: none).
     Heading(u8, Name),
@@ -82,7 +83,7 @@ pub enum Markup {
 impl Markup {
     /// Whether it makes a whole line (rather than a span of text).
     pub fn is_line(self) -> bool {
-        !matches!(self, Markup::Bold | Markup::Italic | Markup::Code | Markup::Link(_) | Markup::Image(_))
+        !matches!(self, Markup::Bold | Markup::Italic | Markup::Code | Markup::Link(_) | Markup::Image(..))
     }
 
     /// Whether its text is code (verbatim: no markup inside it).
@@ -115,19 +116,20 @@ impl Markup {
     }
 
 
-    /// The tags of its line: those of a title or a block of code (see
-    /// `tags`); `None` for lines that have none.
+    /// Its tags: those of a title, a block of code or an image (see
+    /// `tags`); `None` for markup that has none.
     pub fn tags(self) -> Option<Name> {
         match self {
-            Markup::Heading(_, tags) | Markup::Pre { tags, .. } => Some(tags),
+            Markup::Heading(_, tags) | Markup::Pre { tags, .. } | Markup::Image(_, tags) => Some(tags),
             _ => None,
         }
     }
 
-    /// The same line with the tags `tags` (when it can have tags).
+    /// The same markup with the tags `tags` (when it can have tags).
     pub fn with_tags(self, tags: Name) -> Markup {
         match self {
             Markup::Heading(l, _) => Markup::Heading(l, tags),
+            Markup::Image(src, _) => Markup::Image(src, tags),
             Markup::Pre { lang, tangle, .. } => Markup::Pre { lang, tangle, tags },
             m => m,
         }
@@ -146,7 +148,7 @@ impl Markup {
             Markup::Italic => "/".into(),
             Markup::Code => "`".into(),
             Markup::Link(_) => "[".into(),
-            Markup::Image(_) => "![".into(),
+            Markup::Image(..) => "![".into(),
             Markup::Heading(l, _) => format!("{} ", "#".repeat(l.clamp(1, 6) as usize)),
             Markup::Bullet { indent } => format!("{}- ", pad(indent)),
             Markup::Numbered { indent, n } => format!("{}{n}. ", pad(indent)),
@@ -158,7 +160,7 @@ impl Markup {
     /// The marker that closes a span (`*`, `/`, `` ` ``, `](target)`, `](path)`).
     pub fn close_marker(self) -> String {
         match self {
-            Markup::Link(t) | Markup::Image(t) => format!("]({t})"),
+            Markup::Link(t) | Markup::Image(t, _) => format!("]({t})"),
             other => other.marker(),
         }
     }

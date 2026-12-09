@@ -146,15 +146,30 @@ pub struct Section {
     pub end: usize,
 }
 
+/// The sections whose titles have the tag `tag` (see `tags`), in order.
+pub fn sections(t: &RichText, tag: &str) -> Vec<Section> {
+    let headings: Vec<(u8, crate::Name, usize, usize)> = t
+        .marks
+        .iter()
+        .filter(|m| m.is_line())
+        .filter_map(|m| match m.kind {
+            Markup::Heading(level, tags) => Some((level, tags, m.start, m.end)),
+            _ => None,
+        })
+        .collect();
+    let mut out = vec![];
+    for (i, &(level, tags, start, body)) in headings.iter().enumerate() {
+        if crate::tags::has(&tags.get(), tag) {
+            let end = headings[i + 1..].iter().find(|&&(l, ..)| l <= level).map_or(t.text.len(), |&(_, _, s, _)| s);
+            out.push(Section { start, body, end });
+        }
+    }
+    out
+}
+
 /// The first section whose title has the tag `tag` (see `tags`).
 pub fn section(t: &RichText, tag: &str) -> Option<Section> {
-    let mut headings = t.marks.iter().filter(|m| m.is_line()).filter_map(|m| match m.kind {
-        Markup::Heading(level, tags) => Some((level, tags, m.start, m.end)),
-        _ => None,
-    });
-    let (level, _, start, body) = headings.find(|(_, tags, _, _)| crate::tags::has(&tags.get(), tag))?;
-    let end = headings.find(|&(l, _, _, _)| l <= level).map_or(t.text.len(), |(_, _, s, _)| s);
-    Some(Section { start, body, end })
+    sections(t, tag).into_iter().next()
 }
 
 /// The places the text names: its anchors, then the slugs of its titles

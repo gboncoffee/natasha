@@ -492,8 +492,8 @@ impl RichText {
         let spans = || self.marks.iter().filter(|m| !m.is_line() && m.start < m.end);
         let crosses = spans().any(|m| (m.start < start && start < m.end && m.end < end) || (start < m.start && m.start < end && end < m.end));
         let in_link = matches!(kind, Markup::Link(_)) && spans().any(|m| matches!(m.kind, Markup::Link(_)) && m.start < end && start < m.end);
-        let in_image = spans().any(|m| matches!(m.kind, Markup::Image(_)) && m.start <= start && end <= m.end);
-        let holds = matches!(kind, Markup::Image(_)) && spans().any(|m| start <= m.start && m.end <= end);
+        let in_image = spans().any(|m| matches!(m.kind, Markup::Image(..)) && m.start <= start && end <= m.end);
+        let holds = matches!(kind, Markup::Image(..)) && spans().any(|m| start <= m.start && m.end <= end);
         if crosses || in_link || in_image || holds {
             return false;
         }

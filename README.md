@@ -91,9 +91,10 @@ ls -la | grep "<sw>"
 * The first line can be the document's metadata, a `<meta …/>` tag: when it
   was created and last changed, the defaults of its blocks of code and its
   tags. It is not part of its text.
-* A title or a block of code can have **tags**, words saying what it is
-  for, in a `tags` attribute (`<h2 tags="sidebar">`, `<pre tags="raw">`,
-  several separated by spaces); the document's are in its metadata
+* A title, a block of code or an image can have **tags**, words saying
+  what it is for, in a `tags` attribute (`<h2 tags="sidebar">`,
+  `<pre tags="raw">`, `<img src="me.png" tags="favicon hidden"/>`, several
+  separated by spaces); the document's are in its metadata
   (`<meta tags="no_date"/>`). See [Tags](#tags).
 
 A document is one text: a string, with its formatting as ranges over it
@@ -262,7 +263,7 @@ or a verse, of a run of lines after an empty one (a stanza).
   | `\link` | anywhere in the text (not inside a link, nor an image) | asks for a target and inserts a link to it, whose text is the target |
   | `\image` | anywhere in the text (not inside an image) | asks for the path of a picture and inserts an image of it, whose text is the path |
   | `\anchor` | anywhere in the text (not inside an image) | asks for a name and adds an anchor there |
-  | `\tag` | anywhere in the text (not inside an image) | asks for a tag and gives it to the title, or else to the document (see [Tags](#tags)) |
+  | `\tag` | anywhere in the text | asks for a tag and gives it to the image, the title or the block of code, or else to the document (see [Tags](#tags)) |
   | `\block` | alone at the start of a line | asks for a language (or none) and makes the line code |
   | `\verse` | alone at the start of a line, or of a paragraph of a quote | the line becomes a verse (in the quote) |
   | `\quote` | alone at the start of a line | the line becomes a quote |
@@ -456,24 +457,27 @@ another is typed. A block of code shows its language and its file
 
 ## Tags
 
-A title, a block of code or the whole document can have tags: words saying
-what it is for, as org-mode's tags do. `\tag`, then `Tab`, typed in a
-title (or `tag`, Format, Tag…, anywhere) asks `Tag: ` and gives the tag
-answered to the title or the block of code the cursor is in (or right
-before or after), or else to the document; answered again, a tag it has is
-taken away. The tags meaning something there are offered, with what each
-does, and those it has (`(tagged: untag)`); any other word is a tag too,
-answered as typed with `Ctrl+Enter`. A title shows its tags on its right
-and a block of code with its language, as org-mode does (`:sidebar:`), and
-the status bar those of the document.
+A title, a block of code, an image or the whole document can have tags:
+words saying what it is for, as org-mode's tags do. `\tag`, then `Tab` (or
+`tag`, Format, Tag…) asks `Tag: ` and gives the tag answered to the image
+the cursor is in or right before or after (typed in its text or right after
+it), else to the title or the block of code it is in (or right before or
+after), or else to the document; answered again, a tag it has is taken
+away. The tags meaning something there are offered, with what each does,
+and those it has (`(tagged: untag)`); any other word is a tag too, answered
+as typed with `Ctrl+Enter`. A title shows its tags on its right, a block of
+code with its language and an image on the right of its picture, as
+org-mode does (`:sidebar:`), and the status bar those of the document.
 
 | Tag | Given to | Means |
 |---|---|---|
 | `sidebar` | a title | its section is the page's sidebar (see [Exporting](#exporting)) |
 | `footer` | a title | its section is the page's footer |
-| `favicon` | a title | the picture in its section is the page's icon |
+| `favicon` | an image | its picture is the page's icon |
 | `raw` | a block of code | exported as it is, not as code |
 | `no_date` | the document | its page does not say when it was created |
+| `hidden` | a title, a block of code, an image | not exported (a title with its whole section, as org-mode's `noexport`), as a page nor as Markdown; a block of code is still tangled |
+| `hidden` | the document | not exported when linked to: a link to it is only its text (exported itself, it is) |
 
 ## Exporting
 
@@ -522,10 +526,11 @@ The directory answered is kept in the document's metadata
 (`export-dir="../public"`) and offered first the next time (nothing,
 answered as typed: that one).
 
-Three sections are not text of the page: a title tagged `sidebar`,
-`footer` or `favicon` (at any level, its text anything) starts one, which
-goes on until the next title of its level or a higher one; the title is
-not shown:
+Two sections are not text of the page: a title tagged `sidebar` or
+`footer` (at any level, its text anything) starts one, which goes on until
+the next title of its level or a higher one; the title is not shown. The
+first image tagged `favicon`, anywhere, is the page's icon; hidden too, it
+is only that:
 
 ```html
 <h2 tags="sidebar">Navigation</h2>
@@ -542,8 +547,7 @@ Projects/
 </ul>
 <h2 tags="footer">Footer</h2>
 © Me, <a href="https://creativecommons.org/licenses/by-nc/4.0/">CC BY-NC</a>
-<h2 tags="favicon">Icon</h2>
-<img src="pics/icon.png" alt="icon"/>
+<img src="pics/icon.png" alt="icon" tags="favicon hidden"/>
 <h1>Hello</h1>
 ```
 
@@ -556,10 +560,12 @@ Projects/
   directory holding it shows its list from the start.
 * The section of the title tagged `footer` is the page's **footer**, after
   its text, written as a sidebar is (its directories too).
-* The picture of the first image in the section of the title tagged
-  `favicon` (or where its first link goes) is the page's **icon**.
+* The picture of the first image tagged `favicon` is the page's **icon**;
+  shown where it is, unless it is also `hidden`.
 * A page without any of them has those of the first document exported,
   their links going where they go from it.
+* What is tagged `hidden` is in none of them: a sidebar or a footer whose
+  title is hidden is none, and a link in a hidden section is not followed.
 
 ## Command line
 
@@ -588,9 +594,10 @@ a paragraph (empty ones are left out); a verse keeps its lines broken,
 without its scansion, and a quote is one in both (its lines after `>` in
 Markdown, a `<blockquote>` in HTML). In the HTML, prose is justified, titles are anchors by their slugs and links
 to other documents go to their `.html` files next to each other (a URL or a
-path to another file, to it); the sections of its titles tagged `sidebar`,
-`footer` and `favicon` are its sidebar, its footer and its icon, and its
-blocks of code tagged `raw` are written as they are. Images are images in both, their texts their descriptions.
+path to another file, to it); the sections of its titles tagged `sidebar`
+and `footer` are its sidebar and its footer, its image tagged `favicon` its
+icon, and its blocks of code tagged `raw` are written as they are. What is
+tagged `hidden` is in neither. Images are images in both, their texts their descriptions.
 `sw export site` exports as `export-html` does (see
 [Exporting](#exporting)): it prints each page and file, written or not
 (`unchanged`), and what was not exported, with why.

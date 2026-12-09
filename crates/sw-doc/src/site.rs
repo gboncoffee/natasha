@@ -10,10 +10,12 @@
 //! the pictures they show are copied the same way, those out of the root's
 //! directory to `files/`, by their names. Links go from page to page by
 //! relative paths; a URL stays as it is. What is not there is not exported:
-//! a link to it is only its text, an image of it keeps its path.
+//! a link to it is only its text, an image of it keeps its path. Nor is a
+//! document tagged `hidden` (see `tags`), but for the root.
 //!
 //! A page without a sidebar, a footer or an icon of its own (titles tagged
-//! `sidebar`, `footer` and `favicon`, see `tags`) has the root's.
+//! `sidebar` and `footer`, an image tagged `favicon`, see `tags`) has the
+//! root's.
 //!
 //! Files are written only when that changes what they hold.
 
@@ -25,6 +27,7 @@ use crate::docs::{self, Location, Target};
 use crate::document::Document;
 use crate::export::{self, Links, Page};
 use crate::files;
+use crate::tags;
 
 /// What an export did.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -188,6 +191,9 @@ impl State {
             return Err("no such document".into());
         }
         let doc = Document::open(path)?;
+        if doc.meta(tags::META).is_some_and(|t| tags::has(t, tags::HIDDEN)) {
+            return Err("the document is hidden".into());
+        }
         let rel = match self.inside(path) {
             Some(rel) => rel,
             None => match key.strip_prefix(&self.sw) {

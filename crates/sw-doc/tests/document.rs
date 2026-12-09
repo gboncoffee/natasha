@@ -172,8 +172,8 @@ fn images_are_spans_described_by_their_text() {
     let src = "see <img src=\"pics/cat.png\" alt=\"A &quot;cat&quot; &lt;3\"/> and <b><img src=\"~/x.jpg\"/></b> here";
     let t = parse(src).unwrap();
     assert_eq!(t.text, "see A \"cat\" <3 and ~/x.jpg here");
-    assert!(t.marks.iter().any(|m| m.kind == Markup::Image(Name::new("pics/cat.png")) && &t.text[m.start..m.end] == "A \"cat\" <3"));
-    assert!(t.marks.iter().any(|m| m.kind == Markup::Image(Name::new("~/x.jpg")) && &t.text[m.start..m.end] == "~/x.jpg"));
+    assert!(t.marks.iter().any(|m| m.kind == Markup::Image(Name::new("pics/cat.png"), Name::new("")) && &t.text[m.start..m.end] == "A \"cat\" <3"));
+    assert!(t.marks.iter().any(|m| m.kind == Markup::Image(Name::new("~/x.jpg"), Name::new("")) && &t.text[m.start..m.end] == "~/x.jpg"));
     round_trip(src);
     // As HTML writes it, without a slash nor a text: its path is its text.
     let t = parse("<img src=\"a.png\" alt=\"\">").unwrap();
@@ -183,10 +183,10 @@ fn images_are_spans_described_by_their_text() {
     assert_eq!(parse("<img alt=\"x\"/>").unwrap().text, "<img alt=\"x\"/>");
     // Its text is plain: no span inside it, nor an image holding one.
     let mut t = parse("an image").unwrap();
-    assert!(t.wrap(3, 8, Markup::Image(Name::new("i.png"))));
+    assert!(t.wrap(3, 8, Markup::Image(Name::new("i.png"), Name::new(""))));
     assert!(!t.wrap(4, 6, Markup::Bold) && !t.wrap(3, 8, Markup::Link(Name::new("x"))));
     let mut t = parse("<b>a</b>b").unwrap();
-    assert!(!t.wrap(0, 2, Markup::Image(Name::new("i.png"))));
+    assert!(!t.wrap(0, 2, Markup::Image(Name::new("i.png"), Name::new(""))));
     // Exported, as Markdown and HTML images.
     let t = parse("<img src=\"c.png\" alt=\"A *cat*\"/>").unwrap();
     assert_eq!(export::to_markdown(&t), "![A \\*cat\\*](c.png)\n");
@@ -212,9 +212,12 @@ fn exports() {
 }
 
 #[test]
-fn titles_blocks_of_code_and_documents_have_tags() {
+fn titles_blocks_of_code_images_and_documents_have_tags() {
     round_trip("<h2 tags=\"sidebar footer\">Navigation</h2>\nx");
     round_trip("<pre lang=\"html\" tangle=\"a.html\" tags=\"raw\">\n&lt;hr&gt;\n</pre>\n");
+    round_trip("a <img src=\"me.png\" alt=\"Me\" tags=\"favicon hidden\"/> b <img src=\"i.png\" tags=\"x\"/>");
+    let t = parse("<img src=\"i.png\" tags=\" x \"/>").unwrap();
+    assert_eq!(t.marks[0].kind, Markup::Image(Name::new("i.png"), Name::new("x")));
     // Each once, one space between them.
     let t = parse("<h1 tags=\" a  b a \">T</h1>").unwrap();
     assert_eq!(print(&t), "<h1 tags=\"a b\">T</h1>");
@@ -224,6 +227,27 @@ fn titles_blocks_of_code_and_documents_have_tags() {
     assert_eq!(semantics::code_blocks(&t).len(), 2);
     let doc = Document::parse("<meta tags=\"no_date\"/>\nx").unwrap();
     assert_eq!(doc.meta("tags"), Some("no_date"));
+}
+
+#[test]
+fn what_is_tagged_hidden_is_not_exported() {
+    // A title with its section, an image (a paragraph of only hidden images
+    // is none), a block of code; an image tagged `favicon` is the icon, and
+    // shown.
+    let src = "<h1 tags=\"hidden\">Draft</h1>\nnot yet <a href=\"x\">x</a>\n<h2>Under it</h2>\nnor this\n<h1>Done</h1>\nshown <img src=\"me.png\" alt=\"Me\" tags=\"hidden\"/>here\n<img src=\"i.png\" tags=\"hidden\"/> \n<pre lang=\"sh\" tags=\"hidden\">\nsecret\n</pre>\n<pre lang=\"sh\">\nls\n</pre>\n<img src=\"i.png\" alt=\"Icon\" tags=\"favicon\"/>\n";
+    let t = parse(src).unwrap();
+    let html = export::to_html(&t, "T");
+    assert!(
+        html.contains("<main>\n<h1 id=\"done\">Done</h1>\n<p>shown here</p>\n<pre><code class=\"language-sh\">ls</code></pre>\n<p><img src=\"i.png\" alt=\"Icon\"></p>\n</main>"),
+        "{html}"
+    );
+    assert!(html.contains("<link rel=\"icon\" href=\"i.png\">"), "{html}");
+    assert_eq!(export::title(&t).as_deref(), Some("Done"));
+    assert_eq!(export::to_markdown(&t), "# Done\n\nshown here\n\n```sh\nls\n```\n\n![Icon](i.png)\n");
+    // A sidebar whose title is hidden is none.
+    let t = parse("<h1 tags=\"sidebar hidden\">Nav</h1>\n<a href=\"a\">A</a>\n<h1>T</h1>\n").unwrap();
+    let html = export::to_html(&t, "T");
+    assert!(!html.contains("<nav") && !html.contains("A</a>"), "{html}");
 }
 
 #[test]

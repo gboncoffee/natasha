@@ -23,8 +23,8 @@ enum Make {
     Block,
     /// An anchor: its name is asked for.
     Anchor,
-    /// A tag (of the title, the block of code or the document): it is
-    /// asked for.
+    /// A tag (of the image, the title, the block of code or the document):
+    /// it is asked for.
     Tag,
     Line(Markup),
 }
@@ -36,6 +36,8 @@ pub(super) enum Tagged {
     Title(usize),
     /// A block of code, by the starts of its lines.
     Block(Vec<usize>),
+    /// An image, by its mark.
+    Image(usize),
     Document,
 }
 
@@ -45,6 +47,7 @@ impl Tagged {
         match self {
             Tagged::Title(_) => "the title",
             Tagged::Block(_) => "the block of code",
+            Tagged::Image(_) => "the image",
             Tagged::Document => "the document",
         }
     }
@@ -54,6 +57,7 @@ impl Tagged {
         match self {
             Tagged::Title(_) => tags::TITLE,
             Tagged::Block(_) => tags::BLOCK,
+            Tagged::Image(_) => tags::IMAGE,
             Tagged::Document => tags::DOCUMENT,
         }
     }
@@ -493,7 +497,7 @@ impl Editor {
         let quoted = t.line_kind(start) == Some(Markup::Quote) && t.line_start(start) == start;
         let indent = |p: &str| (p.len() / 2).min(u8::MAX as usize) as u8;
         // An image's text is plain: nothing starts inside it.
-        let in_image = t.spans_at(At::new(start, 0)).iter().any(|&i| matches!(t.marks[i].kind, Markup::Image(_)));
+        let in_image = t.spans_at(At::new(start, 0)).iter().any(|&i| matches!(t.marks[i].kind, Markup::Image(..)));
         let span = |m: Markup| {
             // Not inside a span of the same kind (nor a link in a link).
             let same = |k: Markup| std::mem::discriminant(&k) == std::mem::discriminant(&m);
@@ -504,9 +508,10 @@ impl Editor {
             "italic" => span(Markup::Italic),
             "code" => span(Markup::Code),
             "link" => span(Markup::Link(Name::new("?"))).map(|_| (Make::Link, remove)),
-            "image" => span(Markup::Image(Name::new("?"))).map(|_| (Make::Image, remove)),
+            "image" => span(Markup::Image(Name::new("?"), Name::new(""))).map(|_| (Make::Image, remove)),
             "anchor" => (!in_image).then_some((Make::Anchor, remove)),
-            "tag" => (!in_image).then_some((Make::Tag, remove)),
+            // In an image, it tags the image.
+            "tag" => Some((Make::Tag, remove)),
             "block" => (alone? == "").then_some((Make::Block, remove)),
             "verse" if quoted => Some((Make::Line(Markup::Verse { quote: true }), remove)),
             "verse" => (alone? == "").then_some((Make::Line(Markup::Verse { quote: false }), remove)),
@@ -587,7 +592,7 @@ impl Editor {
     /// describes it); without a selection, inserts the path as the text of
     /// an image of it.
     pub(super) fn make_image(&mut self, path: &str) -> bool {
-        self.make_span_to(path, Markup::Image, "an image is text of one line, with no formatting inside, in no other image and not in code")
+        self.make_span_to(path, |src| Markup::Image(src, Name::new("")), "an image is text of one line, with no formatting inside, in no other image and not in code")
     }
 
     /// Makes the main selection's text a span of `kind` to `target` (a link,
@@ -667,11 +672,15 @@ impl Editor {
         starts
     }
 
-    /// What a tag is given to at the main cursor: the title or the block of
-    /// code it is in (or right before or after), or else the document.
+    /// What a tag is given to at the main cursor: the image it is in (or
+    /// right before or after), the title or the block of code it is in, or
+    /// else the document.
     pub(super) fn tagged(&self) -> Tagged {
         let Some(offset) = self.cursor_offset() else { return Tagged::Document };
         let t = &self.doc.text;
+        if let Some(i) = t.marks.iter().position(|m| matches!(m.kind, Markup::Image(..)) && m.start < m.end && m.start <= offset && offset <= m.end) {
+            return Tagged::Image(i);
+        }
         match t.line_kind(offset) {
             Some(Markup::Heading(..)) => Tagged::Title(t.line_start(offset)),
             Some(Markup::Pre { .. }) => Tagged::Block(self.block_lines(offset)),
@@ -684,6 +693,7 @@ impl Editor {
         match what {
             Tagged::Title(s) => self.doc.text.line_kind(*s).and_then(Markup::tags).map(|n| n.get().to_string()).unwrap_or_default(),
             Tagged::Block(lines) => self.doc.text.line_kind(lines[0]).and_then(Markup::tags).map(|n| n.get().to_string()).unwrap_or_default(),
+            Tagged::Image(i) => self.doc.text.marks[*i].kind.tags().map(|n| n.get().to_string()).unwrap_or_default(),
             Tagged::Document => self.doc.meta(tags::META).unwrap_or_default().to_string(),
         }
     }
@@ -710,8 +720,9 @@ impl Editor {
         out
     }
 
-    /// Gives the tag `tag` to the title or the block of code of the main
-    /// cursor, or else to the document; takes it away when it has it.
+    /// Gives the tag `tag` to the image, the title or the block of code of
+    /// the main cursor, or else to the document; takes it away when it has
+    /// it.
     pub(super) fn tag(&mut self, tag: &str) -> bool {
         let tag = tag.trim();
         if tag.is_empty() {
@@ -740,6 +751,13 @@ impl Editor {
                     for &s in lines {
                         t.set_line(s, kind);
                     }
+                    Shift::None
+                });
+            }
+            Tagged::Image(i) => {
+                let i = *i;
+                self.edit_text(|t| {
+                    t.marks[i].kind = t.marks[i].kind.with_tags(Name::new(&tags));
                     Shift::None
                 });
             }
