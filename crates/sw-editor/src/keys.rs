@@ -10,6 +10,8 @@
 //!   pressed with `Ctrl` or `Alt` is named by its key: `"Alt+Comma"` (`,`),
 //!   `"Alt+Shift+Period"` (`.`).
 
+use sw_doc::Markup;
+
 use crate::action::{Action, Motion, PromptKind};
 
 const NAMED: &[&str] = &[
@@ -98,6 +100,9 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
     ("toggle-tangle-on-save", "", "tangle the document whenever it is saved, or stop"),
     ("export-html", "", "write the document and those it links to as pages of HTML"),
     ("return", "Alt+Left", "go back where the last link was followed from"),
+    ("make-bold", "", "make the selection bold"),
+    ("make-italic", "", "make the selection italic"),
+    ("make-code", "", "make the selection code"),
     ("make-link", "Ctrl+K", "make the selection a link"),
     ("make-image", "", "make the selection an image of a file (or insert one)"),
     ("link-here", "Ctrl+Shift+L", "copy a link to the cursor's place"),
@@ -169,6 +174,9 @@ pub const MENUS: &[(&str, &[(&str, &str)])] = &[
     (
         "Format",
         &[
+            ("Bold", "make-bold"),
+            ("Italic", "make-italic"),
+            ("Code", "make-code"),
             ("Make Link…", "make-link"),
             ("Make Image…", "make-image"),
             ("Block of Code…", "code-block"),
@@ -222,6 +230,9 @@ pub fn command(name: &str) -> Option<Action> {
         "anchor" => Some(Action::Prompt(PromptKind::Anchor)),
         "tag" => Some(Action::Prompt(PromptKind::Tag)),
         "make-image" => Some(Action::Prompt(PromptKind::Image)),
+        "make-bold" => Some(Action::MakeSpan(Markup::Bold)),
+        "make-italic" => Some(Action::MakeSpan(Markup::Italic)),
+        "make-code" => Some(Action::MakeSpan(Markup::Code)),
         "single-cursor" => Some(Action::SingleCursor),
         "delete-document" => Some(Action::Prompt(PromptKind::DeleteDocument)),
         "tangle-to" => Some(Action::Prompt(PromptKind::Tangle)),

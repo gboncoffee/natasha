@@ -145,6 +145,11 @@ pub enum Action {
     /// Make the selected text an image of the file at a path (or insert the
     /// path as one).
     MakeImage(String),
+    /// Make the selected text a span of a kind: bold, italic or code (code
+    /// holds no other span: the bold and italic in it go).
+    MakeSpan(sw_doc::Markup),
+    /// Copy a text (where a link goes, the path of an image).
+    CopyText(String),
     /// Make the line of the cursor a block of code in a language.
     MakeBlock(String),
     /// Add an anchor of a name at the cursor.
@@ -197,6 +202,7 @@ impl Action {
             | Action::AddCursor(_)
             | Action::SingleCursor
             | Action::Copy
+            | Action::CopyText(_)
             | Action::NextSuggestion
             | Action::PrevSuggestion
             | Action::LinkHere

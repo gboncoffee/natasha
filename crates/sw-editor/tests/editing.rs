@@ -1167,3 +1167,144 @@ fn tags_are_given_to_the_title_the_block_of_code_or_the_document() {
     assert_eq!(e.status, "a tag is one word");
     assert_eq!(e.doc.meta("tags"), Some("no_date mine"));
 }
+
+/// The labels of the menu of the last right click, by group.
+fn menu(e: &Editor) -> Vec<Vec<&'static str>> {
+    e.menu.as_ref().expect("a menu").iter().map(|g| g.iter().map(|i| i.label).collect()).collect()
+}
+
+/// Runs the item of the menu of the last right click that says `label`.
+fn choose(e: &mut Editor, label: &str) {
+    let menu = e.menu.take().expect("a menu");
+    let item = menu.into_iter().flatten().find(|i| i.label == label).unwrap_or_else(|| panic!("no item {label}"));
+    e.run(&item.action, &NoLayout);
+}
+
+/// Where `text` starts in block `block` of the view (a character index).
+fn at(e: &Editor, block: usize, text: &str) -> usize {
+    let t = e.view().blocks[block].text();
+    t[..t.find(text).unwrap_or_else(|| panic!("no {text} in {t}"))].chars().count()
+}
+
+#[test]
+fn right_clicks_offer_what_can_be_done_with_what_is_clicked() {
+    let src = "Some <b>bold</b> and a <a href=\"notes#x\">link</a>.\n<h2>A title</h2>\n<ul>\n<li><input type=\"checkbox\"/> a task</li>\n</ul>\n";
+    // On bold text: the cursor goes in it, and it can be made plain (by its key too).
+    let mut e = editor(src);
+    assert!(e.pointer("Right", 1, 0, at(&e, 0, "bold") + 1, &NoLayout));
+    assert_eq!(menu(&e), [vec!["Paste", "Select All"], vec!["Remove Bold", "Add Anchor…"], vec!["Copy Link Here"]]);
+    let remove = e.menu.as_ref().unwrap()[1][0].clone();
+    assert_eq!((remove.action, remove.key), (Action::Unwrap, Some("Ctrl+U")));
+    choose(&mut e, "Remove Bold");
+    assert!(source(&e).starts_with("Some bold and"), "{}", source(&e));
+    // On a link, even on its first character: where it goes.
+    let mut e = editor(src);
+    assert!(e.pointer("Right", 1, 0, at(&e, 0, "link"), &NoLayout));
+    assert_eq!(menu(&e)[0], ["Follow Link", "Copy Link Target"]);
+    assert_eq!(menu(&e)[2], ["Remove Link", "Add Anchor…"]);
+    choose(&mut e, "Copy Link Target");
+    assert_eq!((e.clipboard.as_str(), e.copied), ("notes#x", true));
+    // On a title: a link to it, its tags.
+    let mut e = editor(src);
+    assert!(e.pointer("Right", 1, 1, 2, &NoLayout));
+    assert_eq!(menu(&e)[0], ["Copy Link to Title", "Tag Title…"]);
+    assert_eq!(menu(&e)[2], ["Make Plain Paragraph", "Add Anchor…"]);
+    choose(&mut e, "Copy Link to Title");
+    assert_eq!(e.clipboard, "#a-title");
+    // On a checklist item: checking it.
+    let mut e = editor(src);
+    assert!(e.pointer("Right", 1, 2, at(&e, 2, "task"), &NoLayout));
+    assert_eq!(menu(&e)[0], ["Check"]);
+    choose(&mut e, "Check");
+    assert!(source(&e).contains("<input type=\"checkbox\" checked/> a task"), "{}", source(&e));
+    // Beside the text, between two blocks: as on the nearest, a place.
+    let mut e = editor(src);
+    assert!(e.pointer_near("Right", 1, 0, 0, &NoLayout));
+    assert_eq!(menu(&e)[0], ["Paste", "Select All"]);
+}
+
+#[test]
+fn right_clicks_on_blocks_of_code_and_images() {
+    let mut e = editor("x\n<pre lang=\"sh\">\nls\n</pre>\n");
+    let pre = e.view().blocks.iter().position(|b| matches!(b.kind, BlockKind::Pre { .. })).unwrap();
+    assert!(e.pointer("Right", 1, pre, 1, &NoLayout));
+    // Code has no anchors.
+    assert_eq!(menu(&e), [vec!["Tangle Block To…", "Tag Block…", "Tangle"], vec!["Paste", "Select All"], vec!["Make Plain Paragraph"], vec!["Copy Link Here"]]);
+    choose(&mut e, "Tag Block…");
+    assert_eq!(e.prompt.as_ref().map(|p| p.question()), Some("Tag: "));
+    // While a line is asked for, no menu.
+    assert!(!e.pointer("Right", 1, pre, 1, &NoLayout));
+    assert!(e.menu.is_none());
+    // An image's picture, clicked: the image.
+    let mut e = editor("A cat: <img src=\"pics/cat.png\" alt=\"Tom\"/>, and <img src=\"dog.png\"/>.");
+    assert!(e.pointer_image("Right", 0, 1, &NoLayout));
+    assert_eq!(menu(&e)[0], ["Copy Image Path", "Tag Image…"]);
+    assert_eq!(menu(&e)[2], ["Remove Image"]);
+    choose(&mut e, "Copy Image Path");
+    assert_eq!(e.clipboard, "dog.png");
+    assert!(!e.pointer_image("Left", 0, 0, &NoLayout));
+    assert!(e.pointer_image("Right", 0, 0, &NoLayout));
+    choose(&mut e, "Remove Image");
+    assert_eq!(source(&e), "A cat: Tom, and <img src=\"dog.png\"/>.");
+}
+
+#[test]
+fn right_clicks_on_the_selection_format_it() {
+    let mut e = editor("hello big world");
+    assert!(e.drag("Left", (0, 0), (0, 5), &NoLayout));
+    // In the selection, it stays selected.
+    assert!(e.pointer("Right", 1, 0, 2, &NoLayout));
+    assert_eq!(e.selected_text(), "hello");
+    assert_eq!(menu(&e), [vec!["Cut", "Copy", "Paste", "Select All"], vec!["Bold", "Italic", "Code", "Make Link…", "Make Image…"]]);
+    choose(&mut e, "Bold");
+    assert_eq!(source(&e), "<b>hello</b> big world");
+    // Across the end of the bold: nothing would nest with it.
+    let select = |e: &mut Editor, a: usize, b: usize| {
+        let to = |o: usize| Motion::To(Pos::Text(At::new(o, 0)));
+        e.run(&Action::Seq(vec![Action::Move(to(a)), Action::Extend(to(b))]), &NoLayout);
+    };
+    select(&mut e, 3, 15);
+    assert_eq!(e.selected_text(), "lo big world");
+    assert!(e.pointer("Right", 1, 0, at(&e, 0, "big"), &NoLayout));
+    assert_eq!(menu(&e), [vec!["Cut", "Copy", "Paste", "Select All"]]);
+    // In the bold, it is bold already.
+    select(&mut e, 2, 3);
+    e.run(&Action::MakeSpan(Markup::Bold), &NoLayout);
+    assert_eq!(e.status, "only text of one line, not in code nor bold already, is made bold");
+    // Code holds no bold: around it, the bold goes.
+    keys(&mut e, &["Ctrl+A"]);
+    e.run(&Action::MakeSpan(Markup::Code), &NoLayout);
+    assert_eq!(source(&e), "<code>hello big world</code>");
+    // Nothing selected: nothing made, and why.
+    keys(&mut e, &["End"]);
+    assert!(sw_editor::keys::command("make-italic").is_some_and(|a| a == Action::MakeSpan(Markup::Italic)));
+    e.run(&Action::MakeSpan(Markup::Italic), &NoLayout);
+    assert_eq!(e.status, "select the text to make italic");
+    // Elsewhere, the selection goes and the cursor is there.
+    let mut e = editor("one two");
+    assert!(e.drag("Left", (0, 0), (0, 3), &NoLayout));
+    assert!(e.pointer("Right", 1, 0, 5, &NoLayout));
+    assert_eq!(e.selected_text(), "");
+    assert_eq!(e.cursor(), Some(Pos::Text(At::new(5, 0))));
+}
+
+#[test]
+fn right_clicks_outside_the_text_or_in_its_markup() {
+    let mut e = editor("text\n<pre>\nx\n</pre>\n");
+    assert!(e.pointer_outside("Right", 1, &NoLayout));
+    assert!(e.selections().is_empty());
+    assert_eq!(
+        menu(&e),
+        [
+            vec!["New Document", "Open…", "Rename…", "Save"],
+            vec!["Tag Document…", "Tangle", "Export HTML…"],
+            vec!["Show Outline and Backlinks", "Edit Markup"],
+        ]
+    );
+    choose(&mut e, "Edit Markup");
+    assert!(e.source.is_some());
+    assert!(e.pointer("Right", 1, 0, 2, &NoLayout));
+    assert_eq!(menu(&e), [vec!["Paste", "Select All"], vec!["Close Markup"]]);
+    choose(&mut e, "Close Markup");
+    assert!(e.source.is_none());
+}

@@ -99,6 +99,11 @@ struct App {
     pictures: HashMap<PathBuf, Picture>,
     /// The window's title, as last set.
     title: String,
+    /// The menu of the last right click, while it shows: where, and what it
+    /// offers; and how many were shown (each a popup of its own, so that a
+    /// right click elsewhere shows the next one at once).
+    menu: Option<(egui::Pos2, sw_editor::Menu)>,
+    menus: u64,
 }
 
 /// The window's title: the program's name and the document's.
@@ -223,6 +228,16 @@ fn click_of(response: &egui::Response, modifiers: egui::Modifiers) -> Option<(St
     None
 }
 
+/// An item of a menu, with its key (if any): whether it was clicked.
+fn menu_item(text: &mut Text, ui: &mut egui::Ui, label: &str, key: Option<&str>) -> bool {
+    let ctx = ui.ctx().clone();
+    let mut button = egui::Button::new(text.atom(&ctx, label, Look::new(palette::FOREGROUND)));
+    if let Some(key) = key {
+        button = button.shortcut_text(text.atom(&ctx, key, Look::new(palette::COMMENT)));
+    }
+    ui.add(button).clicked()
+}
+
 fn rgba(c: Color32) -> [u8; 4] {
     c.to_srgba_unmultiplied()
 }
@@ -238,6 +253,10 @@ impl App {
                 m.surrender_focus(id);
             }
         });
+        // While a menu shows, keys are its own (Escape closes it).
+        if self.menu.is_some() {
+            return;
+        }
         let events = ctx.input(|i| i.events.clone());
         // Pasting inserts what the system's clipboard has.
         for ev in &events {
@@ -434,6 +453,20 @@ impl App {
             let (rect, response) = ui.allocate_exact_size(Vec2::new(width.max(size.x), size.y.ceil()), Sense::click_and_drag());
             let origin = pos2(snap(rect.min.x + pad + indent), snap(rect.min.y + pad + above));
             placed.push((rect, origin));
+            // Where its pictures are: in the middle of the column, one under
+            // the other (one whose file does not read, a line across it).
+            let mut y = rect.min.y + pad;
+            let picture_rects: Vec<Rect> = pictures
+                .iter()
+                .map(|(id, size, ..)| {
+                    let r = match id {
+                        Some(_) => Rect::from_min_size(pos2(snap(rect.center().x - size.x / 2.0), snap(y)), *size),
+                        None => Rect::from_min_size(pos2(rect.min.x + pad + indent, y), Vec2::new(rect.width() - 2.0 * pad - indent, size.y)),
+                    };
+                    y += size.y.ceil() + IMAGE_SPACE;
+                    r
+                })
+                .collect();
             if response.drag_started_by(egui::PointerButton::Primary)
                 && let Some(p) = response.interact_pointer_pos()
             {
@@ -498,26 +531,23 @@ impl App {
                 }
             }
             if ui.is_rect_visible(rect) {
-                // The images, in the middle of the column, one under the other.
-                let mut y = rect.min.y + pad;
-                for (id, size, src, tags) in &pictures {
+                // The images.
+                for ((id, _, src, tags), r) in pictures.iter().zip(&picture_rects) {
                     match id {
                         Some(id) => {
-                            let r = Rect::from_min_size(pos2(snap(rect.center().x - size.x / 2.0), snap(y)), *size);
-                            painter.image(*id, r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                            painter.image(*id, *r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
                         }
                         None => {
                             let look = Look::new(palette::COMMENT);
-                            self.text.paint_at(painter, pos2(rect.min.x + pad + indent, y), Align2::LEFT_TOP, &[(&format!("no image {src}"), look)]);
+                            self.text.paint_at(painter, r.min, Align2::LEFT_TOP, &[(&format!("no image {src}"), look)]);
                         }
                     }
                     // Its tags, on the right, as a title's.
                     let shown = sw_doc::tags::shown(&tags.get());
                     if !shown.is_empty() {
                         let look = Look::new(palette::COMMENT).mono().points(theme::LABEL_POINTS);
-                        self.text.paint_at(painter, pos2(rect.max.x - pad, y), Align2::RIGHT_TOP, &[(&shown, look)]);
+                        self.text.paint_at(painter, pos2(rect.max.x - pad, r.min.y), Align2::RIGHT_TOP, &[(&shown, look)]);
                     }
-                    y += size.y.ceil() + IMAGE_SPACE;
                 }
                 for bg in &layout.backgrounds {
                     let [x0, y0, x1, y1] = bg.rect;
@@ -577,7 +607,8 @@ impl App {
                 && let Some(p) = response.interact_pointer_pos()
             {
                 let local = (p - origin) * ppp;
-                clicked = Some((name, count, i, layout.hit(local.x, local.y)));
+                let picture = picture_rects.iter().position(|r| r.contains(p));
+                clicked = Some((name, count, i, layout.hit(local.x, local.y), picture, p));
             }
             ui.add_space(space);
             layouts.push(layout);
@@ -615,11 +646,18 @@ impl App {
             self.editor.drag(&name, from, to, &layout);
             return;
         }
-        if let Some((name, count, b, d)) = clicked {
-            self.editor.pointer(&name, count, b, d, &layout);
+        // Where a right click shows its menu.
+        let mut menu_at = None;
+        if let Some((name, count, b, d, picture, p)) = clicked {
+            menu_at = Some(p);
+            // A picture is its image's (to a right click).
+            if !picture.is_some_and(|k| self.editor.pointer_image(&name, b, k, &layout)) {
+                self.editor.pointer(&name, count, b, d, &layout);
+            }
         } else if let Some((name, count)) = click_of(&outside, modifiers)
             && let Some(p) = outside.interact_pointer_pos()
         {
+            menu_at = Some(p);
             let rects: Vec<Rect> = placed.iter().map(|(r, _)| *r).collect();
             match landing(&rects, p) {
                 Landing::Block(i) => {
@@ -634,6 +672,12 @@ impl App {
                     self.editor.pointer_outside(&name, count, &layout);
                 }
             }
+        }
+        if let Some(menu) = self.editor.menu.take()
+            && let Some(at) = menu_at.or_else(|| ui.ctx().pointer_latest_pos())
+        {
+            self.menu = Some((at, menu));
+            self.menus += 1;
         }
     }
 }
@@ -729,11 +773,7 @@ impl App {
                                 ui.separator();
                                 continue;
                             }
-                            let mut button = egui::Button::new(text.atom(&ctx, label, Look::new(palette::FOREGROUND)));
-                            if let Some(key) = command_key(name) {
-                                button = button.shortcut_text(text.atom(&ctx, key, Look::new(palette::COMMENT)));
-                            }
-                            if ui.add(button).clicked() {
+                            if menu_item(text, ui, label, command_key(name)) {
                                 chosen = command(name);
                             }
                         }
@@ -742,8 +782,53 @@ impl App {
             });
         });
         if let Some(action) = chosen {
-            self.editor.run(&action, &GuiLayout { layouts: &self.layouts });
+            self.chosen(&ctx, &action);
         }
+    }
+
+    /// The menu of the last right click, where it was, until an item is
+    /// chosen or it is closed (a click elsewhere, Escape).
+    fn context_menu(&mut self, ctx: &egui::Context) {
+        let Some((at, menu)) = &self.menu else { return };
+        let mut open = true;
+        let mut chosen = None;
+        let text = &mut self.text;
+        egui::Popup::new(egui::Id::unique(("context-menu", self.menus)), ctx.clone(), *at, egui::LayerId::background())
+            .kind(egui::PopupKind::Menu)
+            .layout(egui::Layout::top_down_justified(egui::Align::Min))
+            .style(egui::containers::menu::menu_style)
+            .open_bool(&mut open)
+            .show(|ui| {
+                // Items are things to click: a little taller than a line.
+                ui.spacing_mut().interact_size.y = theme::MENU_ITEM_HEIGHT;
+                for (i, group) in menu.iter().enumerate() {
+                    if i > 0 {
+                        ui.separator();
+                    }
+                    for item in group {
+                        if menu_item(text, ui, item.label, item.key) {
+                            chosen = Some(item.action.clone());
+                        }
+                    }
+                }
+            });
+        if !open || chosen.is_some() {
+            self.menu = None;
+        }
+        if let Some(action) = chosen {
+            self.chosen(ctx, &action);
+        }
+    }
+
+    /// Runs the action of an item chosen from a menu. Pasting pastes what
+    /// the system's clipboard has: the window asks for it, and it comes as
+    /// typed (see `handle_input`).
+    fn chosen(&mut self, ctx: &egui::Context, action: &Action) {
+        if *action == Action::Paste {
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+            return;
+        }
+        self.editor.run(action, &GuiLayout { layouts: &self.layouts });
     }
 }
 
@@ -871,6 +956,7 @@ impl App {
             });
         });
 
+        self.context_menu(&ctx);
         self.text.end_frame(&ctx);
         if std::mem::take(&mut self.editor.copied) {
             ctx.copy_text(self.editor.clipboard.clone());
@@ -890,8 +976,12 @@ impl App {
             self.indexed = Instant::now();
         }
         let source = &self.editor.doc.text;
+        // Links to its places, from other documents (from itself, without a file).
+        let me = self.editor.name.as_ref().map(|_| self.editor.short_name());
         let text = &mut self.text;
         let mut go = None;
+        // Its items are things to click, in a menu.
+        let tall = |ui: &mut egui::Ui| ui.spacing_mut().interact_size.y = theme::MENU_ITEM_HEIGHT;
         let heading = |text: &mut Text, ui: &mut egui::Ui, s: &str| {
             ui.add_space(8.0);
             text.label(ui, &[(s, Look::new(palette::YELLOW))]);
@@ -909,18 +999,39 @@ impl App {
                 for h in &outline {
                     ui.horizontal(|ui| {
                         ui.add_space(12.0 * (h.level.saturating_sub(1)) as f32);
-                        if text.link(ui, &h.text).clicked() {
-                            go = Some(format!("#{}", h.slug));
+                        let title = text.link(ui, &h.text);
+                        if title.clicked() {
+                            go = Some(Action::Goto(format!("#{}", h.slug)));
                         }
+                        title.context_menu(|ui| {
+                            tall(ui);
+                            if menu_item(text, ui, "Go to Title", None) {
+                                go = Some(Action::Goto(format!("#{}", h.slug)));
+                            }
+                            if menu_item(text, ui, "Copy Link to Title", None) {
+                                let target = docs::Target { doc: me.clone(), loc: docs::Location::Anchor(h.slug.clone()) };
+                                go = Some(Action::CopyText(target.to_string()));
+                            }
+                        });
                     });
                 }
                 let tasks: Vec<_> = semantics::tasks(source).into_iter().filter(|t| !t.done).collect();
                 if !tasks.is_empty() {
                     heading(text, ui, "To do");
                     for t in &tasks {
-                        if text.link(ui, &format!("\u{2610} {}", t.text)).clicked() {
-                            go = Some(format!("@{}", t.line));
+                        let task = text.link(ui, &format!("\u{2610} {}", t.text));
+                        if task.clicked() {
+                            go = Some(Action::Goto(format!("@{}", t.line)));
                         }
+                        task.context_menu(|ui| {
+                            tall(ui);
+                            if menu_item(text, ui, "Go to Task", None) {
+                                go = Some(Action::Goto(format!("@{}", t.line)));
+                            }
+                            if menu_item(text, ui, "Check", None) {
+                                go = Some(Action::ToggleCheck(Some(t.offset)));
+                            }
+                        });
                     }
                 }
                 if let Some(path) = self.editor.name.clone() {
@@ -932,7 +1043,7 @@ impl App {
                     for (entry, link) in back {
                         let target = if path_is_name(&entry.name) { entry.name.clone() } else { entry.path.display().to_string() };
                         if text.link(ui, &format!("{} \u{2014} {}", entry.name, link.text)).clicked() {
-                            go = Some(format!("{target}@{}", link.line));
+                            go = Some(Action::Goto(format!("{target}@{}", link.line)));
                         }
                     }
                     let broken: Vec<_> = semantics::links(source).into_iter().filter_map(|l| self.index.check(&path, &l).map(|b| (l, b))).collect();
@@ -940,16 +1051,16 @@ impl App {
                         heading(text, ui, "Leading nowhere");
                         for (l, why) in broken {
                             if text.link(ui, &format!("{} \u{2192} {} ({why})", l.text, l.target)).clicked() {
-                                go = Some(format!("@{}", l.line));
+                                go = Some(Action::Goto(format!("@{}", l.line)));
                             }
                         }
                     }
                 }
             });
         });
-        if let Some(target) = go {
+        if let Some(action) = go {
             let layout = GuiLayout { layouts: &self.layouts };
-            self.editor.run(&Action::Goto(target), &layout);
+            self.editor.run(&action, &layout);
         }
     }
 }
@@ -1010,6 +1121,8 @@ fn window() -> eframe::Result {
                 indexed: Instant::now(),
                 pictures: HashMap::new(),
                 title,
+                menu: None,
+                menus: 0,
             }))
         }),
     )
@@ -1046,6 +1159,132 @@ mod tests {
         assert_eq!(landing(&rects, pos2(100.0, 90.0)), Landing::End);
         assert_eq!(landing(&rects, pos2(450.0, 700.0)), Landing::End);
         assert_eq!(landing(&[], pos2(300.0, 20.0)), Landing::Outside);
+    }
+
+    /// The window on a document, without a window: frames run on the input
+    /// given, a tenth of a second apart.
+    struct Headless {
+        app: App,
+        ctx: egui::Context,
+        time: f64,
+    }
+
+    impl Headless {
+        fn new(src: &str) -> Headless {
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            let fonts = FontSystem::new(theme::SANS, theme::MONO).expect("the window's fonts");
+            let app = App {
+                editor: Editor::from_source(src).unwrap(),
+                text: Text::new(fonts),
+                layouts: vec![],
+                cache: HashMap::new(),
+                last_cursor: None,
+                drag: None,
+                prompt_height: 0.0,
+                index: Index::new(&std::env::temp_dir().join(format!("sw-gui-{}", std::process::id()))),
+                indexed: Instant::now(),
+                pictures: HashMap::new(),
+                title: String::new(),
+                menu: None,
+                menus: 0,
+            };
+            let mut h = Headless { app, ctx, time: 0.0 };
+            h.frame(vec![]);
+            h
+        }
+
+        fn frame(&mut self, events: Vec<Event>) -> egui::FullOutput {
+            self.time += 0.1;
+            let screen = Rect::from_min_size(pos2(0.0, 0.0), Vec2::new(900.0, 760.0));
+            let input = egui::RawInput { screen_rect: Some(screen), time: Some(self.time), events, ..Default::default() };
+            let app = &mut self.app;
+            let mut out = self.ctx.run_ui(input, |ui| app.window(ui));
+            // Nothing is drawn.
+            out.textures_delta.clear();
+            out
+        }
+
+        /// A click of a button at a place: moving there, pressing it and
+        /// releasing it, a frame each (the last one's output).
+        fn click(&mut self, at: egui::Pos2, button: egui::PointerButton) -> egui::FullOutput {
+            self.frame(vec![Event::PointerMoved(at)]);
+            let press = |pressed| Event::PointerButton { pos: at, button, pressed, modifiers: egui::Modifiers::NONE };
+            self.frame(vec![press(true)]);
+            let out = self.frame(vec![press(false)]);
+            // Left where it was, the pointer does not hover what shows next.
+            self.frame(vec![Event::PointerGone]);
+            out
+        }
+
+        fn right_click(&mut self, at: egui::Pos2) {
+            self.click(at, egui::PointerButton::Secondary);
+        }
+
+        /// The labels of the menu showing.
+        fn labels(&self) -> Vec<&'static str> {
+            self.app.menu.as_ref().expect("a menu").1.iter().flatten().map(|i| i.label).collect()
+        }
+
+        /// Clicks the item of the menu showing that is `n`-th (from 0) of
+        /// its first group.
+        fn choose(&mut self, n: usize) -> egui::FullOutput {
+            let id = egui::Id::unique(("context-menu", self.app.menus));
+            let menu = self.ctx.memory(|m| m.area_rect(id)).expect("the menu shows");
+            let y = menu.min.y + 6.0 + theme::MENU_ITEM_HEIGHT * (n as f32 + 0.5);
+            self.click(pos2(menu.center().x, y), egui::PointerButton::Primary)
+        }
+    }
+
+    #[test]
+    fn right_clicks_show_menus_whose_items_run() {
+        let mut h = Headless::new("hello world");
+        // Below the text: at its end.
+        let below = pos2(450.0, 600.0);
+        h.right_click(below);
+        assert_eq!(h.labels(), ["Paste", "Select All", "Add Anchor…", "Copy Link Here"]);
+        // Pasting asks the window for what the system's clipboard has, which
+        // comes as typed.
+        let out = h.choose(0);
+        assert!(h.app.menu.is_none());
+        assert!(out.viewport_output.values().any(|v| v.commands.contains(&egui::ViewportCommand::RequestPaste)));
+        h.frame(vec![Event::Paste("!".into())]);
+        assert_eq!(h.app.editor.doc.body(), "hello world!");
+        h.right_click(below);
+        h.choose(1);
+        assert_eq!(h.app.editor.selected_text(), "hello world!");
+        // While it shows, keys are the menu's: Escape closes it, and typing
+        // does not reach the document.
+        h.right_click(below);
+        assert_eq!(h.labels()[..3], ["Cut", "Copy", "Paste"]);
+        h.frame(vec![Event::Text("z".into())]);
+        let escape = Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+        h.frame(vec![escape]);
+        assert!(h.app.menu.is_none());
+        assert_eq!((h.app.editor.doc.body(), h.app.editor.selected_text()), ("hello world!".to_string(), "hello world!".to_string()));
+        // A right click elsewhere, while one shows, shows its own at once:
+        // beside the column, the document's.
+        h.right_click(below);
+        h.right_click(pos2(10.0, 300.0));
+        assert!(h.app.editor.selections().is_empty());
+        assert_eq!(h.labels()[0], "New Document");
+        h.frame(vec![]);
+        assert!(h.ctx.memory(|m| m.area_rect(egui::Id::unique(("context-menu", h.app.menus)))).is_some());
+    }
+
+    #[test]
+    fn right_clicks_on_the_text_are_on_what_is_clicked() {
+        let mut h = Headless::new("<b>bold</b> words");
+        // Down the start of the column, from above the text: on the bold
+        // word, its menu (above it, nearest to it, the place before it).
+        let found = (10..60).map(|k| pos2(80.0, 4.0 * k as f32)).find(|&at| {
+            h.right_click(at);
+            let bold = h.app.menu.is_some() && h.labels().contains(&"Remove Bold");
+            h.app.menu = None;
+            bold
+        });
+        assert!(found.is_some(), "no click on the bold word");
+        assert_eq!(h.app.editor.view().blocks.len(), 1);
     }
 
     #[test]

@@ -41,6 +41,17 @@ pub(super) enum Tagged {
     Document,
 }
 
+/// The formatting `unwrap` removes (see `Editor::unwrapped`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Unwrapped {
+    /// A span, by its mark.
+    Span(usize),
+    /// The anchors at an offset.
+    Anchors(usize),
+    /// The formatting of a line, by its mark.
+    Line(usize),
+}
+
 impl Tagged {
     /// What it is, as the status bar names it.
     fn name(&self) -> &'static str {
@@ -266,7 +277,7 @@ impl Editor {
     }
 
     /// The offset of a position of the text (a place before a line is its start).
-    fn text_at(p: Pos) -> Option<At> {
+    pub(super) fn text_at(p: Pos) -> Option<At> {
         match p {
             Pos::Text(a) => Some(a),
             Pos::Before(o) | Pos::After(o) => Some(At::new(o, 0)),
@@ -595,6 +606,67 @@ impl Editor {
         self.make_span_to(path, |src| Markup::Image(src, Name::new("")), "an image is text of one line, with no formatting inside, in no other image and not in code")
     }
 
+    /// Where a span of `kind` (bold, italic, code, a link, an image) would
+    /// format the main selection, when it can: bytes `start..end` of one
+    /// line, not in code nor in a span of the same kind, nesting with the
+    /// spans around it. Code holds no other span: the bold and italic in it
+    /// go, and it holds no link, no image and no anchor.
+    pub(super) fn span_range(&self, kind: Markup) -> Option<(usize, usize)> {
+        let sel = self.selections.get(self.primary)?;
+        let (a, b) = (Editor::text_at(sel.anchor)?, Editor::text_at(sel.head)?);
+        let (start, end) = (a.offset.min(b.offset), a.offset.max(b.offset));
+        let t = &self.doc.text;
+        let same = |k: Markup| std::mem::discriminant(&k) == std::mem::discriminant(&kind);
+        let mut over = t.marks.iter().filter(|m| !m.is_line() && m.start < end && start < m.end);
+        if start == end || t.line_kind(start).is_some_and(Markup::is_code) || over.any(|m| m.kind.is_code() || same(m.kind)) {
+            return None;
+        }
+        let mut trial = t.clone();
+        if kind.is_code() {
+            let inside = |i: usize| !t.marks[i].is_line() && start <= t.marks[i].start && t.marks[i].end <= end;
+            let held = (0..t.marks.len()).filter(|&i| inside(i)).any(|i| matches!(t.marks[i].kind, Markup::Link(_) | Markup::Image(..)));
+            if held || t.anchors.iter().any(|a| start < a.offset && a.offset <= end) {
+                return None;
+            }
+            for i in (0..t.marks.len()).rev().filter(|&i| inside(i)) {
+                trial.remove_mark(i);
+            }
+        }
+        trial.wrap(start, end, kind).then_some((start, end))
+    }
+
+    /// Makes the main selection's text a span of `kind`: bold, italic or
+    /// code (see `span_range`).
+    pub(super) fn make_span(&mut self, kind: Markup) -> bool {
+        let name = match kind {
+            Markup::Bold => "bold",
+            Markup::Italic => "italic",
+            _ => "code",
+        };
+        if self.selections.get(self.primary).is_none_or(Selection::is_empty) {
+            self.status = format!("select the text to make {name}");
+            return false;
+        }
+        let Some((start, end)) = self.span_range(kind) else {
+            self.status = format!("only text of one line, not in code nor {name} already, is made {name}");
+            return false;
+        };
+        if kind.is_code() {
+            let t = &self.doc.text;
+            let inside: Vec<usize> = (0..t.marks.len()).rev().filter(|&i| !t.marks[i].is_line() && start <= t.marks[i].start && t.marks[i].end <= end).collect();
+            for i in inside {
+                self.edit_text(|t| t.remove_mark(i));
+            }
+        }
+        self.edit_text(|t| {
+            t.wrap(start, end, kind);
+            Shift::None
+        });
+        self.refresh();
+        self.normalize();
+        true
+    }
+
     /// Makes the main selection's text a span of `kind` to `target` (a link,
     /// an image); without a selection, inserts the target as the text of
     /// one. `refused`: why it could not be made.
@@ -818,22 +890,38 @@ impl Editor {
         true
     }
 
+    /// The innermost formatting around the main cursor, which `unwrap`
+    /// removes: a span, else the anchors there, else the line's.
+    pub(super) fn unwrapped(&self) -> Option<Unwrapped> {
+        let p = self.cursor()?;
+        let at = Editor::text_at(p)?;
+        let t = &self.doc.text;
+        if matches!(p, Pos::Text(_)) {
+            if let Some(i) = t.spans_at(at).into_iter().max_by_key(|&i| t.marks[i].start) {
+                return Some(Unwrapped::Span(i));
+            }
+            if t.anchors.iter().any(|a| a.offset == at.offset) {
+                return Some(Unwrapped::Anchors(at.offset));
+            }
+        }
+        t.line_mark(at.offset).map(Unwrapped::Line)
+    }
+
     /// Removes the innermost formatting around the cursor: a span, else an
     /// anchor there, else the line's (a verse in a quote stays in it).
     pub(super) fn unwrap(&mut self) -> bool {
-        let Some(p) = self.cursor() else { return false };
-        let Some(at) = Editor::text_at(p) else { return false };
-        let t = &self.doc.text;
-        let inner = if matches!(p, Pos::Text(_)) { t.spans_at(at).into_iter().max_by_key(|&i| t.marks[i].start) } else { None };
-        if let Some(i) = inner {
-            self.edit_text(|t| t.remove_mark(i));
-            return true;
+        match self.unwrapped() {
+            Some(Unwrapped::Span(i)) => {
+                self.edit_text(|t| t.remove_mark(i));
+            }
+            Some(Unwrapped::Anchors(o)) => {
+                self.doc.text.remove_anchors_at(o);
+            }
+            Some(Unwrapped::Line(i)) => {
+                self.edit_text(|t| t.unwrap_line(i));
+            }
+            None => return false,
         }
-        if matches!(p, Pos::Text(_)) && self.doc.text.remove_anchors_at(at.offset) {
-            return true;
-        }
-        let Some(i) = self.doc.text.line_mark(at.offset) else { return false };
-        self.edit_text(|t| t.unwrap_line(i));
         true
     }
 

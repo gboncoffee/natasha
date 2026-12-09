@@ -189,9 +189,32 @@ answers.
 The menu bar at the top of the window (File, Edit, Format, Go, View) has
 the commands of the keys, each shown with its key.
 
+A right click shows a menu of what can be done with what it is on
+(`sw_editor::Editor::menu`), each item with its key, if any:
+
+* on a link: follow it (open it in the browser, a URL), copy where it goes;
+* on an image, its text or its picture: copy the path of its file, tag it;
+* on a title: copy a link to it (`notes#next-steps`), tag it;
+* in a block of code: the file it is tangled to, tag it, tangle;
+* on a task: check or uncheck it; in a verse, join the syllable with the
+  one before;
+* anywhere in the text, as well: paste, select everything, remove the
+  formatting there (saying which: `Remove Bold`, `Remove Link`,
+  `Make Plain Paragraph`…), add an anchor and copy a link to the place;
+* on the text selected (which stays selected): cut, copy and paste, and
+  make it bold, italic, code, a link or an image, as far as it can be;
+* in the markup: cut, copy, paste, select everything, close it;
+* beside the column of the text: the document's commands (new, open,
+  rename, save, tag, tangle, export, the outline and its markup, back).
+
+Elsewhere, the click places the cursor there first, inside the formatting
+of the character clicked. In the panel, a title can be linked to and a
+task checked the same way.
+
 `Alt+X` asks `Command: ` and runs a command by its name, chosen the same way:
 what the keys do (`save`, `rename`, `toggle-panel`…, each shown with its key)
-and a few that have no key (`code-block`, `anchor`, `make-image`, `single-cursor`,
+and a few that have no key (`code-block`, `anchor`, `make-bold`, `make-italic`,
+`make-code`, `make-image`, `single-cursor`,
 `delete-document`, `tangle-to`, `default-language`, `default-tangle-to`,
 `tangle-dir`, `toggle-tangle-on-save`, `tag`, `export-html`).
 
@@ -269,6 +292,12 @@ or a verse, of a run of lines after an empty one (a stanza).
   | `\quote` | alone at the start of a line | the line becomes a quote |
   | `\title`, `\h1`… `\h6` | alone at the start of a line | the line becomes a title |
   | `\item`, `\numbered`, `\check` | alone at the start of a line (indented by two spaces per level) | the line becomes a list item, numbered item or task |
+
+  Text already written is made bold, italic or code by selecting it, then
+  Bold, Italic or Code in the Format menu (or the menu of a right click;
+  `make-bold`, `make-italic`, `make-code`): text of one line, not in code
+  nor already formatted so, nesting with the formatting around it (code
+  holds no other: the bold and italic in it go).
 
 * Deleting a marker removes its formatting, keeping the text: `Backspace`
   right after an opening or closing marker, `Delete` right before one,
@@ -387,8 +416,9 @@ follows it), a double click selects the word and a triple click the line;
 a click beside the end of a line is at its end, one between two blocks on
 the nearest (it follows no link), one below the text at its end (after a
 block, when it ends with one), and one beside the column of the text leaves
-no cursor. Documents open without a cursor (an empty one can be typed into
-at once); a motion starts one.
+no cursor. A right click shows the menu of what it is on (see
+[Your documents](#your-documents)). Documents open without a cursor (an
+empty one can be typed into at once); a motion starts one.
 
 The keymap is `sw_editor::keys::binding`; key names are those of
 `sw_editor::keys::key_event_name` (a typed character is named by itself;
@@ -607,7 +637,7 @@ tagged `hidden` is in neither. Images are images in both, their texts their desc
 | Crate | Role |
 |---|---|
 | `sw-doc` | Documents: rich text (`text.rs`: a string with its formatting as ranges, places as offsets and depths among markers, edits that move places along), the markup format (`format.rs`, parsed and printed with round trip), what the text means (`semantics.rs`), the index of the documents known, those of `~/sw` and those linked to (`index.rs`), export to Markdown and HTML (`export.rs`) and of a document and those it links to as a website (`site.rs`), where documents live and how links name places (`docs.rs`), and tangling blocks of code into files (`tangle.rs`). |
-| `sw-editor` | Editing kernel independent of any GUI: the view (styled blocks plus the places of the cursor), multiple selections kept valid across edits, undo, the editing actions (`action.rs`) and the keys and clicks that run them (`keys.rs`). |
+| `sw-editor` | Editing kernel independent of any GUI: the view (styled blocks plus the places of the cursor), multiple selections kept valid across edits, undo, the editing actions (`action.rs`), the keys and clicks that run them (`keys.rs`) and the menu of a right click (`editor/menu.rs`). |
 | `sw-text` | The typographic stack, independent of any GUI: fontconfig (loaded at run time) matches fonts, finds a fallback font for every character the requested one lacks and dictates rendering options; HarfRust shapes; UAX #14 line breaking and grapheme clusters give lines and cursor positions; FreeType hints and rasterizes. |
 | `sw-gui` | The egui window: turns key presses and clicks into key names, draws the view, the selections, the pictures of images and the panel of what the document means (all text laid out by `sw-text`, `text.rs`), and provides layout for vertical motion. |
 | `sw-cli` | `sw render`, `export`, `fmt`, `outline`, `tasks`, `links`, `backlinks`, `tangle` (a library the window's program runs when given arguments, and a program of its own). |

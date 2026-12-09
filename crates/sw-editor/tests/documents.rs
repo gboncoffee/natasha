@@ -509,3 +509,30 @@ fn urls_are_links_out_of_the_software() {
     assert_eq!(e.status, "opened https://example.com/a#b");
     assert_eq!(e.short_name(), "urls");
 }
+
+#[test]
+fn links_are_followed_from_the_menu_of_a_right_click() {
+    write_doc("menu-target", "<h1>There</h1>\n");
+    let mut e = first("Go <a href=\"menu-target\">there</a> or to <a href=\"https://example.com\">a site</a>.\n");
+    let labels = |e: &Editor| -> Vec<&str> { e.menu.as_ref().unwrap().iter().flatten().map(|i| i.label).collect() };
+    let choose = |e: &mut Editor, label: &str| {
+        let item = e.menu.take().unwrap().into_iter().flatten().find(|i| i.label == label).unwrap();
+        e.run(&item.action, &NoLayout);
+    };
+    // A right click does not follow it: the menu does.
+    assert!(e.pointer("Right", 1, 0, 4, &NoLayout));
+    assert_eq!(e.depth(), 0);
+    assert!(!labels(&e).contains(&"Back"));
+    choose(&mut e, "Follow Link");
+    assert_eq!(e.short_name(), "menu-target");
+    // Outside the text, the way back.
+    assert!(e.pointer_outside("Right", 1, &NoLayout));
+    assert!(labels(&e).contains(&"Back"));
+    choose(&mut e, "Back");
+    assert_eq!(e.depth(), 0);
+    // A URL opens out of The Software.
+    let site = e.view().plain().find("a site").unwrap();
+    assert!(e.pointer("Right", 1, 0, site + 2, &NoLayout));
+    choose(&mut e, "Open in Browser");
+    assert_eq!(e.open_url.as_deref(), Some("https://example.com"));
+}

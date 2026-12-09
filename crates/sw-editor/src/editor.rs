@@ -15,7 +15,10 @@ use crate::action::{Action, Motion, PromptKind};
 use crate::fuzzy::{self, Match};
 use crate::view::{BlockKind, Pos, View, build, revealed_marks};
 
+mod menu;
 mod text;
+
+pub use menu::{Menu, MenuItem};
 
 /// A line of text asked for (`prompt`), with what it can
 /// be completed to.
@@ -251,6 +254,10 @@ pub struct Editor {
     group: Option<Group>,
     /// The panel of the outline and backlinks shows.
     pub panel: bool,
+    /// The menu of what can be done where the pointer was right clicked
+    /// (see `menu`): the host shows it there, and runs the action of the
+    /// item chosen.
+    pub menu: Option<Menu>,
 }
 
 /// What word motions cross between two places at the same spot.
@@ -296,6 +303,7 @@ impl Editor {
             redo: vec![],
             group: None,
             panel: false,
+            menu: None,
         };
         e.saved = e.content();
         // No cursor until one is placed (a click, a key); but an empty
@@ -502,8 +510,13 @@ impl Editor {
     /// for double and triple clicks. A click places the cursor (on a link,
     /// follows it; on a checklist item's box, checks it), a double click
     /// selects the word and a triple click the line; Shift+click selects up
-    /// to it, Alt+click adds a cursor.
+    /// to it, Alt+click adds a cursor. A right click shows the menu of what
+    /// can be done there (see `menu`).
     pub fn pointer(&mut self, button: &str, count: u32, block: usize, display: usize, layout: &dyn Layout) -> bool {
+        if button == "Right" {
+            let at = self.place_clicked(block, display);
+            return at.is_some() && self.right_click(at, layout);
+        }
         if button == "Left"
             && count == 1
             && let Some(action) = self.view.button_at(block, display).cloned()
@@ -526,10 +539,22 @@ impl Editor {
             ("Left", _) => Move(Motion::To(p)),
             ("Shift+Left", _) => Extend(Motion::To(p)),
             ("Alt+Left", _) => AddCursor(Motion::To(p)),
+            ("Right", _) => return self.right_click(Some(p), layout),
             _ => return false,
         };
         self.run(&action, layout);
         true
+    }
+
+    /// Delivers a click on the picture of the `image`-th image of `block`
+    /// (see `ViewBlock::images`): a right click is on the image (the menu
+    /// of what can be done with it shows). Other clicks are not delivered.
+    pub fn pointer_image(&mut self, button: &str, block: usize, image: usize, layout: &dyn Layout) -> bool {
+        if button != "Right" {
+            return false;
+        }
+        let at = self.image_place(block, image);
+        at.is_some() && self.right_click(at, layout)
     }
 
     /// Delivers a drag of the mouse with `button` held (named like clicks)
@@ -554,14 +579,19 @@ impl Editor {
             "Left" => Action::Move(Motion::To(p)),
             "Shift+Left" => Action::Extend(Motion::To(p)),
             "Alt+Left" => Action::AddCursor(Motion::To(p)),
+            "Right" => return self.right_click(Some(p), layout),
             _ => return false,
         };
         self.run(&action, layout);
         true
     }
 
-    /// Delivers a click outside the document's text: it leaves no cursor.
+    /// Delivers a click outside the document's text: it leaves no cursor
+    /// (a right click shows the menu of what can be done with the document).
     pub fn pointer_outside(&mut self, button: &str, _count: u32, layout: &dyn Layout) -> bool {
+        if button == "Right" {
+            return self.right_click(None, layout);
+        }
         if button != "Left" {
             return false;
         }
@@ -770,6 +800,12 @@ impl Editor {
             Action::DeleteDocument => return self.delete_document(),
             Action::MakeLink(target) => return self.make_link(target),
             Action::MakeImage(path) => return self.make_image(path),
+            Action::MakeSpan(kind) => return self.make_span(*kind),
+            Action::CopyText(text) => {
+                self.clipboard = text.clone();
+                self.copied = true;
+                self.status = format!("copied {text}");
+            }
             Action::MakeBlock(lang) => return self.make_block(lang),
             Action::AddAnchor(name) => return self.add_anchor(name),
             Action::LinkHere => return self.link_here(),
