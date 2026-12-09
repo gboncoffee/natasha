@@ -186,6 +186,11 @@ once, and `n`, or anything else typed, no. Its answers are offered as
 matches are, no chosen at first: `Up` and `Down` choose and `Enter`
 answers.
 
+The mouse does as well: a click on the line places its cursor there, a
+click on a match (or an answer) answers with it, the wheel over the box
+chooses among the matches, and a click anywhere else drops the question;
+while it is asked, the rest of the window takes no clicks.
+
 The menu bar at the top of the window (File, Edit, Format, Go, View) has
 the commands of the keys, each shown with its key.
 
@@ -278,7 +283,8 @@ or a verse, of a run of lines after an empty one (a stanza).
   (`Ctrl+Space` at the cursor).
 * Typing a marker is only typing it (`*` is a star): formatting is started
   by its name after a backslash, then `Tab` (a prefix of the name is enough,
-  `\bo`; `Ctrl+N` and `Ctrl+P` choose among several):
+  `\bo`; `Ctrl+N` and `Ctrl+P` choose among several, or a click on one
+  takes it):
 
   | Typed | Where | Tab gives |
   |---|---|---|

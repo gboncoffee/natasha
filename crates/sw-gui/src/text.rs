@@ -123,13 +123,19 @@ impl Text {
 
     /// A label showing `spans`.
     pub fn label(&mut self, ui: &mut Ui, spans: &[(&str, Look)]) -> Response {
+        self.laid_out_label(ui, spans).0
+    }
+
+    /// A label showing `spans`, and its layout (its top left corner at the
+    /// label's): what is where in it.
+    pub fn laid_out_label(&mut self, ui: &mut Ui, spans: &[(&str, Look)]) -> (Response, Rc<TextLayout>) {
         let ppp = ui.ctx().pixels_per_point();
         let layout = self.layout(spans, Self::wrap_width(ui), ppp);
         let (rect, response) = ui.allocate_exact_size(size(&layout, ppp), Sense::hover());
         if ui.is_rect_visible(rect) {
             ui.painter().extend(self.shapes(ui.ctx(), &layout, rect.min));
         }
-        response
+        (response, layout)
     }
 
     /// A link: `s` in the link color, underlined under the pointer.
@@ -150,23 +156,37 @@ impl Text {
         response
     }
 
-    /// Rows of text one under the other, the `selected` one on a bar as wide
-    /// as `ui` (as the widest row, unless `ui` was given a width).
-    pub fn list(&mut self, ui: &mut Ui, rows: &[Vec<(String, Look)>], selected: Option<usize>) {
-        let bar = ui.painter().add(Shape::Noop);
-        let mut bar_rows = None;
-        for (i, row) in rows.iter().enumerate() {
-            let spans: Vec<(&str, Look)> = row.iter().map(|(s, look)| (s.as_str(), *look)).collect();
-            let response = self.label(ui, &spans);
+    /// Rows of text one under the other, each a thing to click as wide as
+    /// `ui` (as the widest row, unless `ui` was given a width): the
+    /// `selected` one on a bar, the one under the pointer on a fainter one.
+    /// The row clicked, if any.
+    pub fn list(&mut self, ui: &mut Ui, rows: &[Vec<(String, Look)>], selected: Option<usize>) -> Option<usize> {
+        let bars = ui.painter().add(Shape::Noop);
+        let ys: Vec<_> = rows
+            .iter()
+            .map(|row| {
+                let spans: Vec<(&str, Look)> = row.iter().map(|(s, look)| (s.as_str(), *look)).collect();
+                self.label(ui, &spans).rect.y_range()
+            })
+            .collect();
+        // A little wider than the text, into the margin around it.
+        let x = ui.min_rect().x_range();
+        let mut shapes = vec![];
+        let mut clicked = None;
+        for (i, y) in ys.into_iter().enumerate() {
+            let bar = Rect::from_x_y_ranges(x, y).expand2(vec2(4.0, 0.0));
+            let response = ui.interact(bar, ui.scope_id().with(("row", i)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
             if selected == Some(i) {
-                bar_rows = Some(response.rect.y_range());
+                shapes.push(Shape::rect_filled(bar, 2.0, palette::SELECTION));
+            } else if response.hovered() {
+                shapes.push(Shape::rect_filled(bar, 2.0, palette::CURRENT_LINE));
+            }
+            if response.clicked() {
+                clicked = Some(i);
             }
         }
-        if let Some(y) = bar_rows {
-            // A little wider than the text, into the margin around it.
-            let rect = Rect::from_x_y_ranges(ui.min_rect().x_range(), y).expand2(vec2(4.0, 0.0));
-            ui.painter().set(bar, Shape::rect_filled(rect, 2.0, palette::SELECTION));
-        }
+        ui.painter().set(bars, Shape::Vec(shapes));
+        clicked
     }
 
     /// An atom of a widget (the title or an item of a menu) showing `s` on

@@ -536,3 +536,41 @@ fn links_are_followed_from_the_menu_of_a_right_click() {
     choose(&mut e, "Open in Browser");
     assert_eq!(e.open_url.as_deref(), Some("https://example.com"));
 }
+
+#[test]
+fn prompts_answer_the_mouse() {
+    let mut e = first("x\n");
+    keys(&mut e, &["Alt+X"]);
+    let selected = |e: &Editor| e.prompt.as_ref().unwrap().selected;
+    let n = e.prompt.as_ref().unwrap().matches.len();
+    // The wheel chooses among the matches, stopping at the first and the last.
+    assert!(e.scroll_matches(2));
+    assert_eq!(selected(&e), 2);
+    assert!(e.scroll_matches(-5));
+    assert_eq!(selected(&e), 0);
+    assert!(!e.scroll_matches(-1));
+    assert!(e.scroll_matches(1000));
+    assert_eq!(selected(&e), n - 1);
+    // A click on its text places its cursor (past it, at its end).
+    typing(&mut e, "tgpnl");
+    assert!(e.pointer_prompt("Left", 2));
+    assert_eq!(e.prompt.as_ref().unwrap().cursor, 2);
+    assert!(e.pointer_prompt("Left", 99));
+    assert_eq!(e.prompt.as_ref().unwrap().cursor, 5);
+    assert!(!e.pointer_prompt("Right", 0));
+    // A click on a match answers with it, whichever is chosen.
+    let p = e.prompt.as_ref().unwrap();
+    let panel = p.matches.iter().position(|m| m.text == "toggle-panel").unwrap();
+    assert!(!e.pointer_match("Left", p.matches.len(), &NoLayout));
+    assert!(e.pointer_match("Left", panel, &NoLayout));
+    assert!(e.panel && e.prompt.is_none());
+    // Without a question, nothing.
+    assert!(!e.pointer_match("Left", 0, &NoLayout));
+    assert!(!e.pointer_prompt("Left", 0));
+    assert!(!e.scroll_matches(1));
+    // Characters, not bytes.
+    keys(&mut e, &["Ctrl+R"]);
+    typing(&mut e, "ação");
+    assert!(e.pointer_prompt("Left", 2));
+    assert_eq!(e.prompt.as_ref().unwrap().cursor, "aç".len());
+}

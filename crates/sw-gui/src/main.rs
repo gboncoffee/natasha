@@ -104,6 +104,9 @@ struct App {
     /// right click elsewhere shows the next one at once).
     menu: Option<(egui::Pos2, sw_editor::Menu)>,
     menus: u64,
+    /// How far the wheel turned over the prompt's box, in matches, not yet
+    /// a whole one.
+    wheel: f32,
 }
 
 /// The window's title: the program's name and the document's.
@@ -152,6 +155,13 @@ fn fit(pixels: Vec2, ppp: f32, width: f32) -> Vec2 {
 }
 
 const MAX_WIDTH: f32 = 760.0;
+
+/// How many matches of the line asked for show at once.
+const SHOWN_MATCHES: usize = 8;
+
+/// How far the wheel of the mouse turns (in points, as a touchpad reports
+/// it) to choose the next match.
+const WHEEL_POINTS: f32 = 16.0;
 
 /// Space between two paragraphs (lines of text).
 const PARAGRAPH_SPACE: f32 = 8.0;
@@ -691,6 +701,7 @@ impl App {
             return;
         }
         let selected = self.editor.suggestion_index().min(suggestions.len() - 1);
+        let mut clicked = None;
         egui::Area::new(egui::Id::unique("suggestions")).fixed_pos(at).order(egui::Order::Foreground).fade_in(false).show(ctx, |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 let rows: Vec<Vec<(String, Look)>> = suggestions
@@ -701,17 +712,116 @@ impl App {
                         vec![(format!("\\{}   {}", e.name, e.kind), Look::new(color).mono())]
                     })
                     .collect();
-                self.text.list(ui, &rows, Some(selected));
+                clicked = self.text.list(ui, &rows, Some(selected));
             });
         });
+        // One clicked is taken, as `Tab` takes the one selected.
+        if let Some(i) = clicked {
+            self.editor.pointer_suggestion("Left", i, &GuiLayout { layouts: &self.layouts });
+        }
     }
 }
 
 impl App {
+    /// The line asked for, with its caret, and what it can be, in a box in
+    /// the middle of the window, over the rest of it. Its top stays where
+    /// the box centers the most it held, so the line does not move as the
+    /// matches change. A click on the line places its caret there, one on a
+    /// match answers with it, the wheel over the box chooses among them,
+    /// and a click anywhere else drops the question (as `Escape`).
+    fn prompt_box(&mut self, ctx: &egui::Context) {
+        let Some(p) = &self.editor.prompt else {
+            self.prompt_height = 0.0;
+            self.wheel = 0.0;
+            return;
+        };
+        let text = &mut self.text;
+        let window = ctx.content_rect();
+        let width = theme::PROMPT_WIDTH.min(window.width() - 32.0);
+        let top = window.center().y - self.prompt_height / 2.0;
+        let ppp = ctx.pixels_per_point();
+        let modifiers = ctx.input(|i| i.modifiers);
+        let id = egui::Id::unique("prompt");
+        let area = egui::Area::new(id)
+            .kind(egui::UiKind::Modal)
+            .sense(Sense::hover())
+            .interactable(true)
+            .order(egui::Order::Foreground)
+            .fade_in(false)
+            .pivot(Align2::CENTER_TOP)
+            .fixed_pos(pos2(window.center().x, top));
+        // The character of the line clicked, and the match.
+        let mut placed = None;
+        let mut chosen = None;
+        let shown = egui::Modal::new(id).area(area).backdrop_color(Color32::TRANSPARENT).show(ctx, |ui| {
+            ui.set_width(width);
+            let (before, after) = p.text.split_at(p.cursor);
+            let line = format!("{before}\u{258F}{after}");
+            let question = p.question();
+            let (label, layout) = text.laid_out_label(ui, &[(question, Look::new(palette::YELLOW)), (&line, Look::new(palette::FOREGROUND).mono())]);
+            // The whole row of the line is a place to click.
+            let row = Rect::from_x_y_ranges(ui.max_rect().x_range(), label.rect.y_range());
+            let row = ui.interact(row, id.with("line"), Sense::click()).on_hover_cursor(egui::CursorIcon::Text);
+            if let Some((name, _)) = click_of(&row, modifiers)
+                && let Some(at) = row.interact_pointer_pos()
+            {
+                // The characters laid out are the question's, the text's
+                // before the caret, the caret's and the text's after it.
+                let local = (at - label.rect.min) * ppp;
+                let i = layout.hit(local.x, local.y).saturating_sub(question.chars().count());
+                let caret = before.chars().count();
+                placed = Some((name, if i > caret { i - 1 } else { i }));
+            }
+            if !p.matches.is_empty() {
+                ui.separator();
+                chosen = Self::matches(text, ui, p);
+            }
+        });
+        // A box taller than before (first shown, or holding more) is laid
+        // out again at once, so it never shows misplaced.
+        let height = shown.response.rect.height();
+        if height > self.prompt_height {
+            self.prompt_height = height;
+            ctx.request_discard("the prompt's box grew");
+        }
+        let layout = GuiLayout { layouts: &self.layouts };
+        let backdrop = &shown.backdrop_response;
+        if backdrop.clicked() || backdrop.secondary_clicked() || backdrop.middle_clicked() {
+            self.editor.run(&Action::Cancel, &layout);
+        } else if let Some(i) = chosen {
+            self.editor.pointer_match("Left", i, &layout);
+        } else if let Some((name, i)) = placed {
+            self.editor.pointer_prompt(&name, i);
+        }
+        // Over the box, each turn of the wheel chooses the next match (the
+        // one before, turned up).
+        if ctx.pointer_hover_pos().is_some_and(|at| shown.response.rect.contains(at)) {
+            self.wheel += ctx.input(|i| {
+                i.events
+                    .iter()
+                    .map(|e| match e {
+                        Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta, .. } => delta.y,
+                        Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta, .. } => delta.y / WHEEL_POINTS,
+                        Event::MouseWheel { unit: egui::MouseWheelUnit::Page, delta, .. } => delta.y * SHOWN_MATCHES as f32,
+                        _ => 0.0,
+                    })
+                    .sum::<f32>()
+            });
+            let steps = self.wheel.trunc();
+            self.wheel -= steps;
+            if steps != 0.0 {
+                self.editor.scroll_matches(-steps as i32);
+            }
+        } else {
+            self.wheel = 0.0;
+        }
+    }
+
     /// What the line asked for can be: a few of its matches around the
-    /// selected one, the characters matched highlighted.
-    fn matches(text: &mut Text, ui: &mut egui::Ui, p: &sw_editor::Prompt) {
-        const SHOWN: usize = 8;
+    /// selected one, the characters matched highlighted. The match clicked,
+    /// if any.
+    fn matches(text: &mut Text, ui: &mut egui::Ui, p: &sw_editor::Prompt) -> Option<usize> {
+        const SHOWN: usize = SHOWN_MATCHES;
         let n = p.matches.len();
         let first = p.selected.saturating_sub(SHOWN - 1).min(n.saturating_sub(SHOWN));
         let mut rows = vec![];
@@ -748,10 +858,11 @@ impl App {
             }
             rows.push(runs);
         }
-        text.list(ui, &rows, p.selected.checked_sub(first));
+        let clicked = text.list(ui, &rows, p.selected.checked_sub(first));
         if n > SHOWN {
             text.label(ui, &[(&format!("{} of {n}", p.selected + 1), Look::new(palette::COMMENT))]);
         }
+        clicked.map(|i| first + i)
     }
 }
 
@@ -858,43 +969,7 @@ impl App {
         self.handle_input(&ctx);
         self.menu_bar(ui);
 
-        match &self.editor.prompt {
-            Some(p) => {
-                // The line asked for, with its caret, and what it can be, in a
-                // box in the middle of the window. Its top stays where the
-                // box centers the most it held, so the line does not move as
-                // the matches change.
-                let text = &mut self.text;
-                let window = ctx.content_rect();
-                let width = theme::PROMPT_WIDTH.min(window.width() - 32.0);
-                let top = window.center().y - self.prompt_height / 2.0;
-                let shown = egui::Area::new(egui::Id::unique("prompt"))
-                    .order(egui::Order::Foreground)
-                    .fade_in(false)
-                    .pivot(Align2::CENTER_TOP)
-                    .fixed_pos(pos2(window.center().x, top))
-                    .show(&ctx, |ui| {
-                        egui::Frame::popup(ui.style()).show(ui, |ui| {
-                            ui.set_width(width);
-                            let (before, after) = p.text.split_at(p.cursor);
-                            let line = format!("{before}\u{258F}{after}");
-                            text.label(ui, &[(p.question(), Look::new(palette::YELLOW)), (&line, Look::new(palette::FOREGROUND).mono())]);
-                            if !p.matches.is_empty() {
-                                ui.separator();
-                                Self::matches(text, ui, p);
-                            }
-                        });
-                    });
-                // A box taller than before (first shown, or holding more)
-                // is laid out again at once, so it never shows misplaced.
-                let height = shown.response.rect.height();
-                if height > self.prompt_height {
-                    self.prompt_height = height;
-                    ctx.request_discard("the prompt's box grew");
-                }
-            }
-            None => self.prompt_height = 0.0,
-        }
+        self.prompt_box(&ctx);
 
         Panel::bottom("status").show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -1123,6 +1198,7 @@ fn window() -> eframe::Result {
                 title,
                 menu: None,
                 menus: 0,
+                wheel: 0.0,
             }))
         }),
     )
@@ -1188,6 +1264,7 @@ mod tests {
                 title: String::new(),
                 menu: None,
                 menus: 0,
+                wheel: 0.0,
             };
             let mut h = Headless { app, ctx, time: 0.0 };
             h.frame(vec![]);
@@ -1285,6 +1362,57 @@ mod tests {
         });
         assert!(found.is_some(), "no click on the bold word");
         assert_eq!(h.app.editor.view().blocks.len(), 1);
+    }
+
+    #[test]
+    fn prompts_take_clicks_and_the_wheel() {
+        use egui::PointerButton::Primary;
+        let mut h = Headless::new("hello");
+        let margin = h.ctx.global_style().spacing.menu_margin;
+        // Without a cursor, a tag is the document's: no_date or hidden.
+        let ask = |h: &mut Headless| {
+            h.app.editor.run(&Action::Prompt(sw_editor::PromptKind::Tag), &sw_editor::NoLayout);
+            h.frame(vec![]);
+            h.frame(vec![]);
+            h.ctx.memory(|m| m.area_rect(egui::Id::unique("prompt"))).expect("the prompt shows")
+        };
+        let prompt = |h: &Headless| h.app.editor.prompt.clone().expect("a question");
+        let r = ask(&mut h);
+        assert!(r.width() < 900.0 && r.height() < 200.0, "{r:?}");
+        assert_eq!(prompt(&h).matches.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(), ["no_date", "hidden"]);
+        // The wheel over the box chooses the next match (turned down), and
+        // the one before, stopping at the first.
+        let wheel = |dy: f32| Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: Vec2::new(0.0, dy),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        };
+        h.frame(vec![Event::PointerMoved(r.center())]);
+        h.frame(vec![wheel(-1.0)]);
+        assert_eq!(prompt(&h).selected, 1);
+        h.frame(vec![wheel(3.0)]);
+        assert_eq!(prompt(&h).selected, 0);
+        // A click on a match answers with it.
+        h.click(pos2(r.center().x, r.max.y - margin.bottom as f32 - 3.0), Primary);
+        assert!(h.app.editor.prompt.is_none());
+        assert_eq!(h.app.editor.doc.meta("tags"), Some("hidden"));
+        // A click on the line places its caret: on the question, before
+        // what is typed; past its end, on its row, after it.
+        let r = ask(&mut h);
+        h.frame(vec![Event::Text("ab".into())]);
+        assert_eq!(prompt(&h).cursor, 2);
+        let line = r.min.y + margin.top as f32 + 4.0;
+        h.click(pos2(r.min.x + margin.left as f32 + 2.0, line), Primary);
+        assert_eq!(prompt(&h).cursor, 0);
+        h.click(pos2(r.max.x - margin.right as f32 - 2.0, line), Primary);
+        assert_eq!(prompt(&h).cursor, 2);
+        // A click anywhere else drops the question, and does nothing else.
+        h.click(pos2(450.0, 700.0), Primary);
+        assert!(h.app.editor.prompt.is_none());
+        assert!(h.app.editor.selections().is_empty());
+        assert_eq!(h.app.editor.doc.body(), "hello");
     }
 
     #[test]

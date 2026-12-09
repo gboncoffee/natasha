@@ -557,6 +557,43 @@ impl Editor {
         at.is_some() && self.right_click(at, layout)
     }
 
+    /// Delivers a click on the `i`-th match of the line asked for (see
+    /// `Prompt::matches`): it answers with it, as `Enter` with it chosen.
+    pub fn pointer_match(&mut self, button: &str, i: usize, layout: &dyn Layout) -> bool {
+        let Some(p) = self.prompt.as_mut().filter(|p| button == "Left" && i < p.matches.len()) else { return false };
+        p.selected = i;
+        self.run(&Action::Submit, layout);
+        true
+    }
+
+    /// Delivers a click on character `index` of the text of the line asked
+    /// for (its end, past it): its cursor goes there.
+    pub fn pointer_prompt(&mut self, button: &str, index: usize) -> bool {
+        let Some(p) = self.prompt.as_mut().filter(|_| button == "Left") else { return false };
+        p.cursor = p.text.char_indices().nth(index).map_or(p.text.len(), |(o, _)| o);
+        true
+    }
+
+    /// Chooses the match `steps` after the one chosen of the line asked for
+    /// (before it, when negative), stopping at the first and the last: the
+    /// wheel of the mouse turned over them. Whether the choice changed.
+    pub fn scroll_matches(&mut self, steps: i32) -> bool {
+        let Some(p) = self.prompt.as_mut().filter(|p| !p.matches.is_empty()) else { return false };
+        let to = (p.selected as i64 + steps as i64).clamp(0, p.matches.len() as i64 - 1) as usize;
+        std::mem::replace(&mut p.selected, to) != to
+    }
+
+    /// Delivers a click on the `i`-th suggestion offered at the main cursor
+    /// (see `suggestions`): it is taken, as `Tab` takes the one selected.
+    pub fn pointer_suggestion(&mut self, button: &str, i: usize, layout: &dyn Layout) -> bool {
+        if button != "Left" || i >= self.suggestions().len() {
+            return false;
+        }
+        self.suggestion = i;
+        self.run(&Action::Expand, layout);
+        true
+    }
+
     /// Delivers a drag of the mouse with `button` held (named like clicks)
     /// from character `from` to `to`, each `(block, display)`: it selects.
     pub fn drag(&mut self, button: &str, from: (usize, usize), to: (usize, usize), layout: &dyn Layout) -> bool {

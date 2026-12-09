@@ -1308,3 +1308,15 @@ fn right_clicks_outside_the_text_or_in_its_markup() {
     choose(&mut e, "Close Markup");
     assert!(e.source.is_none());
 }
+
+#[test]
+fn suggestions_are_taken_by_a_click() {
+    let mut e = Editor::from_source("").unwrap();
+    typing(&mut e, "\\h");
+    let names: Vec<&str> = e.suggestions().iter().map(|s| s.name).collect();
+    assert_eq!(names[..2], ["h1", "h2"]);
+    assert!(!e.pointer_suggestion("Left", names.len(), &NoLayout));
+    assert!(e.pointer_suggestion("Left", 1, &NoLayout));
+    assert!(matches!(e.view().blocks[0].kind, BlockKind::Line(Markup::Heading(2, _), _)), "{:?}", e.view().blocks[0].kind);
+    assert!(e.suggestions().is_empty());
+}
