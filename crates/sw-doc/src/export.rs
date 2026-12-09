@@ -432,10 +432,12 @@ pub fn body(t: &RichText, links: &dyn Links) -> String {
 
 /// The body of the section titled `title` (without another special section
 /// inside it), as HTML, its lists named by the paragraphs right before them
-/// directories (see `html_blocks`).
+/// directories (see `html_blocks`). A special section the section is inside
+/// of (a footer titled `<h6>` under a sidebar titled `<h1>`) leaves it
+/// whole.
 fn part(t: &RichText, title: &str, links: &dyn Links) -> Option<String> {
     let sec = semantics::section(t, title)?;
-    let others: Vec<Section> = special(t).into_iter().filter(|x| *x != sec).collect();
+    let others: Vec<Section> = special(t).into_iter().filter(|x| *x != sec && inside(x.start, &sec)).collect();
     Some(html_blocks(t, &|s| s > sec.start && s < sec.end && !others.iter().any(|x| inside(s, x)), links, true))
 }
 

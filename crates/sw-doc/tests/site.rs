@@ -237,3 +237,18 @@ fn footers_are_written_and_had_as_sidebars_are() {
     let html = export::to_html(&doc.text, "x");
     assert!(html.contains("</main>\n<footer>\n<p>foot</p>\n<button id=\"themetoggle\""), "{html}");
 }
+
+#[test]
+fn a_footer_inside_the_sidebar_is_still_the_footer() {
+    // The sidebar's section goes on to the end, holding the footer's and the
+    // icon's, titled lower: each is still its own, and out of the sidebar.
+    let doc = Document::parse(
+        "<h1>Hi</h1>\nhi\n<h1>@sidebar</h1>\n<h2>Me</h2>\n<a href=\"notes\">Notes</a>\n<h6>@footer</h6>\n© me\n<h6>@favicon</h6>\n<img src=\"i.png\"/>\n",
+    )
+    .unwrap();
+    let html = export::to_html(&doc.text, "x");
+    let footer = between(&html, "<footer>", "</footer>");
+    assert!(footer.contains("<p>© me</p>") && !footer.contains("Notes") && !footer.contains("i.png"), "{html}");
+    let sidebar = between(&html, "<nav id=\"sidebar\">", "</nav>");
+    assert!(sidebar.contains("Notes") && !sidebar.contains("©") && !sidebar.contains("i.png"), "{html}");
+}
