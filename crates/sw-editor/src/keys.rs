@@ -117,6 +117,8 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
     ("unwrap", "Ctrl+U", "remove the formatting around the cursor"),
     ("toggle-markup", "Ctrl+E", "open the document as its markup, or close it"),
     ("toggle-panel", "Ctrl+Shift+O", "show or hide the outline and backlinks"),
+    ("toggle-fold", "", "fold or unfold the title, list item or block of code the cursor is in"),
+    ("unfold-all", "", "unfold everything folded"),
     ("copy", "Ctrl+C", "copy"),
     ("cut", "Ctrl+X", "cut"),
     ("paste", "Ctrl+V", "paste"),
@@ -212,6 +214,9 @@ pub const MENUS: &[(&str, &[(&str, &str)])] = &[
             ("Markup", "toggle-markup"),
             ("Outline and Backlinks", "toggle-panel"),
             ("", ""),
+            ("Fold / Unfold", "toggle-fold"),
+            ("Unfold All", "unfold-all"),
+            ("", ""),
             ("Run Command…", "run-command"),
         ],
     ),
@@ -241,6 +246,8 @@ pub fn command(name: &str) -> Option<Action> {
         "tangle-dir" => Some(Action::Prompt(PromptKind::TangleDir)),
         "toggle-tangle-on-save" => Some(Action::ToggleTangleOnSave),
         "export-html" => Some(Action::Prompt(PromptKind::Export)),
+        "toggle-fold" => Some(Action::ToggleFold(None)),
+        "unfold-all" => Some(Action::UnfoldAll),
         n => COMMANDS.iter().find(|(c, k, _)| *c == n && !k.is_empty()).and_then(|(_, k, _)| key(k)),
     }
 }

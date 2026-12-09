@@ -15,6 +15,7 @@ use crate::action::{Action, Motion, PromptKind};
 use crate::fuzzy::{self, Match};
 use crate::view::{BlockKind, Pos, View, build, revealed_marks};
 
+mod fold;
 mod menu;
 mod text;
 
@@ -663,6 +664,8 @@ impl Editor {
         if self.source.is_none() {
             self.prune_empty_spans();
         }
+        // No cursor where nothing shows (gone there by a link).
+        self.reveal_cursors();
         if !typing {
             self.close_group();
         }
@@ -740,9 +743,13 @@ impl Editor {
                 self.refresh();
             }),
             Action::Either(a, b) => return self.exec(a, layout) || self.exec(b, layout),
-            Action::Insert(t) => self.type_text(t),
-            Action::DeleteBackward => self.delete(true),
-            Action::DeleteForward => self.delete(false),
+            Action::Insert(t) => {
+                self.unfold_for(action);
+                self.type_text(t);
+            }
+            // Reaching into what is folded, it only unfolds it.
+            Action::DeleteBackward | Action::DeleteForward if self.unfold_for(action) => {}
+            Action::DeleteBackward | Action::DeleteForward => self.delete(*action == Action::DeleteBackward),
             Action::Move(m) => self.motion(*m, MotionKind::Move, layout),
             Action::Extend(m) => self.motion(*m, MotionKind::Extend, layout),
             Action::AddCursor(m) => self.motion(*m, MotionKind::Add, layout),
@@ -847,6 +854,8 @@ impl Editor {
             Action::AddAnchor(name) => return self.add_anchor(name),
             Action::LinkHere => return self.link_here(),
             Action::ToggleCheck(at) => return self.toggle_check(*at),
+            Action::ToggleFold(at) => return self.toggle_fold(*at),
+            Action::UnfoldAll => return self.unfold_all(),
             Action::TogglePanel => self.panel = !self.panel,
             Action::Tangle => return self.tangle(),
             Action::Export(dir) => return self.export(dir),
@@ -900,6 +909,7 @@ impl Editor {
                 if self.clipboard.is_empty() {
                     return false;
                 }
+                self.unfold_for(action);
                 let t = self.clipboard.clone();
                 self.insert(&t);
             }

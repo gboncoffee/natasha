@@ -138,7 +138,10 @@ impl Editor {
         vec![
             vec![run("New Document", "new-document"), run("Open…", "open-document"), run("Rename…", "rename"), run("Save", "save")],
             [run("Tag Document…", "tag")].into_iter().chain(blocks.then(|| run("Tangle", "tangle"))).chain([run("Export HTML…", "export-html")]).collect(),
-            vec![run(panel, "toggle-panel"), run("Edit Markup", "toggle-markup")],
+            [run(panel, "toggle-panel"), run("Edit Markup", "toggle-markup")]
+                .into_iter()
+                .chain(self.doc.text.marks.iter().any(|m| m.folded).then(|| run("Unfold All", "unfold-all")))
+                .collect(),
             (self.depth() > 0 || !self.jumps.is_empty()).then(|| run("Back", "return")).into_iter().collect(),
         ]
     }
@@ -192,6 +195,18 @@ impl Editor {
                 thing.push(run("Join Syllables", "join-syllables"));
             }
             _ => {}
+        }
+        // What it is in, folded or not: its section, its nested items, its block.
+        if let Some(f) = offset.and_then(|o| self.fold_at(o)) {
+            let label = match (t.line_kind(f.line), f.folded) {
+                (Some(Markup::Heading(..)), false) => "Fold Section",
+                (Some(Markup::Heading(..)), true) => "Unfold Section",
+                (Some(Markup::Pre { .. }), false) => "Fold Block",
+                (Some(Markup::Pre { .. }), true) => "Unfold Block",
+                (_, false) => "Fold Nested Items",
+                (_, true) => "Unfold Nested Items",
+            };
+            thing.push(run(label, "toggle-fold"));
         }
         let mut format = vec![];
         if let Some(label) = self.unwrap_label() {

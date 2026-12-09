@@ -96,6 +96,10 @@ ls -la | grep "<sw>"
   `<pre tags="raw">`, `<img src="me.png" tags="favicon hidden"/>`, several
   separated by spaces); the document's are in its metadata
   (`<meta tags="no_date"/>`). See [Tags](#tags).
+* A title, a list item or a block of code **folded** has `folded` on its
+  tag (`<h2 folded>`, `<li folded>`, `<pre lang="sh" folded>`): what it
+  holds is hidden in the editor (see [Folding](#folding)), and shown
+  anywhere else.
 
 A document is one text: a string, with its formatting as ranges over it
 (`sw_doc::text`). A block of code is a run of lines formatted as code in the
@@ -219,7 +223,7 @@ task checked the same way.
 `Alt+X` asks `Command: ` and runs a command by its name, chosen the same way:
 what the keys do (`save`, `rename`, `toggle-panel`…, each shown with its key)
 and a few that have no key (`code-block`, `anchor`, `make-bold`, `make-italic`,
-`make-code`, `make-image`, `single-cursor`,
+`make-code`, `make-image`, `toggle-fold`, `unfold-all`, `single-cursor`,
 `delete-document`, `tangle-to`, `default-language`, `default-tangle-to`,
 `tangle-dir`, `toggle-tangle-on-save`, `tag`, `export-html`).
 
@@ -318,6 +322,10 @@ or a verse, of a run of lines after an empty one (a stanza).
   empty), and in an empty item ends the list; in a title it goes on in a
   paragraph, and in a span it closes the span and opens it again in the new
   paragraph.
+* A title holds its section (the lines after it, up to the next title of
+  its level or a higher one), a list item the items nested in it, and a
+  block of code its lines after the first: they can be **folded**, see
+  [Folding](#folding).
 * Code is verbatim: no formatting starts inside it, and `Tab` inserts spaces.
   `Enter` in a block of code always goes on in the block, empty lines too.
   `Backspace` at the start of a line of code joins it with the line before,
@@ -380,6 +388,31 @@ or a verse, of a run of lines after an empty one (a stanza).
 * There can be several cursors, each possibly selecting text; typing,
   deleting and moving apply to all of them. An action undoes as one step,
   and so does typing until the cursor moves; undo brings the cursors back.
+
+### Folding
+
+A line holding others (`sw_doc::folds`) can be folded: a title its
+section, a list item its nested items, a block of code its lines but the
+first. Folded, what it holds is hidden, an ellipsis after the line (`…`,
+which unfolds it when clicked). A triangle on the left of the line (of
+its bullet, number or box) folds or unfolds it: pointing right while it is
+folded, and down, while the pointer is on the line, when it is not.
+`toggle-fold` (View, Fold / Unfold, or the menu of a right click: Fold
+Section, Fold Nested Items, Fold Block) unfolds the line of the cursor,
+folded, or else folds the innermost one holding it; `unfold-all` unfolds
+everything.
+
+Whether a line is folded is the document's: it is written in it
+(`<h2 folded>`), so the document opens as it was left, and folding or
+unfolding is an edit (undone as one, saved as one). Its export, its
+Markdown and its tangled code have it all.
+
+No cursor is where nothing shows: folding moves the cursors in what is
+hidden to the end of the line folded, and going to a place in it (a link,
+the outline) unfolds it. An edit reaching into it unfolds it too: `Enter`
+(or text with line breaks) on a folded line unfolds it, then breaks the
+line, and `Delete` at its end (or `Backspace` at the start of the line
+after what it holds) only unfolds it, what it would join showing first.
 
 ### Keys and the mouse
 
@@ -642,7 +675,7 @@ tagged `hidden` is in neither. Images are images in both, their texts their desc
 
 | Crate | Role |
 |---|---|
-| `sw-doc` | Documents: rich text (`text.rs`: a string with its formatting as ranges, places as offsets and depths among markers, edits that move places along), the markup format (`format.rs`, parsed and printed with round trip), what the text means (`semantics.rs`), the index of the documents known, those of `~/sw` and those linked to (`index.rs`), export to Markdown and HTML (`export.rs`) and of a document and those it links to as a website (`site.rs`), where documents live and how links name places (`docs.rs`), and tangling blocks of code into files (`tangle.rs`). |
+| `sw-doc` | Documents: rich text (`text.rs`: a string with its formatting as ranges, places as offsets and depths among markers, edits that move places along), the markup format (`format.rs`, parsed and printed with round trip), what the text means (`semantics.rs`), what its lines hold and fold (`folds.rs`), the index of the documents known, those of `~/sw` and those linked to (`index.rs`), export to Markdown and HTML (`export.rs`) and of a document and those it links to as a website (`site.rs`), where documents live and how links name places (`docs.rs`), and tangling blocks of code into files (`tangle.rs`). |
 | `sw-editor` | Editing kernel independent of any GUI: the view (styled blocks plus the places of the cursor), multiple selections kept valid across edits, undo, the editing actions (`action.rs`), the keys and clicks that run them (`keys.rs`) and the menu of a right click (`editor/menu.rs`). |
 | `sw-text` | The typographic stack, independent of any GUI: fontconfig (loaded at run time) matches fonts, finds a fallback font for every character the requested one lacks and dictates rendering options; HarfRust shapes; UAX #14 line breaking and grapheme clusters give lines and cursor positions; FreeType hints and rasterizes. |
 | `sw-gui` | The egui window: turns key presses and clicks into key names, draws the view, the selections, the pictures of images and the panel of what the document means (all text laid out by `sw-text`, `text.rs`), and provides layout for vertical motion. |

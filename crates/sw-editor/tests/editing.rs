@@ -1207,14 +1207,14 @@ fn right_clicks_offer_what_can_be_done_with_what_is_clicked() {
     // On a title: a link to it, its tags.
     let mut e = editor(src);
     assert!(e.pointer("Right", 1, 1, 2, &NoLayout));
-    assert_eq!(menu(&e)[0], ["Copy Link to Title", "Tag Title…"]);
+    assert_eq!(menu(&e)[0], ["Copy Link to Title", "Tag Title…", "Fold Section"]);
     assert_eq!(menu(&e)[2], ["Make Plain Paragraph", "Add Anchor…"]);
     choose(&mut e, "Copy Link to Title");
     assert_eq!(e.clipboard, "#a-title");
     // On a checklist item: checking it.
     let mut e = editor(src);
     assert!(e.pointer("Right", 1, 2, at(&e, 2, "task"), &NoLayout));
-    assert_eq!(menu(&e)[0], ["Check"]);
+    assert_eq!(menu(&e)[0], ["Check", "Fold Section"]);
     choose(&mut e, "Check");
     assert!(source(&e).contains("<input type=\"checkbox\" checked/> a task"), "{}", source(&e));
     // Beside the text, between two blocks: as on the nearest, a place.
@@ -1319,4 +1319,120 @@ fn suggestions_are_taken_by_a_click() {
     assert!(e.pointer_suggestion("Left", 1, &NoLayout));
     assert!(matches!(e.view().blocks[0].kind, BlockKind::Line(Markup::Heading(2, _), _)), "{:?}", e.view().blocks[0].kind);
     assert!(e.suggestions().is_empty());
+}
+
+#[test]
+fn titles_list_items_and_blocks_of_code_fold() {
+    let src = "<h1>Notes</h1>\nintro\n<h2>Plan</h2>\nfirst\n<ul>\n<li>a\n  <ul>\n  <li>b</li>\n  </ul>\n</li>\n</ul>\n<pre lang=\"sh\">\nls\npwd\n</pre>\n<h2>Done</h2>\nend";
+    let mut e = editor(src);
+    let plain = |e: &Editor| e.view().plain();
+    // A line holding others has a button; one holding nothing, none.
+    let fold = |e: &Editor, text: &str| e.view().blocks.iter().find(|b| b.text().contains(text)).and_then(|b| b.fold.clone());
+    assert!(fold(&e, "Plan").is_some_and(|f| !f.folded));
+    assert!(fold(&e, "\u{2022} b").is_none() && fold(&e, "first").is_none());
+    // Folding a section from inside it: its title shows, an ellipsis after it.
+    e.run(&Action::Move(Motion::To(Pos::Text(At::new(src_offset(&e, "first") + 2, 0)))), &NoLayout);
+    e.run(&Action::ToggleFold(None), &NoLayout);
+    // (The cursor on it, its marker shows.)
+    assert_eq!(plain(&e), "Notes\nintro\n#2 Plan \u{2026}\nDone\nend");
+    assert!(source(&e).contains("<h2 folded>Plan</h2>"), "{}", source(&e));
+    // The cursor went to the end of the title; Down passes what is hidden.
+    let plan_end = src_offset(&e, "Plan") + 4;
+    assert_eq!(e.cursor(), Some(Pos::Text(At::new(plan_end, 0))));
+    keys(&mut e, &["Down"]);
+    assert_eq!(e.cursor(), Some(Pos::Text(At::new(src_offset(&e, "Done") + 4, 0))));
+    // It is undone as an edit, and done again.
+    keys(&mut e, &["Ctrl+Z"]);
+    assert!(plain(&e).contains("first"));
+    keys(&mut e, &["Ctrl+Y"]);
+    assert!(!plain(&e).contains("first"));
+    // Clicking the ellipsis unfolds it.
+    let block = e.view().blocks.iter().position(|b| b.text().starts_with("#2 Plan")).unwrap();
+    assert!(e.pointer("Left", 1, block, "#2 Plan ".chars().count(), &NoLayout));
+    assert!(plain(&e).contains("first"));
+    // A list item folds its nested items; a block of code, its lines but the first.
+    let a = src_offset(&e, "a\nb");
+    e.run(&Action::ToggleFold(Some(a)), &NoLayout);
+    let ls = src_offset(&e, "ls");
+    e.run(&Action::ToggleFold(Some(ls)), &NoLayout);
+    assert!(plain(&e).contains("\u{2022} a \u{2026}\nls \u{2026}\nDone"), "{}", plain(&e));
+    // Read again, the document is as it was left, and unfolds whole.
+    let mut e = editor(&source(&e));
+    assert!(plain(&e).contains("\u{2022} a \u{2026}\nls \u{2026}\nDone"), "{}", plain(&e));
+    assert!(source(&e).contains("<li folded>a") && source(&e).contains("<pre lang=\"sh\" folded>"), "{}", source(&e));
+    assert!(e.run_command("unfold-all"));
+    assert_eq!(source(&e), src);
+    assert!(!e.run_command("unfold-all"));
+    assert_eq!(e.status, "nothing folded");
+}
+
+#[test]
+fn what_is_folded_opens_when_reached() {
+    let src = "<h2>Plan</h2>\nfirst <a id=\"spot\"></a>step\n<h2>Done</h2>\nend";
+    let folded = || {
+        let mut e = editor(src);
+        e.run(&Action::ToggleFold(Some(0)), &NoLayout);
+        assert_eq!(e.view().plain(), "#2 Plan \u{2026}\nDone\nend");
+        e
+    };
+    // A link to a place in it.
+    let mut e = folded();
+    e.run(&Action::Goto("#spot".into()), &NoLayout);
+    assert_eq!(e.view().plain(), "Plan\nfirst \u{2693}spot step\nDone\nend");
+    assert!(!source(&e).contains("folded"));
+    // A line broken on the title: the new line is not hidden.
+    let mut e = folded();
+    keys(&mut e, &["End", "Enter"]);
+    assert_eq!(source(&e), "<h2>Plan</h2>\n\nfirst <a id=\"spot\"></a>step\n<h2>Done</h2>\nend");
+    // Deleting the line break after the title, or the one before the next
+    // title, only unfolds it: what it would join shows first.
+    let mut e = folded();
+    keys(&mut e, &["End", "Delete"]);
+    assert_eq!(source(&e), src);
+    keys(&mut e, &["Delete"]);
+    assert!(source(&e).starts_with("<h2>Planfirst"), "{}", source(&e));
+    let mut e = editor("Plan\n<ul>\n<li folded>a\n  <ul>\n  <li>b</li>\n  </ul>\n</li>\n</ul>\nnext");
+    e.run(&Action::Move(Motion::DocEnd), &NoLayout);
+    keys(&mut e, &["Home", "Backspace"]);
+    assert!(e.view().plain().contains("b\nnext"), "{}", e.view().plain());
+    assert!(source(&e).ends_with("</ul>\nnext"));
+    // Typing on the title is only typing.
+    let mut e = folded();
+    keys(&mut e, &["End"]);
+    typing(&mut e, "s");
+    assert_eq!(e.view().plain(), "#2 Plans \u{2026}\nDone\nend");
+}
+
+#[test]
+fn right_clicks_fold_and_unfold() {
+    let mut e = editor("<h2>Plan</h2>\nfirst\n<h2>Done</h2>\nend");
+    assert!(e.pointer("Right", 1, 1, 2, &NoLayout));
+    assert!(menu(&e)[0].contains(&"Fold Section"), "{:?}", menu(&e));
+    choose(&mut e, "Fold Section");
+    assert_eq!(e.view().plain(), "#2 Plan \u{2026}\nDone\nend");
+    assert!(e.pointer("Right", 1, 0, 1, &NoLayout));
+    assert!(menu(&e)[0].contains(&"Unfold Section"));
+    assert!(e.pointer_outside("Right", 1, &NoLayout));
+    assert!(menu(&e)[2].contains(&"Unfold All"));
+    choose(&mut e, "Unfold All");
+    assert_eq!(e.view().plain(), "Plan\nfirst\nDone\nend");
+}
+
+/// The byte offset of `text` in the document's text.
+fn src_offset(e: &Editor, text: &str) -> usize {
+    e.doc.text.text.find(text).unwrap_or_else(|| panic!("no {text}"))
+}
+
+trait RunCommand {
+    fn run_command(&mut self, name: &str) -> bool;
+}
+
+impl RunCommand for Editor {
+    /// Runs a command by its name, as `Alt+X` does: whether it did anything.
+    fn run_command(&mut self, name: &str) -> bool {
+        let before = (self.doc.body(), self.status.clone());
+        self.status.clear();
+        self.run(&sw_editor::keys::command(name).expect("a command"), &NoLayout);
+        self.doc.body() != before.0 || (self.status.is_empty() && before.1.is_empty())
+    }
 }

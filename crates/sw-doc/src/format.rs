@@ -26,6 +26,10 @@
 //! - `<quote>` and `</quote>`, each alone on a line, around a quote: its
 //!   lines, paragraphs (text with spans, empty ones too) and verses.
 //!
+//! A title, a list item and a block of code can be folded: `folded` on its
+//! tag (`<h2 folded>`, `<li folded>`, `<pre lang="sh" folded>`) hides what
+//! it holds (see `folds`); a line holding nothing is not written folded.
+//!
 //! A tag that is not one of these, or a span not closed on its line, is
 //! text. A document may start with a metadata line, `<meta name="value"/>`.
 
@@ -167,11 +171,11 @@ fn is_pre_end(line: &str) -> bool {
 /// Whether a line opens a block of code, and its markup: its language and
 /// the file it is tangled to (`<pre>`, `<pre lang="rust" tangle="a.rs">`;
 /// `<pre closed>` was code shown closed).
-fn pre_start(line: &str) -> Option<Markup> {
+fn pre_start(line: &str) -> Option<(Markup, bool)> {
     let line = line.trim_end();
     let t = tag(line).filter(|t| t.is(false, "pre") && t.len == line.len())?;
     let attr = |name: &str| Name::new(t.attr(name).flatten().unwrap_or("").trim());
-    Some(Markup::Pre { lang: attr("lang"), tangle: attr("tangle"), tags: tags_of(&t) })
+    Some((Markup::Pre { lang: attr("lang"), tangle: attr("tangle"), tags: tags_of(&t) }, t.attr("folded").is_some()))
 }
 
 /// The tags of a tag's `tags` attribute (see `tags`), as written.
@@ -366,6 +370,7 @@ impl DocParser<'_> {
             if !std::mem::take(first) {
                 t.text.push('\n');
             }
+            let folded = tag.attr("folded").is_some();
             let mut kind = if ordered { Markup::Numbered { indent: depth, n } } else { Markup::Bullet { indent: depth } };
             if let Some(input) = self.tag().filter(|x| x.is(false, "input") && x.attr("type").flatten() == Some("checkbox")) {
                 self.i += input.len;
@@ -379,6 +384,7 @@ impl DocParser<'_> {
             let pieces = self.inline(&mut vec![], Stop::Item).unwrap_or_default();
             append(t, pieces);
             add_line(t, start, kind);
+            fold_line(t, start, folded);
             // Nested lists, then the end of the item.
             loop {
                 self.skip_space();
@@ -451,6 +457,13 @@ fn empty_line(t: &mut RichText, kind: Markup, pending: &mut bool) {
     *pending = true;
 }
 
+/// Folds the line starting at `start` (see `folds`), when `folded`.
+fn fold_line(t: &mut RichText, start: usize, folded: bool) {
+    if let Some(i) = t.line_mark(start) {
+        t.marks[i].folded = folded;
+    }
+}
+
 /// Adds the mark of a line (lines before spans).
 fn add_line(t: &mut RichText, start: usize, kind: Markup) {
     let at = t.marks.iter().position(|x| !x.is_line()).unwrap_or(t.marks.len());
@@ -487,7 +500,7 @@ pub fn parse(src: &str) -> Result<RichText, ParseError> {
     }
     loop {
         let end = line_end(p.i);
-        if let Some(pre) = pre_start(&src[p.i..end]) {
+        if let Some((pre, folded)) = pre_start(&src[p.i..end]) {
             let body = (end + 1).min(len);
             let mut j = body;
             let mut lines = vec![];
@@ -505,13 +518,14 @@ pub fn parse(src: &str) -> Result<RichText, ParseError> {
             if lines.is_empty() {
                 lines.push(String::new());
             }
-            for l in lines {
+            for (k, l) in lines.into_iter().enumerate() {
                 if pending {
                     t.text.push('\n');
                 }
                 let start = t.text.len();
                 t.text.push_str(&l);
                 add_line(&mut t, start, pre);
+                fold_line(&mut t, start, folded && k == 0);
                 pending = true;
             }
             if close + 1 >= len {
@@ -574,6 +588,7 @@ pub fn parse(src: &str) -> Result<RichText, ParseError> {
                         let rest = p.inline(&mut vec![], Stop::Line).unwrap_or_default();
                         append(&mut t, rest);
                         add_line(&mut t, start, Markup::Heading(level, tags_of(&tag)));
+                        fold_line(&mut t, start, tag.attr("folded").is_some());
                         done = true;
                     }
                     None => p.i = save,
@@ -698,8 +713,14 @@ fn print_inline(t: &RichText, from: usize, to: usize, out: &mut String) {
     }
 }
 
+/// ` folded` when the line starting at `start` is folded, holding others
+/// (a line holding nothing is not written folded).
+fn folded_attr(start: usize, folds: &[crate::folds::Fold]) -> &'static str {
+    if folds.iter().any(|f| f.line == start && f.folded) { " folded" } else { "" }
+}
+
 /// A list's lines (`(start, end, markup)`), as nested lists.
-fn print_list(t: &RichText, lines: &[(usize, usize, Markup)], out: &mut String) {
+fn print_list(t: &RichText, lines: &[(usize, usize, Markup)], folds: &[crate::folds::Fold], out: &mut String) {
     struct Level {
         ordered: bool,
         next: u32,
@@ -755,10 +776,11 @@ fn print_list(t: &RichText, lines: &[(usize, usize, Markup)], out: &mut String) 
         let k = depth - 1;
         let level = &mut levels[k];
         let mut row = pad(k);
+        let folded = folded_attr(start, folds);
         if ordered && n != level.next {
-            row.push_str(&format!("<li value=\"{n}\">"));
+            row.push_str(&format!("<li value=\"{n}\"{folded}>"));
         } else {
-            row.push_str("<li>");
+            row.push_str(&format!("<li{folded}>"));
         }
         level.next = n + 1;
         if let Markup::Check { done, .. } = m {
@@ -793,6 +815,7 @@ pub fn print(t: &RichText) -> String {
     let mut out = String::new();
     let lines: Vec<(usize, usize, Option<Markup>)> = t.lines().map(|(s, e)| (s, e, t.line_kind(s))).collect();
     let is_list = |m: Option<Markup>| m.is_some_and(Markup::is_list);
+    let folds = crate::folds::all(t);
     let mut k = 0;
     // The text ends with a block: its closing tag ends a line.
     let mut last_block = false;
@@ -806,7 +829,7 @@ pub fn print(t: &RichText) -> String {
             let run: Vec<(usize, usize, Markup)> =
                 lines[k..].iter().take_while(|l| is_list(l.2)).map(|&(s, e, m)| (s, e, m.expect("a list line"))).collect();
             k += run.len();
-            print_list(t, &run, &mut out);
+            print_list(t, &run, &folds, &mut out);
             continue;
         }
         match m {
@@ -818,6 +841,7 @@ pub fn print(t: &RichText) -> String {
                         out.push_str(&format!(" {name}=\"{}\"", escape_attr(&value)));
                     }
                 }
+                out.push_str(folded_attr(start, &folds));
                 out.push_str(">\n");
                 while let Some(&(s, e, Some(m))) = lines.get(k)
                     && m == pre
@@ -855,9 +879,10 @@ pub fn print(t: &RichText) -> String {
             }
             Some(Markup::Heading(l, tags)) => {
                 let tags = tags.get();
+                let folded = folded_attr(start, &folds);
                 match &*tags {
-                    "" => out.push_str(&format!("<h{l}>")),
-                    tags => out.push_str(&format!("<h{l} tags=\"{}\">", escape_attr(tags))),
+                    "" => out.push_str(&format!("<h{l}{folded}>")),
+                    tags => out.push_str(&format!("<h{l} tags=\"{}\"{folded}>", escape_attr(tags))),
                 }
                 print_inline(t, start, end, &mut out);
                 out.push_str(&format!("</h{l}>"));

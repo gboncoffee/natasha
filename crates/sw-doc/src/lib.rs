@@ -5,6 +5,7 @@ pub mod docs;
 pub mod document;
 pub mod export;
 pub mod files;
+pub mod folds;
 pub mod format;
 pub mod index;
 pub mod markup;

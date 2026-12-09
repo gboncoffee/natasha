@@ -156,6 +156,25 @@ fn fit(pixels: Vec2, ppp: f32, width: f32) -> Vec2 {
 
 const MAX_WIDTH: f32 = 760.0;
 
+/// Width of the room on each side of the column of the text: the buttons
+/// folding its lines are on its left.
+const FOLD_GUTTER: f32 = 20.0;
+
+/// Size of a button folding a line (what is clicked), and of its triangle.
+const FOLD_BUTTON: f32 = 16.0;
+const FOLD_TRIANGLE: f32 = 7.0;
+
+/// The triangle of a button folding a line: pointing right when what it
+/// holds is folded, down when it shows.
+fn fold_triangle(center: egui::Pos2, folded: bool, color: Color32) -> Shape {
+    let h = FOLD_TRIANGLE / 2.0;
+    let points = match folded {
+        true => vec![center + Vec2::new(-h * 0.7, -h), center + Vec2::new(h * 0.8, 0.0), center + Vec2::new(-h * 0.7, h)],
+        false => vec![center + Vec2::new(-h, -h * 0.7), center + Vec2::new(h, -h * 0.7), center + Vec2::new(0.0, h * 0.8)],
+    };
+    Shape::convex_polygon(points, color, Stroke::NONE)
+}
+
 /// How many matches of the line asked for show at once.
 const SHOWN_MATCHES: usize = 8;
 
@@ -412,7 +431,7 @@ impl App {
         // Where the paths of images are relative to, and the pictures shown.
         let base = self.editor.base_dir();
         let mut shown = HashSet::new();
-        let width = ui.available_width().min(MAX_WIDTH);
+        let width = (ui.available_width() - 2.0 * FOLD_GUTTER).min(MAX_WIDTH);
         let ppp = ui.ctx().pixels_per_point();
         let cursor = self.editor.cursor_location();
         let cursor_moved = self.editor.cursor() != self.last_cursor;
@@ -424,6 +443,8 @@ impl App {
         let mut next_cache = HashMap::new();
         let mut clicked = None;
         let mut drag_started = None;
+        // The action of a button folding a line, clicked.
+        let mut fold_clicked = None;
         // Each block's rectangle and the origin of its text.
         let mut placed: Vec<(Rect, egui::Pos2)> = vec![];
         // Where the suggestions of the main cursor show: below its caret.
@@ -477,6 +498,29 @@ impl App {
                     r
                 })
                 .collect();
+            // The button folding its line (or unfolding it), on its left (of
+            // the bullet, number or box of a list item), on its first row:
+            // shown while folded, or while the pointer is on the line.
+            if let Some(fold) = &block.fold {
+                let (_, top, h) = layout.caret(0);
+                let x = match block.kind {
+                    BlockKind::Line(m, _) if m.is_list() => {
+                        let lead = block.text().chars().take_while(|c| c.is_whitespace()).count();
+                        origin.x + layout.caret(lead).0 / ppp
+                    }
+                    _ => rect.min.x,
+                };
+                let button = Rect::from_center_size(pos2(x - FOLD_GUTTER / 2.0, origin.y + (top + h / 2.0) / ppp), Vec2::splat(FOLD_BUTTON));
+                let line = Rect::from_min_max(pos2(rect.min.x - FOLD_GUTTER, rect.min.y), rect.max);
+                if fold.folded || ui.rect_contains_pointer(line) {
+                    let response = ui.interact(button, ui.scope_id().with(("fold", i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                    let color = if response.hovered() { palette::FOREGROUND } else { palette::COMMENT };
+                    ui.painter().add(fold_triangle(button.center(), fold.folded, color));
+                    if response.clicked() {
+                        fold_clicked = Some(fold.toggle.clone());
+                    }
+                }
+            }
             if response.drag_started_by(egui::PointerButton::Primary)
                 && let Some(p) = response.interact_pointer_pos()
             {
@@ -654,6 +698,10 @@ impl App {
         let layout = GuiLayout { layouts: &self.layouts };
         if let Some((name, from, to)) = dragged {
             self.editor.drag(&name, from, to, &layout);
+            return;
+        }
+        if let Some(action) = fold_clicked {
+            self.editor.run(&action, &layout);
             return;
         }
         // Where a right click shows its menu.
@@ -1413,6 +1461,35 @@ mod tests {
         assert!(h.app.editor.prompt.is_none());
         assert!(h.app.editor.selections().is_empty());
         assert_eq!(h.app.editor.doc.body(), "hello");
+    }
+
+    #[test]
+    fn buttons_beside_lines_fold_them() {
+        use egui::PointerButton::Primary;
+        let mut h = Headless::new("<h1>Title</h1>\nbody\n<h1>Next</h1>");
+        let folded = |h: &Headless| h.app.editor.doc.body().starts_with("<h1 folded>");
+        // The row of the title: the middle of where a right click is on it.
+        let on_title: Vec<f32> = (5..60)
+            .map(|k| 2.0 * k as f32)
+            .filter(|&y| {
+                h.right_click(pos2(450.0, y));
+                let on = h.app.menu.as_ref().is_some_and(|(_, m)| m.iter().flatten().any(|i| i.label == "Copy Link to Title"));
+                h.app.menu = None;
+                on
+            })
+            .collect();
+        let row = (on_title.first().expect("a right click on the title") + on_title.last().unwrap()) / 2.0;
+        // On its left, beside the column, its button folds it.
+        let at = (0..30).map(|k| pos2(20.0 + 4.0 * k as f32, row)).find(|&at| {
+            h.click(at, Primary);
+            folded(&h)
+        });
+        let at = at.expect("a button folding the title");
+        assert_eq!(h.app.editor.view().plain(), "Title \u{2026}\nNext");
+        // Folded, it shows its button still, which unfolds it.
+        h.click(at, Primary);
+        assert!(!folded(&h));
+        assert_eq!(h.app.editor.view().plain(), "Title\nbody\nNext");
     }
 
     #[test]

@@ -25,11 +25,14 @@ pub struct Mark {
     /// For an empty span: how many markers of the other spans at its offset
     /// come before its own (where it is among them).
     pub at: u8,
+    /// For a line holding others (a title, a list item, the first line of a
+    /// block of code): what it holds is hidden (see `folds`).
+    pub folded: bool,
 }
 
 impl Mark {
     pub fn span(start: usize, end: usize, kind: Markup) -> Mark {
-        Mark { start, end, kind, at: 0 }
+        Mark { start, end, kind, at: 0, folded: false }
     }
 
     pub fn is_line(&self) -> bool {
@@ -440,7 +443,7 @@ impl RichText {
         // Markers of the other spans before the place (empty ones not counted).
         let before =
             self.boundaries(at.offset).iter().take(at.depth as usize).filter(|k| self.marks[k.mark].start != self.marks[k.mark].end).count();
-        self.marks.push(Mark { start: at.offset, end: at.offset, kind, at: before as u8 });
+        self.marks.push(Mark { start: at.offset, end: at.offset, kind, at: before as u8, folded: false });
         self.sort();
         let inside = At::new(at.offset, at.depth + 1);
         (inside, Shift::Insert { at: At::new(at.offset, at.depth + 1), len: 0 })
@@ -502,13 +505,12 @@ impl RichText {
         true
     }
 
-    /// Makes the line holding an offset a line of a kind (replacing its mark).
+    /// Makes the line holding an offset a line of a kind (replacing its
+    /// mark, folded as it was).
     pub fn set_line(&mut self, offset: usize, kind: Markup) {
-        if let Some(i) = self.line_mark(offset) {
-            self.marks.remove(i);
-        }
+        let folded = self.line_mark(offset).is_some_and(|i| self.marks.remove(i).folded);
         let (s, e) = (self.line_start(offset), self.line_end(offset));
-        self.marks.push(Mark::span(s, e, kind));
+        self.marks.push(Mark { folded, ..Mark::span(s, e, kind) });
         self.sort();
     }
 

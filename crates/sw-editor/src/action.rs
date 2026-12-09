@@ -167,6 +167,12 @@ pub enum Action {
     LinkHere,
     /// Check or uncheck the checklist item at an offset (the cursor's, when `None`).
     ToggleCheck(Option<usize>),
+    /// Fold or unfold the line holding others at an offset (see
+    /// `sw_doc::folds`); the cursor's, when `None`: its line, folded, opens,
+    /// or else the innermost one holding it folds.
+    ToggleFold(Option<usize>),
+    /// Unfold every line folded.
+    UnfoldAll,
     /// Show or hide the panel of the document's outline and backlinks.
     TogglePanel,
     /// Write the blocks of code to the files they are tangled to.

@@ -9,12 +9,18 @@
 //! An image shows its picture above the text of its block, and its text
 //! (what describes it) as such.
 //!
+//! A folded title, list item or block of code shows without what it holds
+//! (see `sw_doc::folds`): an ellipsis after it, a button unfolding it. A
+//! line that holds others has a button to fold or unfold it
+//! ([`ViewBlock::fold`]).
+//!
 //! A scanned verse shows its syllables apart (a dot between them, a place
 //! for the cursor on each side of it), the letters of its stressed
 //! syllables as such (the stress itself hidden, no place for the cursor
 //! between it and its syllable) and, for each line, its count of syllables
 //! (see `sw_doc::verse`).
 
+use sw_doc::folds::{self, Fold};
 use sw_doc::semantics;
 use sw_doc::text::{At, RichText};
 use sw_doc::verse::{self, SEPARATOR, STRESS};
@@ -106,6 +112,18 @@ pub struct ViewBlock {
     /// The paths of the images of its text, in order, with their tags (see
     /// `Markup::Image`): their pictures show above it.
     pub images: Vec<(Name, Name)>,
+    /// Its line holds others (it is a title, a list item or a block of
+    /// code): whether they are folded, and what its button does.
+    pub fold: Option<Folding>,
+}
+
+/// The button folding a line, or unfolding it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Folding {
+    /// What the line holds is hidden.
+    pub folded: bool,
+    /// What clicking the button does: folds it, or unfolds it.
+    pub toggle: Action,
 }
 
 impl ViewBlock {
@@ -286,13 +304,18 @@ struct Builder<'a> {
     cursors: &'a [usize],
     /// The images of the pending pieces.
     images: Vec<(Name, Name)>,
+    /// The lines holding others, by where they start.
+    folds: std::collections::HashMap<usize, Fold>,
+    /// The fold of the pending pieces' line.
+    fold: Option<Folding>,
 }
 
 /// Builds the view of a text. With `source`, the document's markup is
 /// shown instead, as it is being edited. `reveal`: the marks whose markers
 /// show (see [`revealed_marks`]); `cursors`: the offsets of the cursors.
 pub fn build(t: &RichText, source: Option<&SourceView>, reveal: &[usize], cursors: &[usize]) -> View {
-    let mut b = Builder { view: View::default(), para: vec![], t, index: TextIndex::new(t), reveal, cursors, images: vec![] };
+    let folds = folds::all(t).into_iter().map(|f| (f.line, f)).collect();
+    let mut b = Builder { view: View::default(), para: vec![], t, index: TextIndex::new(t), reveal, cursors, images: vec![], folds, fold: None };
     match source {
         Some(src) => b.source(src),
         None => b.text(),
@@ -317,6 +340,20 @@ impl Builder<'_> {
     fn kind_after(&self, end: usize) -> Option<Markup> {
         let t = self.t;
         (end < t.text.len()).then(|| self.index.line_mark(end + 1).map(|i| t.marks[i].kind)).flatten()
+    }
+
+    /// The fold of the line starting at `start`, if it holds others: the
+    /// pending pieces' (an ellipsis after them when it is folded, a button
+    /// unfolding it).
+    fn fold(&mut self, start: usize, base: &Style) -> Option<Fold> {
+        let f = self.folds.get(&start).copied()?;
+        let toggle = Action::ToggleFold(Some(f.line));
+        if f.folded {
+            let button = Some(self.action(toggle.clone()));
+            self.marker(" \u{2026}".into(), Style { button, ..base.clone() });
+        }
+        self.fold = Some(Folding { folded: f.folded, toggle });
+        Some(f)
     }
 
     /// A marker of markup: shown, but not a place for the cursor.
@@ -351,10 +388,20 @@ impl Builder<'_> {
                             _ => (Style::default(), BlockKind::Quote),
                         };
                         let scanned = kind.is_verse();
+                        let first_line = pos;
                         loop {
                             self.line(pos, end, &base, scanned);
                             if scanned && let Some(n) = verse::count(&t.text[pos..end]) {
                                 self.para.push(Piece::Count(n));
+                            }
+                            // Its first line holds the others: folded, they
+                            // do not show.
+                            if pos == first_line
+                                && let Some(f) = self.fold(first_line, &base)
+                                && f.folded
+                            {
+                                end = f.to;
+                                break;
                             }
                             // The next line, when it is of the same block (a
                             // paragraph of a quote is one of its own).
@@ -400,7 +447,12 @@ impl Builder<'_> {
                     }
                     let base = Style { bold: matches!(m.kind, Markup::Heading(..)), ..Style::default() };
                     self.line(pos, end, &base, false);
+                    // What it holds, folded, does not show.
+                    let folded = self.fold(pos, &base).filter(|f| f.folded);
                     self.flush(BlockKind::Line(m.kind, shown));
+                    if let Some(f) = folded {
+                        end = f.to;
+                    }
                 }
                 // A line of text is a paragraph (an empty one too).
                 None => {
@@ -528,7 +580,7 @@ impl Builder<'_> {
         if len > 0 {
             self.view.stops.push(Stop { block, display: len, pos: Pos::Source(src.buffer.len()) });
         }
-        self.view.blocks.push(ViewBlock { kind: BlockKind::Source, runs: vec![Run { text: runs, style }], len, counts: vec![], images: vec![] });
+        self.view.blocks.push(ViewBlock { kind: BlockKind::Source, runs: vec![Run { text: runs, style }], len, counts: vec![], images: vec![], fold: None });
         if let Some(e) = &src.error {
             let len = e.chars().count();
             self.view.blocks.push(ViewBlock {
@@ -537,6 +589,7 @@ impl Builder<'_> {
                 len,
                 counts: vec![],
                 images: vec![],
+                fold: None,
             });
         }
     }
@@ -546,6 +599,7 @@ impl Builder<'_> {
     fn flush(&mut self, kind: BlockKind) {
         let pieces = std::mem::take(&mut self.para);
         let images = std::mem::take(&mut self.images);
+        let fold = self.fold.take();
         let block = self.view.blocks.len();
         let mut runs: Vec<Run> = vec![];
         let mut stops = vec![];
@@ -575,7 +629,7 @@ impl Builder<'_> {
         }
         if len > 0 || !stops.is_empty() {
             self.view.stops.extend(stops);
-            self.view.blocks.push(ViewBlock { kind, runs, len, counts, images });
+            self.view.blocks.push(ViewBlock { kind, runs, len, counts, images, fold });
         }
     }
 }
