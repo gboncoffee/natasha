@@ -12,6 +12,7 @@ inside the text. It is never run, but blocks of code can be written to the
 files they belong to ([literate programming](#literate-programming)).
 
 ```bash
+./install.sh                                     # build and install it as ~/usr/bin/sw
 cargo run -p sw-gui                              # the editor, at ~/sw/first.sw
 cargo run -p sw-cli -- render examples/tour.sw   # the document as Markdown
 cargo run -p sw-cli -- outline examples/tour.sw  # what it means: its titles
@@ -437,22 +438,27 @@ links to, those they link to, and so on, each a page:
 
 * A page is at the path of its document relative to the first one's
   directory, `.html` for `.sw`: from `~/site/index.sw` to `~/public`,
-  `~/site/posts/a.sw` is `~/public/posts/a.html`. Only documents in that
-  directory (or under it) are exported.
+  `~/site/posts/a.sw` is `~/public/posts/a.html`. A document out of that
+  directory is at its name in `~/sw` (`literature/sonnet` is
+  `~/public/literature/sonnet.html`), or, out of `~/sw` too, at its file's
+  name; numbered when another page is there (`index-2.html`).
 * The files they link to (`<a href="./cv.pdf">`) and the pictures of their
   images are copied the same way; those out of that directory, to the
   site's `files/`, by their names (`/home/me/Pictures/cat.jpg` is
   `files/cat.jpg`, `files/cat-2.jpg` when another file has that name).
 * Links go from page to page by relative paths (`../index.html#ideas`); a
   link to a line is one to its page. A URL is left as it is. A link to
-  what is not exported (a document out of the directory, or what is not
-  there) is only its text, and an image of it keeps its path; the status
-  bar counts them.
+  what is not there is only its text, and an image of it keeps its path;
+  the status bar counts them.
 * A file is written only when that changes what it holds; nothing else in
   the directory is touched. Exporting a document where it is (into its
   own directory) leaves its files as they are.
+* A page starts with when its document was created (its `creation`, as
+  `08 December, 2026 Anno Domini - 21:01`), unless a paragraph of that
+  document says only `@no_date` (a paragraph shown on no page): another
+  page with the same sidebar still has its date.
 * Pages are light or dark as the browser prefers; a button (at the end of
-  the sidebar, or of the page) chooses the other theme, which the browser
+  the sidebar, or of the footer) chooses the other theme, which the browser
   keeps for the next pages.
 
 A block of code right after a paragraph that is only `@raw` (its first
@@ -472,9 +478,9 @@ The directory answered is kept in the document's metadata
 (`export-dir="../public"`) and offered first the next time (nothing,
 answered as typed: that one).
 
-Two sections are not text of the page: a title whose text is `@sidebar`
-or `@favicon` (at any level) starts one, which goes on until the next title
-of its level or a higher one:
+Three sections are not text of the page: a title whose text is
+`@sidebar`, `@footer` or `@favicon` (at any level) starts one, which goes
+on until the next title of its level or a higher one:
 
 ```html
 <h2>@sidebar</h2>
@@ -489,6 +495,8 @@ Projects/
 <li><a href="./projects/calc">Calc</a></li>
 <li><a href="./projects/sw">The Software</a></li>
 </ul>
+<h2>@footer</h2>
+© Me, <a href="https://creativecommons.org/licenses/by-nc/4.0/">CC BY-NC</a>
 <h2>@favicon</h2>
 <img src="pics/icon.png" alt="icon"/>
 <h1>Hello</h1>
@@ -501,14 +509,22 @@ Projects/
   clicking it shows the list under it (or hides it). A list after an
   empty line is only a list. A link to the page itself is marked, and the
   directory holding it shows its list from the start.
+* What follows `@footer` is the page's **footer**, after its text, written
+  as a sidebar is (its directories too).
 * The picture of the first image after `@favicon` (or where its first link
   goes) is the page's **icon**.
-* A page without either has those of the first document exported, their
-  links going where they go from it.
+* A page without any of them has those of the first document exported,
+  their links going where they go from it.
 
 ## Command line
 
+`sw` without arguments opens the window; with them, it runs a command
+(`install.sh` installs the window's program, `sw-gui`, as `sw`, in
+`~/usr/bin` or the directory given to it; `sw-cli` builds the commands
+alone, also as `sw`):
+
 ```
+sw                             open the window, at ~/sw/first.sw
 sw render <doc>                print the document as Markdown
 sw export md|html <doc> [out]  render it as Markdown or HTML
 sw export site <doc> <dir>     write it and the documents it links to as a website
@@ -527,8 +543,8 @@ a paragraph (empty ones are left out); a verse keeps its lines broken,
 without its scansion. In
 the HTML, prose is justified, titles are anchors by their slugs and links
 to other documents go to their `.html` files next to each other (a URL or a
-path to another file, to it); its `@sidebar` and `@favicon` are its sidebar
-and its icon. Images are images in both, their texts their descriptions.
+path to another file, to it); its `@sidebar`, `@footer` and `@favicon` are
+its sidebar, its footer and its icon. Images are images in both, their texts their descriptions.
 `sw export site` exports as `export-html` does (see
 [Exporting](#exporting)): it prints each page and file, written or not
 (`unchanged`), and what was not exported, with why.
@@ -541,7 +557,7 @@ and its icon. Images are images in both, their texts their descriptions.
 | `sw-editor` | Editing kernel independent of any GUI: the view (styled blocks plus the places of the cursor), multiple selections kept valid across edits, undo, the editing actions (`action.rs`) and the keys and clicks that run them (`keys.rs`). |
 | `sw-text` | The typographic stack, independent of any GUI: fontconfig (loaded at run time) matches fonts, finds a fallback font for every character the requested one lacks and dictates rendering options; HarfRust shapes; UAX #14 line breaking and grapheme clusters give lines and cursor positions; FreeType hints and rasterizes. |
 | `sw-gui` | The egui window: turns key presses and clicks into key names, draws the view, the selections, the pictures of images and the panel of what the document means (all text laid out by `sw-text`, `text.rs`), and provides layout for vertical motion. |
-| `sw-cli` | `sw render`, `export`, `fmt`, `outline`, `tasks`, `links`, `backlinks`, `tangle`. |
+| `sw-cli` | `sw render`, `export`, `fmt`, `outline`, `tasks`, `links`, `backlinks`, `tangle` (a library the window's program runs when given arguments, and a program of its own). |
 
 ### Text rendering
 

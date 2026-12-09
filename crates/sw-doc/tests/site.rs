@@ -38,13 +38,14 @@ fn between<'a>(html: &'a str, open: &str, close: &str) -> &'a str {
 /// A site: `index` (with a sidebar and an icon, out of its directory),
 /// `posts/a` (with neither), `posts/b` (with a sidebar of its own), a
 /// picture, a PDF, another picture out of the site's directory, of the same
-/// name as the icon, and a document out of it.
+/// name as the icon, documents out of it (one of `~/sw`, `notes/x`; one named
+/// as the root, `elsewhere/index`) and one that is not there.
 fn site(root: &Path) -> PathBuf {
     let index = root.join("index.sw");
     write(
         &index,
         "<h2>@sidebar</h2>\n\
-         Gabriel\n\
+         <a href=\"#hello\">Gabriel</a>\n\
          \n\
          <ul>\n<li><a href=\"./index\">Home</a></li>\n<li><a href=\"https://git.example.com/\">Git</a></li>\n</ul>\n\
          Posts/\n\
@@ -52,7 +53,7 @@ fn site(root: &Path) -> PathBuf {
          <h2>@favicon</h2>\n\
          <img src=\"../icons/fav.png\"/>\n\
          <h1>Hello</h1>\n\
-         See <a href=\"./posts/a#later\">the post</a>, <a href=\"./cv.pdf\">my CV</a> and <a href=\"../outside\">elsewhere</a>.\n\
+         See <a href=\"./posts/a#later\">the post</a>, <a href=\"./cv.pdf\">my CV</a>, <a href=\"notes/x\">notes</a>, <a href=\"../elsewhere/index\">elsewhere</a> and <a href=\"./missing\">nothing</a>.\n\
          <img src=\"pics/me.png\" alt=\"Me\"/>\n\
          <img src=\"../other/fav.png\" alt=\"Other\"/>\n",
     );
@@ -65,7 +66,8 @@ fn site(root: &Path) -> PathBuf {
     write(&root.join("cv.pdf"), "cv");
     write(&root.join("not-linked.sw"), "<h1>Not linked</h1>\n");
     let above = root.parent().unwrap();
-    write(&above.join("outside.sw"), "<h1>Out</h1>\n");
+    write(&above.join("sw/notes/x.sw"), "<h1>X</h1>\n<a href=\"~/elsewhere/index\">back</a>\n");
+    write(&above.join("elsewhere/index.sw"), "<h1>Elsewhere</h1>\n");
     write(&above.join("icons/fav.png"), "fav");
     write(&above.join("other/fav.png"), "other");
     index
@@ -81,7 +83,9 @@ fn a_document_and_those_it_links_to_are_pages() {
 
     let mut pages: Vec<_> = report.pages.iter().map(|(p, w)| (p.to_str().unwrap(), *w)).collect();
     pages.sort();
-    assert_eq!(pages, [("index.html", true), ("posts/a.html", true), ("posts/b.html", true)]);
+    // Out of the root's directory: a document of `~/sw` by its name, another
+    // by its file's (numbered, the root's page being there).
+    assert_eq!(pages, [("index-2.html", true), ("index.html", true), ("notes/x.html", true), ("posts/a.html", true), ("posts/b.html", true)]);
     assert!(!out.join("not-linked.html").exists());
     // Files out of the root's directory are in `files/`, by their names.
     let mut copied: Vec<_> = report.files.iter().map(|(p, _)| p.to_str().unwrap()).collect();
@@ -99,7 +103,7 @@ fn a_document_and_those_it_links_to_are_pages() {
     let nav = between(&html, "<nav id=\"sidebar\">", "</nav>");
     // A list right after a paragraph is a directory named by it; after an
     // empty line, a list. A link to the page itself is marked.
-    assert!(nav.starts_with("\n<p>Gabriel</p>\n\n<ul><li><a href=\"index.html\" aria-current=\"page\">Home</a></li>"), "{nav}");
+    assert!(nav.starts_with("\n<p><a href=\"#hello\">Gabriel</a></p>\n\n<ul><li><a href=\"index.html\" aria-current=\"page\">Home</a></li>"), "{nav}");
     assert!(nav.contains("<a href=\"https://git.example.com/\">Git</a>"), "{nav}");
     assert!(nav.contains("<details><summary>Posts/</summary>\n<ul><li><a href=\"posts/a.html\">A</a></li></ul></details>"), "{nav}");
     assert!(nav.ends_with("<button id=\"themetoggle\" type=\"button\" hidden>Toggle dark mode</button>\n"), "{nav}");
@@ -108,17 +112,20 @@ fn a_document_and_those_it_links_to_are_pages() {
     assert!(main.contains("<a href=\"posts/a.html#later\">the post</a>"), "{main}");
     assert!(main.contains("<a href=\"cv.pdf\">my CV</a>"), "{main}");
     assert!(main.contains("<img src=\"pics/me.png\" alt=\"Me\">") && main.contains("<img src=\"files/fav-2.png\" alt=\"Other\">"), "{main}");
-    // A document out of the root's directory: only its text, and said so.
-    assert!(main.contains(" and elsewhere."), "{main}");
+    assert!(main.contains("<a href=\"notes/x.html\">notes</a>, <a href=\"index-2.html\">elsewhere</a>"), "{main}");
+    assert!(read(&out.join("notes/x.html")).contains("<a href=\"../index-2.html\">back</a>"));
+    // What is not there: only its text, and said so.
+    assert!(main.contains(" and nothing."), "{main}");
     assert_eq!(report.skipped.len(), 1, "{:?}", report.skipped);
-    assert_eq!((report.skipped[0].from.as_str(), report.skipped[0].target.as_str()), ("index.sw", "../outside"));
+    assert_eq!((report.skipped[0].from.as_str(), report.skipped[0].target.as_str()), ("index.sw", "./missing"));
 
     // A page without a sidebar or an icon has the root's, its links from it;
     // the directory linking to it is open.
     let html = read(&out.join("posts/a.html"));
     assert!(html.contains("<link rel=\"icon\" href=\"../files/fav.png\">"), "{html}");
     let nav = between(&html, "<nav id=\"sidebar\">", "</nav>");
-    assert!(nav.contains("<a href=\"../index.html\">Home</a>"), "{nav}");
+    // A place of the root, from its sidebar, is on the root's page.
+    assert!(nav.contains("<a href=\"../index.html#hello\">Gabriel</a>") && nav.contains("<a href=\"../index.html\">Home</a>"), "{nav}");
     assert!(nav.contains("<details open><summary>Posts/</summary>\n<ul><li><a href=\"a.html\" aria-current=\"page\">A</a></li></ul></details>"), "{nav}");
     let main = between(&html, "<main>", "</main>");
     assert!(main.contains("<a href=\"../index.html\">home</a>") && main.contains("<a href=\"b.html\">b</a>"), "{main}");
@@ -133,7 +140,7 @@ fn a_document_and_those_it_links_to_are_pages() {
     // Again: nothing changed, nothing written.
     let again = site::export(&index, &doc, &out).unwrap();
     assert!(again.pages.iter().chain(&again.files).all(|(_, written)| !written), "{again:?}");
-    assert_eq!(again.summary(), "3 pages and 4 files (7 unchanged); 1 link not exported");
+    assert_eq!(again.summary(), "5 pages and 4 files (9 unchanged); 1 link not exported");
 }
 
 #[test]
@@ -177,4 +184,56 @@ fn pages_are_light_or_dark_as_the_browser_prefers_or_the_reader_chooses() {
     assert!(script.contains("localStorage.getItem(\"theme\")") && script.contains("getElementById(\"themetoggle\")"), "{script}");
     // In the head: the theme chosen is set before the page shows.
     assert!(html.find("<script>").unwrap() < html.find("</head>").unwrap());
+}
+
+#[test]
+fn pages_say_when_their_documents_were_created_unless_they_say_no_date() {
+    let root = home().join("dated");
+    let index = root.join("index.sw");
+    write(&index, "<meta creation=\"2026-12-08T21:01:42-03:00\"/>\n<h1>@sidebar</h1>\n@no_date\n<a href=\"./a\">A</a>\n<h1>Hi</h1>\n<a href=\"./b\">b</a>\n");
+    write(&root.join("a.sw"), "<meta creation=\"2025-06-02T09:05:00+00:00\"/>\n<h1>A</h1>\n");
+    write(&root.join("b.sw"), "<h1>B, never saved with its times</h1>\n");
+    let out = home().join("dated-public");
+    site::export(&index, &Document::open(&index).unwrap(), &out).unwrap();
+    // `@no_date` keeps the date off its document's page only, and shows nowhere.
+    let html = read(&out.join("index.html"));
+    assert!(!html.contains("id=\"date\"") && !html.contains("@no_date"), "{html}");
+    let html = read(&out.join("a.html"));
+    assert!(!html.contains("@no_date"), "{html}");
+    assert!(
+        html.contains("<main>\n<p id=\"date\"><time datetime=\"2025-06-02T09:05:00+00:00\">02 June, 2025 <i>Anno Domini</i> - 09:05</time></p>\n<h1 id=\"a\">A</h1>"),
+        "{html}"
+    );
+    // Without its time of creation, no date.
+    assert!(!read(&out.join("b.html")).contains("id=\"date\""));
+}
+
+#[test]
+fn footers_are_written_and_had_as_sidebars_are() {
+    let root = home().join("footed");
+    let index = root.join("index.sw");
+    write(
+        &index,
+        "<h1>Hi</h1>\n<a href=\"./a\">a</a> <a href=\"./b\">b</a>\n<h1>@footer</h1>\n© me, <a href=\"#hi\">top</a>\n<h1>@sidebar</h1>\n<a href=\"./index\">Home</a>\n",
+    );
+    write(&root.join("a.sw"), "<h1>A</h1>\n");
+    write(&root.join("b.sw"), "<h1>B</h1>\n<h2>@footer</h2>\nB's own\n");
+    let out = home().join("footed-public");
+    site::export(&index, &Document::open(&index).unwrap(), &out).unwrap();
+    // The footer follows the text; with a sidebar, the button choosing the
+    // theme ends that.
+    let html = read(&out.join("index.html"));
+    assert!(!between(&html, "<main>", "</main>").contains("©"), "{html}");
+    assert!(html.contains("</main>\n<footer>\n<p>© me, <a href=\"#hi\">top</a></p>\n</footer>\n</body>"), "{html}");
+    assert!(between(&html, "<nav id=\"sidebar\">", "</nav>").contains("themetoggle"), "{html}");
+    // A page without one has the root's, its links from it.
+    let html = read(&out.join("a.html"));
+    assert!(html.contains("<footer>\n<p>© me, <a href=\"index.html#hi\">top</a></p>\n</footer>"), "{html}");
+    // One with its own has it.
+    let html = read(&out.join("b.html"));
+    assert!(html.contains("<footer>\n<p>B's own</p>\n</footer>") && !html.contains("©"), "{html}");
+    // Alone, without a sidebar, the footer ends with the button.
+    let doc = Document::parse("x\n<h1>@footer</h1>\nfoot\n").unwrap();
+    let html = export::to_html(&doc.text, "x");
+    assert!(html.contains("</main>\n<footer>\n<p>foot</p>\n<button id=\"themetoggle\""), "{html}");
 }

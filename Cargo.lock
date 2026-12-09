@@ -3168,6 +3168,7 @@ version = "0.1.0"
 dependencies = [
  "eframe",
  "image",
+ "sw-cli",
  "sw-doc",
  "sw-editor",
  "sw-text",

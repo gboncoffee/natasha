@@ -1,18 +1,20 @@
 //! A document and those it links to, exported as a website.
 //!
 //! The document is the *root*: it is a page of HTML (see `export`), and so is
-//! every document of its directory (or of the directories under it) that a
-//! page links to, recursively. Each is written in the directory of the
-//! site at the path of its document relative to the root's, with `.html` for
-//! `.sw` (`posts/a.sw` is `posts/a.html`), and so are the other files the
-//! pages link to and the pictures they show, copied. Links go from page to
-//! page by relative paths; a URL stays as it is. A file out of the root's
-//! directory is copied to `files/`, by its name; a document out of it (or
-//! anything that is not there) is not exported: a link to it is only its
-//! text, an image of it keeps its path.
+//! every document a page links to, recursively. Each is written in the
+//! directory of the site at the path of its document relative to the
+//! root's, with `.html` for `.sw` (`posts/a.sw` is `posts/a.html`); one out
+//! of the root's directory, at its name in `~/sw` (`literature/sonnet.html`),
+//! or at its file's name when it is out of `~/sw` too (numbered when another
+//! page is there: `index-2.html`). The other files the pages link to and
+//! the pictures they show are copied the same way, those out of the root's
+//! directory to `files/`, by their names. Links go from page to page by
+//! relative paths; a URL stays as it is. What is not there is not exported:
+//! a link to it is only its text, an image of it keeps its path.
 //!
-//! A page without a sidebar or an icon of its own (see `semantics::SIDEBAR`
-//! and `semantics::FAVICON`) has the root's.
+//! A page without a sidebar, a footer or an icon of its own (see
+//! `semantics::SIDEBAR`, `semantics::FOOTER` and `semantics::FAVICON`) has
+//! the root's.
 //!
 //! Files are written only when that changes what they hold.
 
@@ -124,6 +126,18 @@ pub fn relative(from: &Path, to: &Path) -> String {
     parts.join("/")
 }
 
+/// `rel`, numbered `n` when `n` is not 1: `a/b-2.html` for `a/b.html`.
+fn numbered(rel: &Path, n: usize) -> PathBuf {
+    if n == 1 {
+        return rel.to_path_buf();
+    }
+    let stem = rel.file_stem().unwrap_or_default().to_string_lossy();
+    rel.with_file_name(match rel.extension() {
+        Some(x) => format!("{stem}-{n}.{}", x.to_string_lossy()),
+        None => format!("{stem}-{n}"),
+    })
+}
+
 /// A document to export as a page.
 struct Queued {
     /// Its file.
@@ -135,8 +149,11 @@ struct Queued {
 
 /// What the export knows so far.
 struct State {
-    /// The root's directory, canonical: what is exported is in it.
+    /// The root's directory, canonical: what is in it is at the same place
+    /// in the site's.
     dir: PathBuf,
+    /// The directory of the documents (`~/sw`), canonical.
+    sw: PathBuf,
     /// The pages, by the canonical paths of their documents.
     pages: HashMap<PathBuf, PathBuf>,
     /// The documents whose pages are to be written.
@@ -154,7 +171,7 @@ impl State {
     }
 
     fn skip(&mut self, from: &Path, target: &str, why: String) {
-        let from = self.inside(from).map_or_else(|| from.display().to_string(), |r| r.display().to_string());
+        let from = self.inside(from).map_or_else(|| docs::short_name(from), |r| r.display().to_string());
         let s = Skipped { from, target: target.to_string(), why };
         if !self.skipped.contains(&s) {
             self.skipped.push(s);
@@ -171,9 +188,15 @@ impl State {
         if !files::exists(path) {
             return Err("no such document".into());
         }
-        let rel = self.inside(path).ok_or("out of the root's directory")?;
         let doc = Document::open(path)?;
-        let page = html_path(&rel);
+        let rel = match self.inside(path) {
+            Some(rel) => rel,
+            None => match key.strip_prefix(&self.sw) {
+                Ok(name) if !name.as_os_str().is_empty() => name.to_path_buf(),
+                _ => PathBuf::from(key.file_name().ok_or("not a document's file")?),
+            },
+        };
+        let page = (1..).map(|n| numbered(&html_path(&rel), n)).find(|p| !self.page_taken(p)).expect("a free name");
         self.pages.insert(key, page.clone());
         self.queue.push_back(Queued { path: path.to_path_buf(), page: page.clone(), doc });
         Ok(page)
@@ -194,20 +217,17 @@ impl State {
         let rel = match self.inside(path) {
             Some(rel) => rel,
             None => {
-                let name = Path::new(key.file_name().ok_or("not a file")?);
-                let (stem, ext) = (name.file_stem().unwrap_or_default().to_string_lossy(), name.extension().map(|x| x.to_string_lossy()));
-                let numbered = |n: usize| {
-                    let n = if n == 1 { String::new() } else { format!("-{n}") };
-                    Path::new(FILES).join(match &ext {
-                        Some(x) => format!("{stem}{n}.{x}"),
-                        None => format!("{stem}{n}"),
-                    })
-                };
-                (1..).map(numbered).find(|rel| !self.taken(rel, &key)).expect("a free name")
+                let rel = Path::new(FILES).join(key.file_name().ok_or("not a file")?);
+                (1..).map(|n| numbered(&rel, n)).find(|rel| !self.taken(rel, &key)).expect("a free name")
             }
         };
         self.files.push((key, rel.clone()));
         Ok(rel)
+    }
+
+    /// Whether a page or a file is exported at `rel` in the site's directory.
+    fn page_taken(&self, rel: &Path) -> bool {
+        self.pages.values().any(|p| p == rel) || self.files.iter().any(|(_, r)| r == rel)
     }
 
     /// Whether something other than the file `file` is at `rel` in the
@@ -247,8 +267,14 @@ impl Links for PageLinks<'_> {
             Location::Anchor(a) => format!("#{}", encode(a)),
             _ => String::new(),
         };
+        // A place of the document of the link: on its page, which is not
+        // this one for the root's sidebar on another page.
         let Some(doc) = t.doc else {
-            return Some(if fragment.is_empty() { "#".into() } else { fragment });
+            return Some(match state.pages.get(&canon(self.from)) {
+                Some(own) if own != self.page => format!("{}{fragment}", relative(self.page, own)),
+                _ if fragment.is_empty() => "#".into(),
+                _ => fragment,
+            });
         };
         let path = docs::doc_path(&doc, files::dir_of(self.from).as_deref());
         let found = if path.extension().is_some_and(|x| x == "sw") { state.page(&path) } else { state.file(&path) };
@@ -300,7 +326,7 @@ fn write(path: &Path, bytes: &[u8]) -> Result<bool, String> {
 pub fn export(root: &Path, doc: &Document, out: &Path) -> Result<Report, String> {
     let dir = root.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let name = root.file_name().ok_or_else(|| format!("{}: not a document's file", root.display()))?;
-    let state = RefCell::new(State { dir: canon(dir), pages: HashMap::new(), queue: VecDeque::new(), files: vec![], skipped: vec![] });
+    let state = RefCell::new(State { dir: canon(dir), sw: canon(&docs::docs_dir()), pages: HashMap::new(), queue: VecDeque::new(), files: vec![], skipped: vec![] });
     {
         let mut s = state.borrow_mut();
         let page = html_path(Path::new(name));
@@ -316,7 +342,10 @@ pub fn export(root: &Path, doc: &Document, out: &Path) -> Result<Report, String>
         let title = export::title(t).unwrap_or_else(|| q.page.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default());
         let page = Page {
             sidebar: export::sidebar(t, &own).or_else(|| export::sidebar(&doc.text, &inherited)),
+            footer: export::footer(t, &own).or_else(|| export::footer(&doc.text, &inherited)),
             icon: export::favicon(t, &own).or_else(|| export::favicon(&doc.text, &inherited)),
+            // Its own: a page has its document's date, or none.
+            date: export::date(&q.doc),
             body: export::body(t, &own),
             title,
         };

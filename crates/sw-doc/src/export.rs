@@ -70,9 +70,10 @@ fn raw(t: &RichText, lines: &[(usize, usize)], next: Option<&Block>) -> Option<S
     raw.then(|| code.iter().map(|&(s, e)| &t.text[s..e]).collect::<Vec<_>>().join("\n"))
 }
 
-/// The paragraphs of lines of text: those that are not empty.
+/// The paragraphs of lines of text: those that are not empty, nor say
+/// only `@no_date` (see [`date`]).
 fn paragraphs<'a>(t: &'a RichText, lines: &'a [(usize, usize)]) -> impl Iterator<Item = (usize, usize)> + 'a {
-    lines.iter().copied().filter(|&(s, e)| !t.text[s..e].trim().is_empty())
+    lines.iter().copied().filter(|&(s, e)| !matches!(t.text[s..e].trim(), "" | semantics::NO_DATE))
 }
 
 /// Bytes `from..to` of a line with its spans, written by `open`/`close`
@@ -363,7 +364,11 @@ fn html_blocks(t: &RichText, keep: &dyn Fn(usize) -> bool, links: &dyn Links, di
         match b {
             Block::Text(lines) => {
                 let dir = match (lines.last(), blocks.peek()) {
-                    (Some(&(s, e)), Some(Block::List(items))) if dirs && e + 1 == items[0].1 && !t.text[s..e].trim().is_empty() => Some((s, e)),
+                    (Some(&(s, e)), Some(Block::List(items)))
+                        if dirs && e + 1 == items[0].1 && !matches!(t.text[s..e].trim(), "" | semantics::NO_DATE) =>
+                    {
+                        Some((s, e))
+                    }
                     _ => None,
                 };
                 let raw = raw(t, &lines, blocks.peek());
@@ -412,7 +417,7 @@ fn html_blocks(t: &RichText, keep: &dyn Fn(usize) -> bool, links: &dyn Links, di
 
 /// The special sections of the text (the sidebar's, the icon's).
 fn special(t: &RichText) -> Vec<Section> {
-    [semantics::SIDEBAR, semantics::FAVICON].into_iter().filter_map(|title| semantics::section(t, title)).collect()
+    [semantics::SIDEBAR, semantics::FOOTER, semantics::FAVICON].into_iter().filter_map(|title| semantics::section(t, title)).collect()
 }
 
 fn inside(s: usize, section: &Section) -> bool {
@@ -425,13 +430,25 @@ pub fn body(t: &RichText, links: &dyn Links) -> String {
     html_blocks(t, &|s| !special.iter().any(|x| inside(s, x)), links, false)
 }
 
-/// The page's sidebar: the body of its section titled `@sidebar` (without
-/// another special section inside it), as HTML, its lists named by the
-/// paragraphs right before them directories (see `html_blocks`).
+/// The body of the section titled `title` (without another special section
+/// inside it), as HTML, its lists named by the paragraphs right before them
+/// directories (see `html_blocks`).
+fn part(t: &RichText, title: &str, links: &dyn Links) -> Option<String> {
+    let sec = semantics::section(t, title)?;
+    let others: Vec<Section> = special(t).into_iter().filter(|x| *x != sec).collect();
+    Some(html_blocks(t, &|s| s > sec.start && s < sec.end && !others.iter().any(|x| inside(s, x)), links, true))
+}
+
+/// The page's sidebar: the body of its section titled `@sidebar` (see
+/// `part`).
 pub fn sidebar(t: &RichText, links: &dyn Links) -> Option<String> {
-    let bar = semantics::section(t, semantics::SIDEBAR)?;
-    let others: Vec<Section> = special(t).into_iter().filter(|x| *x != bar).collect();
-    Some(html_blocks(t, &|s| s > bar.start && s < bar.end && !others.iter().any(|x| inside(s, x)), links, true))
+    part(t, semantics::SIDEBAR, links)
+}
+
+/// The page's footer: the body of its section titled `@footer`, written as
+/// a sidebar is (see `part`).
+pub fn footer(t: &RichText, links: &dyn Links) -> Option<String> {
+    part(t, semantics::FOOTER, links)
 }
 
 /// The page's icon: the picture of the first image of its section titled
@@ -450,6 +467,23 @@ pub fn favicon(t: &RichText, links: &dyn Links) -> Option<String> {
                 _ => None,
             })
         })
+}
+
+/// When the document was created, as its page says it at its top
+/// (`08 December, 2026 Anno Domini - 21:01`, in the time zone it was
+/// written in); `None` without its `creation`, or when a paragraph of its
+/// own says only `@no_date` (it is not one of the page's).
+pub fn date(doc: &crate::Document) -> Option<String> {
+    if semantics::has_paragraph(&doc.text, semantics::NO_DATE) {
+        return None;
+    }
+    let created = doc.meta("creation")?;
+    let time = chrono::DateTime::parse_from_rfc3339(created).ok()?;
+    Some(format!(
+        "<p id=\"date\"><time datetime=\"{}\">{}</time></p>\n",
+        html_escape(created),
+        time.format("%d %B, %Y <i>Anno Domini</i> - %H:%M")
+    ))
 }
 
 /// The title of the page: the text of its first title out of its special
@@ -487,8 +521,9 @@ const STYLE: &str = concat!(
     "li{list-style-position:outside}",
     "p,li,h1,h2,h3,h4,h5,h6{text-align:justify}",
     ".verse{text-align:left;white-space:pre-wrap;margin-left:2em}",
-    "body.sidebar{display:grid;grid-template-columns:15em minmax(0,1fr);min-height:100vh}",
-    "body.sidebar main{width:100%;box-sizing:border-box}",
+    "body.sidebar{display:grid;grid-template-columns:15em minmax(0,1fr);grid-template-rows:1fr auto;min-height:100vh}",
+    "body.sidebar #sidebar{grid-column:1;grid-row:1/3}",
+    "body.sidebar main,body.sidebar footer{grid-column:2;width:100%;box-sizing:border-box}",
     "#sidebar{padding:1em;border-right:1px solid var(--dim)}",
     "#sidebar p,#sidebar li,#sidebar h1,#sidebar h2,#sidebar h3,#sidebar h4,#sidebar h5,#sidebar h6{text-align:left}",
     "#sidebar ul,#sidebar ol{list-style:none;padding-left:0}",
@@ -499,7 +534,10 @@ const STYLE: &str = concat!(
     "#sidebar summary::before{content:\"\u{203a} \"}#sidebar details[open]>summary::before{content:\"\u{2304} \"}",
     "#sidebar a[aria-current]{color:var(--fg);font-weight:bold}",
     "#themetoggle{background:none;border:none;padding:0;margin-top:2em;font:inherit;color:var(--link);cursor:pointer}",
-    "footer{text-align:center;padding-bottom:2em}",
+    "footer{max-width:42em;margin:0 auto;padding:0 1em 2em;text-align:center}",
+    "footer p,footer li{text-align:center}",
+    "footer ul,footer ol{list-style:none;padding-left:0}",
+    "#date{text-align:center}",
     "@media (max-width:800px){body.sidebar{display:block}#sidebar{border-right:none;border-bottom:1px solid var(--dim)}}",
 );
 
@@ -548,6 +586,10 @@ pub struct Page {
     pub icon: Option<String>,
     /// Its sidebar, as HTML.
     pub sidebar: Option<String>,
+    /// Its footer, as HTML.
+    pub footer: Option<String>,
+    /// When its document was created, as HTML (see [`date`]).
+    pub date: Option<String>,
     /// Its text, as HTML.
     pub body: String,
 }
@@ -555,19 +597,32 @@ pub struct Page {
 impl Page {
     /// The page of the text `t`, titled `title`.
     pub fn of(t: &RichText, title: &str, links: &dyn Links) -> Page {
-        Page { title: title.to_string(), icon: favicon(t, links), sidebar: sidebar(t, links), body: body(t, links) }
+        Page {
+            title: title.to_string(),
+            icon: favicon(t, links),
+            sidebar: sidebar(t, links),
+            footer: footer(t, links),
+            date: None,
+            body: body(t, links),
+        }
     }
 
     pub fn html(&self) -> String {
         let icon = self.icon.as_ref().map(|i| format!("<link rel=\"icon\" href=\"{}\">\n", html_escape(i))).unwrap_or_default();
-        // The button choosing the theme ends the sidebar, or the page.
-        let (class, sidebar, footer) = match &self.sidebar {
-            Some(s) => (" class=\"sidebar\"", format!("<nav id=\"sidebar\">\n{s}{TOGGLE}</nav>\n"), String::new()),
-            None => ("", String::new(), format!("<footer>\n{TOGGLE}</footer>\n")),
+        // The button choosing the theme ends the sidebar, or the footer
+        // (one with only it, without either).
+        let (class, sidebar, toggle) = match &self.sidebar {
+            Some(s) => (" class=\"sidebar\"", format!("<nav id=\"sidebar\">\n{s}{TOGGLE}</nav>\n"), ""),
+            None => ("", String::new(), TOGGLE),
+        };
+        let footer = match (&self.footer, toggle) {
+            (None, "") => String::new(),
+            (f, toggle) => format!("<footer>\n{}{toggle}</footer>\n", f.as_deref().unwrap_or_default()),
         };
         format!(
-            "<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>{}</title>\n{icon}<style>{STYLE}</style>\n<script>\n{SCRIPT}</script>\n</head>\n<body{class}>\n{sidebar}<main>\n{}</main>\n{footer}</body>\n</html>\n",
+            "<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>{}</title>\n{icon}<style>{STYLE}</style>\n<script>\n{SCRIPT}</script>\n</head>\n<body{class}>\n{sidebar}<main>\n{}{}</main>\n{footer}</body>\n</html>\n",
             html_escape(&self.title),
+            self.date.as_deref().unwrap_or_default(),
             self.body
         )
     }

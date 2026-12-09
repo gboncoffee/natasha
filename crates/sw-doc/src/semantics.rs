@@ -136,6 +136,9 @@ pub fn outline(t: &RichText) -> Vec<Heading> {
 /// The title of the section holding a page's sidebar when exported (see
 /// `export`).
 pub const SIDEBAR: &str = "@sidebar";
+/// The title of the section holding a page's footer when exported (see
+/// `export`).
+pub const FOOTER: &str = "@footer";
 /// The title of the section holding the picture of a page's icon when
 /// exported (see `export`).
 pub const FAVICON: &str = "@favicon";
@@ -143,6 +146,15 @@ pub const FAVICON: &str = "@favicon";
 /// The text of the paragraph right before a block of code whose text is
 /// written as it is when exported (raw HTML, say; see `export`).
 pub const RAW: &str = "@raw";
+
+/// The text of a paragraph that keeps the time a document was created off
+/// its page when exported (see `export`).
+pub const NO_DATE: &str = "@no_date";
+
+/// Whether the text has a paragraph (a plain line) whose text is `text`.
+pub fn has_paragraph(t: &RichText, text: &str) -> bool {
+    t.lines().any(|(s, e)| t.line_kind(s).is_none() && t.text[s..e].trim() == text)
+}
 
 /// A section of the text: a title and what follows it, up to the next title
 /// of its level or a higher one (or the end).

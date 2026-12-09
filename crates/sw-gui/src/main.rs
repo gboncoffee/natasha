@@ -919,13 +919,25 @@ fn path_is_name(name: &str) -> bool {
     !name.starts_with('/')
 }
 
-fn main() -> eframe::Result {
-    if std::env::args().len() > 1 {
-        eprintln!(
-            "usage: sw-gui\n\nOpens ~/sw/first.sw (in $SW_HOME instead of $HOME, when set). The other\ndocuments live in ~/sw too, or elsewhere, linked from it, and are reached\nfrom it by links."
-        );
-        std::process::exit(2);
+/// Without arguments, opens the window; with them, runs the command they
+/// name (see `sw_cli`): installed as `sw`, the program is both.
+fn main() -> std::process::ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if !args.is_empty() {
+        return sw_cli::run(&args);
     }
+    match window() {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+/// Opens the window, at ~/sw/first.sw (in $SW_HOME instead of $HOME, when
+/// set); the other documents are reached from it by links.
+fn window() -> eframe::Result {
     let path = docs::first();
     let index = Index::docs(Some(&path));
     let editor = match Editor::open_or_new(&path) {
