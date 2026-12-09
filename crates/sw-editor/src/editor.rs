@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use sw_doc::docs::{self, Location, Target};
 use sw_doc::semantics::{self, LineIndex};
 use sw_doc::text::{Anchor, At, Mark, RichText};
-use sw_doc::{Document, files, format, site, tangle};
+use sw_doc::{Document, files, format, site, tags, tangle};
 
 use crate::action::{Action, Motion, PromptKind};
 use crate::fuzzy::{self, Match};
@@ -17,6 +17,7 @@ use crate::view::{BlockKind, Pos, View, build, revealed_marks};
 
 mod fold;
 mod menu;
+mod shell;
 mod text;
 
 pub use menu::{Menu, MenuItem};
@@ -31,8 +32,9 @@ pub struct Prompt {
     pub cursor: usize,
     /// What the text could be, as typed so far (fuzzily), best first.
     pub matches: Vec<Match>,
-    /// Index of the selected match: the answer, unless none matches.
-    pub selected: usize,
+    /// Index of the selected match, the answer (`None`: the text as typed
+    /// is; see `PromptKind::chooses_best`).
+    pub selected: Option<usize>,
     /// The names of the documents (but this one), the last changed first.
     names: Vec<String>,
     /// The texts of their first titles, by name, shown and matched with them.
@@ -46,7 +48,7 @@ impl Prompt {
 
     /// The selected match, if any.
     pub fn choice(&self) -> Option<&str> {
-        self.matches.get(self.selected).map(|m| m.text.as_str())
+        self.selected.and_then(|i| self.matches.get(i)).map(|m| m.text.as_str())
     }
 }
 
@@ -259,6 +261,15 @@ pub struct Editor {
     /// (see `menu`): the host shows it there, and runs the action of the
     /// item chosen.
     pub menu: Option<Menu>,
+    /// The block of shell running whose output this document is (see
+    /// `shell`).
+    live: Option<shell::Live>,
+    /// The block of shell to run once the tangle directory asked for is
+    /// answered (an offset of a line of it).
+    pending_run: Option<usize>,
+    /// Documents to show in windows of their own (the output of a block of
+    /// shell run): the host opens them, each with its editor.
+    pub windows: Vec<Editor>,
 }
 
 /// What word motions cross between two places at the same spot.
@@ -305,6 +316,9 @@ impl Editor {
             group: None,
             panel: false,
             menu: None,
+            live: None,
+            pending_run: None,
+            windows: vec![],
         };
         e.saved = e.content();
         // No cursor until one is placed (a click, a key); but an empty
@@ -562,7 +576,7 @@ impl Editor {
     /// `Prompt::matches`): it answers with it, as `Enter` with it chosen.
     pub fn pointer_match(&mut self, button: &str, i: usize, layout: &dyn Layout) -> bool {
         let Some(p) = self.prompt.as_mut().filter(|p| button == "Left" && i < p.matches.len()) else { return false };
-        p.selected = i;
+        p.selected = Some(i);
         self.run(&Action::Submit, layout);
         true
     }
@@ -577,10 +591,16 @@ impl Editor {
 
     /// Chooses the match `steps` after the one chosen of the line asked for
     /// (before it, when negative), stopping at the first and the last: the
-    /// wheel of the mouse turned over them. Whether the choice changed.
+    /// wheel of the mouse turned over them (with none chosen, turned down,
+    /// from the first). Whether the choice changed.
     pub fn scroll_matches(&mut self, steps: i32) -> bool {
         let Some(p) = self.prompt.as_mut().filter(|p| !p.matches.is_empty()) else { return false };
-        let to = (p.selected as i64 + steps as i64).clamp(0, p.matches.len() as i64 - 1) as usize;
+        let to = match p.selected {
+            None if steps <= 0 => return false,
+            None => steps as i64 - 1,
+            Some(i) => i as i64 + steps as i64,
+        };
+        let to = Some(to.clamp(0, p.matches.len() as i64 - 1) as usize);
         std::mem::replace(&mut p.selected, to) != to
     }
 
@@ -661,7 +681,7 @@ impl Editor {
         if action.edits() && self.source.is_none() {
             self.settle_verses();
         }
-        if self.source.is_none() {
+        if self.source.is_none() && !self.doc.read_only() {
             self.prune_empty_spans();
         }
         // No cursor where nothing shows (gone there by a link).
@@ -737,6 +757,11 @@ impl Editor {
         {
             return applied;
         }
+        // A document tagged read_only is not edited, but to untag it.
+        if action.changes_document() && self.doc.read_only() && !matches!(action, Action::Tag(t) if t.trim() == tags::READ_ONLY) {
+            self.status = format!("the document is read-only (untag it {} to edit it)", tags::READ_ONLY);
+            return false;
+        }
         match action {
             Action::Seq(xs) => xs.iter().for_each(|a| {
                 self.exec(a, layout);
@@ -802,6 +827,7 @@ impl Editor {
                     PromptKind::DefaultLanguage => Action::SetDefaultLanguage(text),
                     PromptKind::DefaultTangle => Action::SetDefaultTangle(text),
                     PromptKind::TangleDir => Action::SetTangleDir(text),
+                    PromptKind::RunIn => Action::RunIn(text),
                     PromptKind::Export => Action::Export(text),
                     PromptKind::DeleteDocument if text == "yes" => Action::DeleteDocument,
                     PromptKind::DeleteDocument => {
@@ -858,6 +884,8 @@ impl Editor {
             Action::UnfoldAll => return self.unfold_all(),
             Action::TogglePanel => self.panel = !self.panel,
             Action::Tangle => return self.tangle(),
+            Action::RunBlock(at) => return self.run_block(*at),
+            Action::RunIn(dir) => return self.run_in(dir),
             Action::Export(dir) => return self.export(dir),
             Action::Tag(tag) => return self.tag(tag),
             Action::SetTangle(target) => return self.set_tangle(target),
@@ -1219,20 +1247,32 @@ impl Editor {
     /// Enters another document (a file that does not exist yet is a new,
     /// empty document); this one is kept as it is until `return()`.
     fn visit(&mut self, path: &Path) {
-        let child = match Editor::open_or_new(path) {
-            Ok(e) => e,
-            Err(e) => {
-                self.status = format!("cannot visit {}: {e}", path.display());
-                return;
+        match Editor::open_or_new(path) {
+            Ok(child) => {
+                self.enter(child);
+                self.status = format!("visiting {}", docs::short_name(path));
             }
-        };
+            Err(e) => self.status = format!("cannot visit {}: {e}", path.display()),
+        }
+    }
+
+    /// Enters the document of another editor; this one is kept as it is
+    /// until `return()`.
+    fn enter(&mut self, child: Editor) {
         // The edits of the action that visits stay with this document.
         self.close_group();
-        let mut child = child;
-        child.clipboard = self.clipboard.clone();
+        let clipboard = self.clipboard.clone();
         let parent = std::mem::replace(self, child);
         self.parent = Some(Box::new(parent));
-        self.status = format!("visiting {}", docs::short_name(path));
+        self.clipboard = clipboard;
+    }
+
+    /// Replaces this editor by another one (the document it was visited
+    /// from, another one), which goes on with the clipboard.
+    fn replace_by(&mut self, next: Editor) {
+        let clipboard = std::mem::take(&mut self.clipboard);
+        *self = next;
+        self.clipboard = clipboard;
     }
 
     /// Whether `path` names the document being edited.
@@ -1319,7 +1359,7 @@ impl Editor {
             PromptKind::Tag => self.tag_candidates().into_iter().collect(),
             _ => named.into_iter().filter_map(|(n, t)| Some((n, t?))).collect(),
         };
-        self.prompt = Some(Prompt { kind, text: String::new(), cursor: 0, matches: vec![], selected: 0, names, titles });
+        self.prompt = Some(Prompt { kind, text: String::new(), cursor: 0, matches: vec![], selected: None, names, titles });
         self.complete();
     }
 
@@ -1369,6 +1409,8 @@ impl Editor {
             PromptKind::Image => docs::images_in(&self.base_dir()),
             // The directory it has.
             PromptKind::TangleDir => self.doc.meta(tangle::DIR).map(str::to_string).into_iter().collect(),
+            // It has none: the home directory first.
+            PromptKind::RunIn => vec!["~".into()],
             // The directory it was exported to.
             PromptKind::Export => self.doc.meta(site::DIR).map(str::to_string).into_iter().collect(),
             // No first: chosen until another answer is.
@@ -1378,14 +1420,15 @@ impl Editor {
         }
     }
 
-    /// Matches the prompt's text again: the best match is selected.
+    /// Matches the prompt's text again: the best match is selected, unless
+    /// the text typed is the answer (see `PromptKind::chooses_best`).
     fn complete(&mut self) {
         let Some(p) = self.prompt.as_ref() else { return };
         let candidates = self.candidates(p);
         let matches = fuzzy::rank(&p.text, candidates.iter().map(|c| (c, p.titles.get(c))));
         let p = self.prompt.as_mut().unwrap();
+        p.selected = (!matches.is_empty() && (p.kind.chooses_best() || p.text.is_empty())).then_some(0);
         p.matches = matches;
-        p.selected = 0;
     }
 
     /// What an action does while a question of yes or no is asked (`None`:
@@ -1402,7 +1445,7 @@ impl Editor {
             Action::Move(m) if !matches!(m, Motion::Up | Motion::Down) => return Some(false),
             _ => return None,
         };
-        p.selected = p.matches.iter().position(|m| m.text == answer).unwrap_or(0);
+        p.selected = Some(p.matches.iter().position(|m| m.text == answer).unwrap_or(0));
         Some(self.exec(&Action::Submit, layout))
     }
 
@@ -1432,9 +1475,10 @@ impl Editor {
                 Some(j) => p.text.replace_range(p.cursor..j, ""),
                 None => return Some(false),
             },
-            // Tab completes the text to the selected match.
+            // Tab completes the text to the selected match (the first, when
+            // none is).
             Action::Expand => {
-                let Some(c) = p.choice().map(str::to_string) else { return Some(true) };
+                let Some(c) = p.choice().or(p.matches.first().map(|m| m.text.as_str())).map(str::to_string) else { return Some(true) };
                 p.cursor = c.len();
                 p.text = c;
             }
@@ -1444,7 +1488,13 @@ impl Editor {
                     return Some(false);
                 }
                 let next = matches!(action, Action::Move(Motion::Down) | Action::NextSuggestion);
-                p.selected = if next { (p.selected + 1) % n } else { (p.selected + n - 1) % n };
+                // The matches one after the other, and, but for a question
+                // of yes or no, none (the text as typed) between the last
+                // and the first.
+                let places = if p.kind.is_yes_no() { n } else { n + 1 };
+                let at = p.selected.unwrap_or(n);
+                let to = if next { (at + 1) % places } else { (at + places - 1) % places };
+                p.selected = (to < n).then_some(to);
                 changed = false;
             }
             Action::Move(m) => {
@@ -1493,9 +1543,7 @@ impl Editor {
             return;
         };
         let left = self.short_name();
-        let clipboard = std::mem::take(&mut self.clipboard);
-        *self = *parent;
-        self.clipboard = clipboard;
+        self.replace_by(*parent);
         self.status = format!("back from {left}");
     }
 
@@ -1555,9 +1603,7 @@ impl Editor {
                 }
             },
         };
-        let clipboard = std::mem::take(&mut self.clipboard);
-        *self = next;
-        self.clipboard = clipboard;
+        self.replace_by(next);
         self.status = format!("deleted {name}");
         true
     }
@@ -1658,7 +1704,10 @@ impl Editor {
         };
         match site::export(&path, &self.doc, &out) {
             Ok(report) => {
-                self.set_meta(site::DIR, &dir);
+                // Kept for the next time, unless the document is read-only.
+                if !self.doc.read_only() {
+                    self.set_meta(site::DIR, &dir);
+                }
                 self.status = format!("exported {} to {dir}", report.summary());
                 true
             }

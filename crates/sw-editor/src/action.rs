@@ -55,6 +55,9 @@ pub enum PromptKind {
     DefaultTangle,
     /// The directory the document's blocks of code are tangled in (`Tangle directory: `).
     TangleDir,
+    /// The directory the document's blocks of code are tangled in, and its
+    /// blocks of shell run in, asked for to run one (`Tangle directory: `).
+    RunIn,
     /// The directory to export the document and those it links to in, as
     /// a website (`Export to: `).
     Export,
@@ -77,10 +80,23 @@ impl PromptKind {
             PromptKind::Tangle => "Tangle to: ",
             PromptKind::DefaultLanguage => "Default language: ",
             PromptKind::DefaultTangle => "Default tangle to: ",
-            PromptKind::TangleDir => "Tangle directory: ",
+            PromptKind::TangleDir | PromptKind::RunIn => "Tangle directory: ",
             PromptKind::Export => "Export to: ",
             PromptKind::DeleteDocument => "Delete the document? (y/n) ",
         }
+    }
+
+    /// Whether the best match is chosen as the line is typed: the answer is
+    /// one to choose among (a document, a target, a command, a language, a
+    /// tag). Otherwise (a path or a directory, which any text can be), the
+    /// first match is chosen only while nothing is typed (what is offered
+    /// first, the default), and the line as typed answers until a match is
+    /// chosen (`Down`, `Tab`).
+    pub fn chooses_best(self) -> bool {
+        !matches!(
+            self,
+            PromptKind::Image | PromptKind::Tangle | PromptKind::DefaultTangle | PromptKind::TangleDir | PromptKind::RunIn | PromptKind::Export
+        )
     }
 
     /// Whether it asks a question of yes or no rather than a line of text:
@@ -177,6 +193,14 @@ pub enum Action {
     TogglePanel,
     /// Write the blocks of code to the files they are tangled to.
     Tangle,
+    /// Run the block of shell at an offset (the cursor's, when `None`) in
+    /// the document's tangle directory (asked for, when it has none): its
+    /// output goes, as it is printed, to a new document (`shell/<time>`),
+    /// shown in a window of its own (see `sw_doc::shell`).
+    RunBlock(Option<usize>),
+    /// Set the document's tangle directory (empty: none, and nothing runs),
+    /// then run the block of shell that asked for it.
+    RunIn(String),
     /// Set the file the block of code of the cursor is tangled to (`no`:
     /// none; empty: the document's default).
     SetTangle(String),
@@ -200,6 +224,41 @@ pub enum Action {
 }
 
 impl Action {
+    /// Whether it changes the document, its text or its metadata: what a
+    /// document tagged `read_only` refuses (see `sw_doc::tags::READ_ONLY`).
+    /// Not those running others (`Either`, `Seq`, `Submit`: what they run
+    /// is asked in turn), nor those keeping no more than where the document
+    /// went (`Export`, `RunIn`, which keep nothing in it then).
+    pub fn changes_document(&self) -> bool {
+        matches!(
+            self,
+            Action::Insert(_)
+                | Action::DeleteBackward
+                | Action::DeleteForward
+                | Action::Undo
+                | Action::Redo
+                | Action::Expand
+                | Action::Unwrap
+                | Action::JoinSyllables
+                | Action::Cut
+                | Action::Paste
+                | Action::MakeLink(_)
+                | Action::MakeImage(_)
+                | Action::MakeSpan(_)
+                | Action::MakeBlock(_)
+                | Action::AddAnchor(_)
+                | Action::ToggleCheck(_)
+                | Action::ToggleFold(_)
+                | Action::UnfoldAll
+                | Action::SetTangle(_)
+                | Action::ToggleTangleOnSave
+                | Action::SetDefaultLanguage(_)
+                | Action::SetDefaultTangle(_)
+                | Action::SetTangleDir(_)
+                | Action::Tag(_)
+        )
+    }
+
     /// Whether it may change the text.
     pub fn edits(&self) -> bool {
         match self {
@@ -214,6 +273,7 @@ impl Action {
             | Action::LinkHere
             | Action::TogglePanel
             | Action::Tangle
+            | Action::RunBlock(_)
             | Action::DeleteDocument
             | Action::Prompt(_)
             | Action::Cancel

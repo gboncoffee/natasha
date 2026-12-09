@@ -48,4 +48,10 @@ impl Document {
     pub fn remove_meta(&mut self, key: &str) {
         self.meta.retain(|(k, _)| k != key);
     }
+
+    /// Whether it is tagged `read_only` (see `tags::READ_ONLY`): it cannot
+    /// be edited, but to take that tag away.
+    pub fn read_only(&self) -> bool {
+        self.meta(crate::tags::META).is_some_and(|t| crate::tags::has(t, crate::tags::READ_ONLY))
+    }
 }

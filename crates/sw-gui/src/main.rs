@@ -80,7 +80,8 @@ fn landing(rects: &[Rect], p: egui::Pos2) -> Landing {
 /// started and where it was last reported, as `(block, display)`.
 type Drag = (String, (usize, usize), (usize, usize));
 
-struct App {
+/// A window: the document edited in it (its editor), and how it shows.
+struct Window {
     editor: Editor,
     /// Fonts and glyphs of the document and of the window's own text.
     text: Text,
@@ -172,6 +173,18 @@ fn fold_triangle(center: egui::Pos2, folded: bool, color: Color32) -> Shape {
         true => vec![center + Vec2::new(-h * 0.7, -h), center + Vec2::new(h * 0.8, 0.0), center + Vec2::new(-h * 0.7, h)],
         false => vec![center + Vec2::new(-h, -h * 0.7), center + Vec2::new(h, -h * 0.7), center + Vec2::new(0.0, h * 0.8)],
     };
+    Shape::convex_polygon(points, color, Stroke::NONE)
+}
+
+/// Size of the button running a block of shell (what is clicked), in its
+/// top right corner, and of its triangle.
+const RUN_BUTTON: f32 = 16.0;
+const RUN_TRIANGLE: f32 = 8.0;
+
+/// The triangle of a button running a block of shell, pointing right.
+fn run_triangle(center: egui::Pos2, color: Color32) -> Shape {
+    let h = RUN_TRIANGLE / 2.0;
+    let points = vec![center + Vec2::new(-h * 0.8, -h), center + Vec2::new(h, 0.0), center + Vec2::new(-h * 0.8, h)];
     Shape::convex_polygon(points, color, Stroke::NONE)
 }
 
@@ -271,7 +284,7 @@ fn rgba(c: Color32) -> [u8; 4] {
     c.to_srgba_unmultiplied()
 }
 
-impl App {
+impl Window {
     fn handle_input(&mut self, ctx: &egui::Context) {
         // Keys are the document's: Tab and the arrows do not move egui's
         // keyboard focus to the window's widgets (the menu bar), where
@@ -445,6 +458,8 @@ impl App {
         let mut drag_started = None;
         // The action of a button folding a line, clicked.
         let mut fold_clicked = None;
+        // The action of a button running a block of shell, clicked.
+        let mut run_clicked = None;
         // Each block's rectangle and the origin of its text.
         let mut placed: Vec<(Rect, egui::Pos2)> = vec![];
         // Where the suggestions of the main cursor show: below its caret.
@@ -570,6 +585,19 @@ impl App {
             }
             if let BlockKind::Pre { lang, tangle, tags } = block.kind {
                 painter.rect_filled(rect, 4.0, palette::SURFACE);
+                // A block of shell has a button running it, in its top
+                // right corner: its label is on the left of it.
+                let mut label_at = rect.right_top() + Vec2::new(-6.0, 4.0);
+                if let Some(action) = self.editor.run_button(i) {
+                    let button = Rect::from_min_size(rect.right_top() + Vec2::new(-4.0 - RUN_BUTTON, 2.0), Vec2::splat(RUN_BUTTON));
+                    let response = ui.interact(button, ui.scope_id().with(("run", i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                    let color = if response.hovered() { palette::FOREGROUND } else { palette::COMMENT };
+                    painter.add(run_triangle(button.center(), color));
+                    if response.clicked() {
+                        run_clicked = Some(action);
+                    }
+                    label_at.x = button.min.x - 2.0;
+                }
                 // Its language, as the document gives it, the file it is
                 // tangled to and its tags.
                 let (lang, file) = tangle::effective(&self.editor.doc.meta, &lang.get(), &tangle.get());
@@ -581,7 +609,7 @@ impl App {
                 let label = [label, sw_doc::tags::shown(&tags.get())].into_iter().filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ");
                 if !label.is_empty() && ui.is_rect_visible(rect) {
                     let look = Look::new(palette::COMMENT).mono().points(theme::LABEL_POINTS);
-                    self.text.paint_at(painter, rect.right_top() + Vec2::new(-6.0, 4.0), Align2::RIGHT_TOP, &[(&label, look)]);
+                    self.text.paint_at(painter, label_at, Align2::RIGHT_TOP, &[(&label, look)]);
                 }
             }
             if ui.is_rect_visible(rect) {
@@ -700,7 +728,7 @@ impl App {
             self.editor.drag(&name, from, to, &layout);
             return;
         }
-        if let Some(action) = fold_clicked {
+        if let Some(action) = fold_clicked.or(run_clicked) {
             self.editor.run(&action, &layout);
             return;
         }
@@ -740,7 +768,7 @@ impl App {
     }
 }
 
-impl App {
+impl Window {
     /// The expansions offered for what is typed at the main cursor, the
     /// selected one highlighted.
     fn suggestions(&mut self, ctx: &egui::Context, at: egui::Pos2) {
@@ -770,7 +798,7 @@ impl App {
     }
 }
 
-impl App {
+impl Window {
     /// The line asked for, with its caret, and what it can be, in a box in
     /// the middle of the window, over the rest of it. Its top stays where
     /// the box centers the most it held, so the line does not move as the
@@ -866,15 +894,16 @@ impl App {
     }
 
     /// What the line asked for can be: a few of its matches around the
-    /// selected one, the characters matched highlighted. The match clicked,
-    /// if any.
+    /// selected one (from the first, when none is: the line as typed
+    /// answers), the characters matched highlighted. The match clicked, if
+    /// any.
     fn matches(text: &mut Text, ui: &mut egui::Ui, p: &sw_editor::Prompt) -> Option<usize> {
         const SHOWN: usize = SHOWN_MATCHES;
         let n = p.matches.len();
-        let first = p.selected.saturating_sub(SHOWN - 1).min(n.saturating_sub(SHOWN));
+        let first = p.selected.unwrap_or(0).saturating_sub(SHOWN - 1).min(n.saturating_sub(SHOWN));
         let mut rows = vec![];
         for (i, m) in p.matches.iter().enumerate().skip(first).take(SHOWN) {
-            let selected = i == p.selected;
+            let selected = p.selected == Some(i);
             // Runs of the characters matched, and of the others.
             let mut runs: Vec<(String, Look)> = vec![];
             let push = |runs: &mut Vec<(String, Look)>, text: &str, positions: &[usize], mono: bool| {
@@ -906,15 +935,19 @@ impl App {
             }
             rows.push(runs);
         }
-        let clicked = text.list(ui, &rows, p.selected.checked_sub(first));
+        let clicked = text.list(ui, &rows, p.selected.and_then(|s| s.checked_sub(first)));
         if n > SHOWN {
-            text.label(ui, &[(&format!("{} of {n}", p.selected + 1), Look::new(palette::COMMENT))]);
+            let count = match p.selected {
+                Some(s) => format!("{} of {n}", s + 1),
+                None => format!("{n} matches"),
+            };
+            text.label(ui, &[(&count, Look::new(palette::COMMENT))]);
         }
         clicked.map(|i| first + i)
     }
 }
 
-impl App {
+impl Window {
     /// The menu bar: every menu of `keys::MENUS`, each item with its key.
     fn menu_bar(&mut self, ui: &mut egui::Ui) {
         use sw_editor::keys::{MENUS, command, command_key};
@@ -991,10 +1024,38 @@ impl App {
     }
 }
 
-impl eframe::App for App {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+impl Window {
+    /// A window on the document of an editor, in the fonts given; its
+    /// index of the documents known, as given too.
+    fn new(editor: Editor, fonts: FontSystem, index: Index) -> Window {
+        Window {
+            title: window_title(&editor),
+            editor,
+            text: Text::new(fonts),
+            layouts: vec![],
+            cache: HashMap::new(),
+            last_cursor: None,
+            drag: None,
+            prompt_height: 0.0,
+            index,
+            indexed: Instant::now(),
+            pictures: HashMap::new(),
+            menu: None,
+            menus: 0,
+            wheel: 0.0,
+        }
+    }
+
+    /// A frame of the window: what blocks of shell printed shows, then
+    /// the window, which follows the document shown.
+    fn frame(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
-        self.window(ui);
+        // What blocks of shell running printed (not under the menu of a
+        // right click, whose items act on the document shown).
+        if self.menu.is_none() {
+            self.editor.poll();
+        }
+        self.show(ui);
         // The document shown may have changed (a link followed, back, renamed).
         let title = window_title(&self.editor);
         if title != self.title {
@@ -1004,15 +1065,74 @@ impl eframe::App for App {
         if let Some(url) = self.editor.open_url.take() {
             ctx.open_url(egui::OpenUrl::new_tab(url));
         }
-        if self.editor.quit {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+}
+
+/// The program's windows: the first one, and one for the output of each
+/// block of shell run (see `sw_doc::shell`), each a viewport of its own.
+struct App {
+    main: Window,
+    others: Vec<(egui::ViewportId, Window)>,
+    /// How many windows were opened: each one's viewport is a new one.
+    opened: u64,
+}
+
+/// The size a window of the output of a block of shell opens at.
+const OUTPUT_WINDOW: [f32; 2] = [820.0, 600.0];
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.frame(ui);
+        if self.main.editor.quit {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
         }
     }
 }
 
 impl App {
+    /// A frame of every window: the first one, then the others, each in
+    /// its viewport; those closed (or quit) go, and the documents opened in
+    /// windows of their own (see `Editor::windows`) come.
+    fn frame(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        self.main.frame(ui);
+        let mut opened: Vec<Editor> = self.main.editor.windows.drain(..).collect();
+        for (id, w) in &mut self.others {
+            let builder = egui::ViewportBuilder::default().with_title(&w.title).with_inner_size(OUTPUT_WINDOW);
+            let closed = ctx.show_viewport_immediate(*id, builder, |ui, _| {
+                w.frame(ui);
+                ui.ctx().input(|i| i.viewport().close_requested())
+            });
+            // Closed, or quit (`Ctrl+Q`, back from its first document).
+            if closed {
+                w.editor.quit = true;
+            }
+            opened.extend(w.editor.windows.drain(..));
+        }
+        // Closed, its document goes, and the block of shell writing to it
+        // ends.
+        self.others.retain(|(_, w)| !w.editor.quit);
+        for editor in opened {
+            match FontSystem::new(theme::SANS, theme::MONO) {
+                Ok(fonts) => {
+                    self.opened += 1;
+                    // Read once its panel shows.
+                    let index = Index::docs_unread(None);
+                    self.others.push((egui::ViewportId::from_hash_of(("output", self.opened)), Window::new(editor, fonts, index)));
+                }
+                Err(e) => self.main.editor.status = format!("cannot open a window: {e}"),
+            }
+        }
+        // Blocks of shell running: what they print shows as they print it.
+        if self.main.editor.running() || self.others.iter().any(|(_, w)| w.editor.running()) {
+            ctx.request_repaint_after_for(Duration::from_millis(100), egui::ViewportId::ROOT);
+        }
+    }
+}
+
+impl Window {
     /// Draws the window of the current pane and handles its input.
-    fn window(&mut self, ui: &mut egui::Ui) {
+    fn show(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         self.handle_input(&ctx);
         self.menu_bar(ui);
@@ -1232,22 +1352,7 @@ fn window() -> eframe::Result {
         Box::new(|cc| {
             theme::install(&cc.egui_ctx);
             let fonts = FontSystem::new(theme::SANS, theme::MONO)?;
-            Ok(Box::new(App {
-                editor,
-                text: Text::new(fonts),
-                layouts: vec![],
-                cache: HashMap::new(),
-                last_cursor: None,
-                drag: None,
-                prompt_height: 0.0,
-                index,
-                indexed: Instant::now(),
-                pictures: HashMap::new(),
-                title,
-                menu: None,
-                menus: 0,
-                wheel: 0.0,
-            }))
+            Ok(Box::new(App { main: Window::new(editor, fonts, index), others: vec![], opened: 0 }))
         }),
     )
 }
@@ -1288,7 +1393,7 @@ mod tests {
     /// The window on a document, without a window: frames run on the input
     /// given, a tenth of a second apart.
     struct Headless {
-        app: App,
+        app: Window,
         ctx: egui::Context,
         time: f64,
     }
@@ -1298,22 +1403,8 @@ mod tests {
             let ctx = egui::Context::default();
             theme::install(&ctx);
             let fonts = FontSystem::new(theme::SANS, theme::MONO).expect("the window's fonts");
-            let app = App {
-                editor: Editor::from_source(src).unwrap(),
-                text: Text::new(fonts),
-                layouts: vec![],
-                cache: HashMap::new(),
-                last_cursor: None,
-                drag: None,
-                prompt_height: 0.0,
-                index: Index::new(&std::env::temp_dir().join(format!("sw-gui-{}", std::process::id()))),
-                indexed: Instant::now(),
-                pictures: HashMap::new(),
-                title: String::new(),
-                menu: None,
-                menus: 0,
-                wheel: 0.0,
-            };
+            let index = Index::new(&std::env::temp_dir().join(format!("sw-gui-{}", std::process::id())));
+            let app = Window::new(Editor::from_source(src).unwrap(), fonts, index);
             let mut h = Headless { app, ctx, time: 0.0 };
             h.frame(vec![]);
             h
@@ -1324,7 +1415,7 @@ mod tests {
             let screen = Rect::from_min_size(pos2(0.0, 0.0), Vec2::new(900.0, 760.0));
             let input = egui::RawInput { screen_rect: Some(screen), time: Some(self.time), events, ..Default::default() };
             let app = &mut self.app;
-            let mut out = self.ctx.run_ui(input, |ui| app.window(ui));
+            let mut out = self.ctx.run_ui(input, |ui| app.show(ui));
             // Nothing is drawn.
             out.textures_delta.clear();
             out
@@ -1417,7 +1508,7 @@ mod tests {
         use egui::PointerButton::Primary;
         let mut h = Headless::new("hello");
         let margin = h.ctx.global_style().spacing.menu_margin;
-        // Without a cursor, a tag is the document's: no_date or hidden.
+        // Without a cursor, a tag is the document's: no_date, hidden or read_only.
         let ask = |h: &mut Headless| {
             h.app.editor.run(&Action::Prompt(sw_editor::PromptKind::Tag), &sw_editor::NoLayout);
             h.frame(vec![]);
@@ -1427,7 +1518,7 @@ mod tests {
         let prompt = |h: &Headless| h.app.editor.prompt.clone().expect("a question");
         let r = ask(&mut h);
         assert!(r.width() < 900.0 && r.height() < 200.0, "{r:?}");
-        assert_eq!(prompt(&h).matches.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(), ["no_date", "hidden"]);
+        assert_eq!(prompt(&h).matches.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(), ["no_date", "hidden", "read_only"]);
         // The wheel over the box chooses the next match (turned down), and
         // the one before, stopping at the first.
         let wheel = |dy: f32| Event::MouseWheel {
@@ -1439,13 +1530,13 @@ mod tests {
         };
         h.frame(vec![Event::PointerMoved(r.center())]);
         h.frame(vec![wheel(-1.0)]);
-        assert_eq!(prompt(&h).selected, 1);
+        assert_eq!(prompt(&h).selected, Some(1));
         h.frame(vec![wheel(3.0)]);
-        assert_eq!(prompt(&h).selected, 0);
-        // A click on a match answers with it.
+        assert_eq!(prompt(&h).selected, Some(0));
+        // A click on a match (the last one) answers with it.
         h.click(pos2(r.center().x, r.max.y - margin.bottom as f32 - 3.0), Primary);
         assert!(h.app.editor.prompt.is_none());
-        assert_eq!(h.app.editor.doc.meta("tags"), Some("hidden"));
+        assert_eq!(h.app.editor.doc.meta("tags"), Some("read_only"));
         // A click on the line places its caret: on the question, before
         // what is typed; past its end, on its row, after it.
         let r = ask(&mut h);
@@ -1490,6 +1581,75 @@ mod tests {
         h.click(at, Primary);
         assert!(!folded(&h));
         assert_eq!(h.app.editor.view().plain(), "Title\nbody\nNext");
+    }
+
+    #[test]
+    fn buttons_in_corners_run_blocks_of_shell() {
+        use egui::PointerButton::Primary;
+        let dir = std::env::temp_dir().join(format!("sw-gui-run-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = format!("<meta tangle-dir=\"{}\"/>\n<pre lang=\"sh\">\npwd\n</pre>\ntext\n<pre lang=\"rust\">\nfn main() {{}}\n</pre>", dir.display());
+        let mut h = Headless::new(&src);
+        h.app.editor.name = Some(dir.join("doc.sw"));
+        h.frame(vec![]);
+        // Only the block of shell has one.
+        let buttons: Vec<_> = (0..h.app.editor.view().blocks.len()).filter_map(|i| h.app.editor.run_button(i)).collect();
+        assert_eq!(buttons.len(), 1);
+        // In its top right corner, the pointer on it points.
+        let hovered = |h: &mut Headless, at| h.frame(vec![Event::PointerMoved(at)]).platform_output.cursor_icon == egui::CursorIcon::PointingHand;
+        let at = (0..60).flat_map(|y| (0..30).map(move |x| pos2(860.0 - 3.0 * x as f32, 3.0 * y as f32))).find(|&at| hovered(&mut h, at));
+        let at = at.expect("a button running the block");
+        h.click(at, Primary);
+        let status = &h.app.editor.status;
+        assert!(status.starts_with("running ") && status.ends_with("@1 (sh)"), "{status}");
+        // It places no cursor, and its output has a window of its own.
+        assert!(h.app.editor.selections().is_empty());
+        assert_eq!(h.app.editor.windows.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn outputs_of_blocks_of_shell_have_windows_of_their_own() {
+        let dir = std::env::temp_dir().join(format!("sw-gui-windows-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = format!("<meta tangle-dir=\"{}\"/>\n<pre lang=\"sh\">\necho one; sleep 0.3; echo two\n</pre>", dir.display());
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let window = |editor| Window::new(editor, FontSystem::new(theme::SANS, theme::MONO).unwrap(), Index::new(&dir));
+        let mut editor = Editor::from_source(&src).unwrap();
+        editor.name = Some(dir.join("doc.sw"));
+        let mut app = App { main: window(editor), others: vec![], opened: 0 };
+        let mut time = 0.0;
+        let mut frame = |app: &mut App| {
+            time += 0.1;
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), Vec2::new(900.0, 760.0))), time: Some(time), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| app.frame(ui));
+            out.textures_delta.clear();
+        };
+        let at = app.main.editor.doc.text.text.find("echo").unwrap();
+        app.main.editor.run(&Action::RunBlock(Some(at)), &sw_editor::NoLayout);
+        frame(&mut app);
+        assert_eq!(app.others.len(), 1);
+        let shown = |app: &App| app.others[0].1.editor.doc.body();
+        assert!(app.others[0].1.title.starts_with("The Software \u{2014} shell/"), "{}", app.others[0].1.title);
+        // What it prints shows as it prints it.
+        let start = Instant::now();
+        let mut one_alone = false;
+        while app.others[0].1.editor.running() {
+            assert!(start.elapsed() < Duration::from_secs(10), "it never ended");
+            frame(&mut app);
+            one_alone |= shown(&app).contains("one") && !shown(&app).contains("two");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(one_alone, "its first line never showed alone");
+        assert!(shown(&app).ends_with("<pre>\none\ntwo\n</pre>\nexit status 0"), "{}", shown(&app));
+        // The first window stays on its document.
+        assert_eq!(app.main.editor.short_name(), dir.join("doc.sw").display().to_string());
+        // Quit, it goes.
+        app.others[0].1.editor.quit = true;
+        frame(&mut app);
+        assert!(app.others.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

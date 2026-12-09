@@ -589,7 +589,7 @@ impl Editor {
     }
 
     /// The offset of the main cursor in the text.
-    fn cursor_offset(&self) -> Option<usize> {
+    pub(super) fn cursor_offset(&self) -> Option<usize> {
         self.cursor().and_then(Editor::text_at).map(|a| a.offset)
     }
 
@@ -726,7 +726,7 @@ impl Editor {
 
     /// The starts of the lines of the block holding the line at `offset`:
     /// those around it of the same markup (in order).
-    fn block_lines(&self, offset: usize) -> Vec<usize> {
+    pub(super) fn block_lines(&self, offset: usize) -> Vec<usize> {
         let t = &self.doc.text;
         let kind = t.line_kind(offset);
         let mut first = t.line_start(offset);
@@ -774,6 +774,10 @@ impl Editor {
     /// there, then those it has besides (answered, they are taken away);
     /// with what each does, or that it has it.
     pub(super) fn tag_candidates(&self) -> Vec<(String, String)> {
+        // A read-only document can only be untagged so.
+        if self.doc.read_only() {
+            return vec![(tags::READ_ONLY.into(), "it can be edited again (tagged: untag)".into())];
+        }
         let what = self.tagged();
         let has = self.tags_of(&what);
         let mut out: Vec<(String, String)> = what
@@ -805,7 +809,8 @@ impl Editor {
             self.status = "a tag is one word".into();
             return false;
         }
-        let what = self.tagged();
+        // `read_only` is a document's, wherever the cursor is.
+        let what = if tag == tags::READ_ONLY { Tagged::Document } else { self.tagged() };
         let (tags, has) = tags::toggle(&self.tags_of(&what), tag);
         match &what {
             Tagged::Title(s) => {

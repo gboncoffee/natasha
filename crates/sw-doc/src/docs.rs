@@ -54,10 +54,21 @@ pub fn short_time(t: &str) -> String {
 /// A new name for an anonymous document: the current time, in `~/sw`
 /// (never one given before, even if not saved yet).
 pub fn anonymous_name() -> PathBuf {
+    stamped(&docs_dir())
+}
+
+/// A new name for the document of the output of a block of shell run (see
+/// `shell`): the current time, in `~/sw/shell` (`shell/20261209-143005`).
+pub fn shell_name() -> PathBuf {
+    stamped(&docs_dir().join("shell"))
+}
+
+/// A new name of a document in `dir`: the current time, never one given
+/// before (even if not saved yet), numbered when one is.
+fn stamped(dir: &Path) -> PathBuf {
     static GIVEN: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(vec![]);
     let mut given = GIVEN.lock().unwrap();
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
-    let dir = docs_dir();
     let mut path = dir.join(format!("{stamp}.sw"));
     let mut n = 2;
     while files::exists(&path) || given.contains(&path) {

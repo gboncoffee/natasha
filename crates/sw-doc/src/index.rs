@@ -184,9 +184,15 @@ impl Index {
     /// The documents known while the document at `current` is edited (see
     /// [`documents`]), read now.
     pub fn docs(current: Option<&Path>) -> Index {
-        let mut index = Index { dir: docs::docs_dir(), first: Some(docs::first()), current: current.map(Path::to_path_buf), ..Index::default() };
+        let mut index = Index::docs_unread(current);
         index.refresh();
         index
+    }
+
+    /// The documents known while the document at `current` is edited, to be
+    /// read (see [`Index::refresh`]).
+    pub fn docs_unread(current: Option<&Path>) -> Index {
+        Index { dir: docs::docs_dir(), first: Some(docs::first()), current: current.map(Path::to_path_buf), ..Index::default() }
     }
 
     /// Changes the document being edited (see [`documents`]): whether it

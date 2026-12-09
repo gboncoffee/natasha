@@ -10,6 +10,7 @@ pub mod format;
 pub mod index;
 pub mod markup;
 pub mod semantics;
+pub mod shell;
 pub mod site;
 pub mod tags;
 pub mod tangle;

@@ -185,6 +185,9 @@ impl Editor {
                 thing.push(run("Tag Title…", "tag"));
             }
             Tagged::Block(_) => {
+                if self.in_shell_block() {
+                    thing.push(run("Run Block", "run-block"));
+                }
                 thing.extend([run("Tangle Block To…", "tangle-to"), run("Tag Block…", "tag"), run("Tangle", "tangle")]);
             }
             Tagged::Document => {}

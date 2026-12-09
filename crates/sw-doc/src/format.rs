@@ -629,7 +629,9 @@ fn push_char(out: &mut String, c: char, rest: &str) {
     }
 }
 
-fn escape(s: &str) -> String {
+/// Text written as it reads: `<` and `>` escaped (and `&` where it would
+/// read as one of them).
+pub fn escape(s: &str) -> String {
     let mut out = String::new();
     for (i, c) in s.char_indices() {
         push_char(&mut out, c, &s[i + c.len_utf8()..]);
@@ -637,7 +639,8 @@ fn escape(s: &str) -> String {
     out
 }
 
-fn escape_attr(s: &str) -> String {
+/// Text written as the value of an attribute: escaped as text, and `"` too.
+pub fn escape_attr(s: &str) -> String {
     let mut out = String::new();
     for (i, c) in s.char_indices() {
         match c {

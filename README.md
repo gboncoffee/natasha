@@ -8,8 +8,10 @@ tasks, where its links go (and which lead nowhere), and which documents link
 to it.
 
 Code is only formatting: verbatim text in blocks (in a language, if given) or
-inside the text. It is never run, but blocks of code can be written to the
-files they belong to ([literate programming](#literate-programming)).
+inside the text. Blocks of code can be written to the files they belong to
+([literate programming](#literate-programming)), and blocks of shell run,
+what they print shown as they print it, in a window of its own
+([Running blocks of shell](#running-blocks-of-shell)).
 
 ```bash
 ./install.sh                                     # build and install it as ~/usr/bin/sw
@@ -185,6 +187,17 @@ match, `Tab` completes the line to it and `Enter` answers with it;
 `Ctrl+Enter` answers with the line as typed (a new document whose name
 matches others).
 
+A match need not be chosen: `Up` from the first one chooses none (and
+`Down` from the last), and `Enter` then answers with the line as typed.
+Asked for a path or a directory (`Image: `, `Tangle to: `, `Default tangle
+to: `, `Tangle directory: `, `Export to: `), which any text can be, none is
+chosen as the line is typed: what is offered first (the directory it has,
+`~`) is chosen only while nothing is typed, so that typing `~` answers `~`,
+though `~/sw` is offered; `Down` chooses the first match and `Tab`
+completes the line to it. Asked for something to choose among (a document,
+a target, a command, a language, a tag), the best match is chosen as the
+line is typed.
+
 A question of yes or no (`(y/n)`) has no line to type: `y` answers yes at
 once, and `n`, or anything else typed, no. Its answers are offered as
 matches are, no chosen at first: `Up` and `Down` choose and `Enter`
@@ -204,7 +217,8 @@ A right click shows a menu of what can be done with what it is on
 * on a link: follow it (open it in the browser, a URL), copy where it goes;
 * on an image, its text or its picture: copy the path of its file, tag it;
 * on a title: copy a link to it (`notes#next-steps`), tag it;
-* in a block of code: the file it is tangled to, tag it, tangle;
+* in a block of code: run it (a block of shell), the file it is tangled
+  to, tag it, tangle;
 * on a task: check or uncheck it; in a verse, join the syllable with the
   one before;
 * anywhere in the text, as well: paste, select everything, remove the
@@ -447,6 +461,7 @@ after what it holds) only unfolds it, what it would join showing first.
 | `Ctrl+Space` | check or uncheck the checklist item |
 | `Ctrl+Shift+O` | show or hide the outline and backlinks |
 | `Ctrl+Shift+T` | write the blocks of code to their files (tangle) |
+| `Ctrl+Shift+Enter` | run the block of shell in the tangle directory, its output in a new window |
 | `Alt+Left` | go back where the last link was followed from |
 
 Every typed character inserts itself. A click places the cursor (on a link,
@@ -497,7 +512,7 @@ fn not_written() {}
   `tangle="no"` keeps a block out of every file.
 * Relative files are in `tangle-dir` (relative to the document's directory),
   or, without it, in the document's directory; `~/x` is in the home
-  directory.
+  directory, and `~` is it.
 * A file is made of its blocks, a blank line between two of them, and
   written only when that changes what it holds (its directories made).
   Files no block goes to any more are left as they are. Only documents
@@ -524,6 +539,48 @@ is edited with `Ctrl+E`. A block started with `\block`
 another is typed. A block of code shows its language and its file
 (`rust → src/main.rs`) at its top right.
 
+### Running blocks of shell
+
+A block of code in a shell (its language, or the document's `lang`, is
+`sh`, `bash`, `zsh`, `dash`, `ksh` or `fish`) can be run:
+`Ctrl+Shift+Enter` (`run-block`, File, Run Block, or the menu of a right
+click in it) runs the block of the cursor, and the button in its top right
+corner (`▶`, on the left of its language) runs it too. The shell named runs
+it (`bash -c <its text>`), in the document's **tangle directory**, its
+`tangle-dir` (see above). A document without one is asked for one first
+(`Tangle directory: `, `~`, the home directory, offered and chosen unless
+another is typed), which becomes its `tangle-dir`, then the block runs
+there; answered with nothing (`Ctrl+Enter`), nothing runs. It reads
+nothing, and what it prints, to its output and its errors, is kept as it is
+printed.
+
+What it prints goes to a new document, **`shell/<time>`**
+(`~/sw/shell/20261209-143005.sw`), opened at once in a **window of its
+own**, as it prints it: the document holds a link to the block run
+(`notes@12`), then a block of code where its output goes, a line at a time
+as they come, and, once it ends, a paragraph right after it saying how
+(`exit status 0`, `exit status 2`, `killed by a signal`):
+
+```html
+<a href="notes@12">notes@12</a>
+<pre>
+ls: cannot access 'x': No such file or directory
+</pre>
+exit status 2
+```
+
+It runs in the background, the windows going on meanwhile, several at once
+too; the status bar of its window says `running notes@12 (sh)`, then `ran
+notes@12: exit status 0`. Its window is a window of The Software like the first: its
+document is tagged `read_only` (see [Tags](#tags)): untagged, it can be
+edited (what is done before more output comes is no longer undone). It is
+saved, and links are followed from it (the output goes on to the document,
+`Alt+Left` comes back to it). Like a document started with
+`Ctrl+T`, it is written only when saved. Closing its window (or `Ctrl+Q`
+there, or `Alt+Left` from its document) ends the block, if it is still
+running (its process group is sent `SIGTERM`). While the document's markup
+is open (`Ctrl+E`), the output waits for it to close.
+
 ## Tags
 
 A title, a block of code, an image or the whole document can have tags:
@@ -547,6 +604,18 @@ org-mode does (`:sidebar:`), and the status bar those of the document.
 | `no_date` | the document | its page does not say when it was created |
 | `hidden` | a title, a block of code, an image | not exported (a title with its whole section, as org-mode's `noexport`), as a page nor as Markdown; a block of code is still tangled |
 | `hidden` | the document | not exported when linked to: a link to it is only its text (exported itself, it is) |
+| `read_only` | the document | it cannot be edited: its only edit is untagging it (see below) |
+
+A document tagged `read_only` is read, not edited: typing, deleting,
+pasting, formatting, checking, folding, undoing and setting its metadata
+(its language, its tangling) are refused (the status bar says so), in its
+markup too. It is still gone through, selected and copied from, saved,
+renamed, tangled, exported and its blocks of shell run (the directories
+answered are not kept in it). Its only edit is taking the tag away: `tag`
+(Format, Tag…) offers only `read_only` then, which, answered, untags the
+document wherever the cursor is; the document is edited as any other from
+then on. The output of a block of shell is tagged so (see
+[Running blocks of shell](#running-blocks-of-shell)).
 
 ## Exporting
 
@@ -675,10 +744,10 @@ tagged `hidden` is in neither. Images are images in both, their texts their desc
 
 | Crate | Role |
 |---|---|
-| `sw-doc` | Documents: rich text (`text.rs`: a string with its formatting as ranges, places as offsets and depths among markers, edits that move places along), the markup format (`format.rs`, parsed and printed with round trip), what the text means (`semantics.rs`), what its lines hold and fold (`folds.rs`), the index of the documents known, those of `~/sw` and those linked to (`index.rs`), export to Markdown and HTML (`export.rs`) and of a document and those it links to as a website (`site.rs`), where documents live and how links name places (`docs.rs`), and tangling blocks of code into files (`tangle.rs`). |
-| `sw-editor` | Editing kernel independent of any GUI: the view (styled blocks plus the places of the cursor), multiple selections kept valid across edits, undo, the editing actions (`action.rs`), the keys and clicks that run them (`keys.rs`) and the menu of a right click (`editor/menu.rs`). |
+| `sw-doc` | Documents: rich text (`text.rs`: a string with its formatting as ranges, places as offsets and depths among markers, edits that move places along), the markup format (`format.rs`, parsed and printed with round trip), what the text means (`semantics.rs`), what its lines hold and fold (`folds.rs`), the index of the documents known, those of `~/sw` and those linked to (`index.rs`), export to Markdown and HTML (`export.rs`) and of a document and those it links to as a website (`site.rs`), where documents live and how links name places (`docs.rs`), tangling blocks of code into files (`tangle.rs`) and running blocks of shell (`shell.rs`). |
+| `sw-editor` | Editing kernel independent of any GUI: the view (styled blocks plus the places of the cursor), multiple selections kept valid across edits, undo, the editing actions (`action.rs`), the keys and clicks that run them (`keys.rs`), the menu of a right click (`editor/menu.rs`) and the blocks of shell running in the background (`editor/shell.rs`). |
 | `sw-text` | The typographic stack, independent of any GUI: fontconfig (loaded at run time) matches fonts, finds a fallback font for every character the requested one lacks and dictates rendering options; HarfRust shapes; UAX #14 line breaking and grapheme clusters give lines and cursor positions; FreeType hints and rasterizes. |
-| `sw-gui` | The egui window: turns key presses and clicks into key names, draws the view, the selections, the pictures of images and the panel of what the document means (all text laid out by `sw-text`, `text.rs`), and provides layout for vertical motion. |
+| `sw-gui` | The egui windows (the first one, and one for the output of each block of shell run, each a viewport of its own): turns key presses and clicks into key names, draws the view, the selections, the pictures of images and the panel of what the document means (all text laid out by `sw-text`, `text.rs`), and provides layout for vertical motion. |
 | `sw-cli` | `sw render`, `export`, `fmt`, `outline`, `tasks`, `links`, `backlinks`, `tangle` (a library the window's program runs when given arguments, and a program of its own). |
 
 ### Text rendering

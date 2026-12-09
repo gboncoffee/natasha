@@ -15,7 +15,7 @@
 //!   document's own directory); without it, the document's directory;
 //! * `tangle-on-save="yes"`: saving the document tangles it.
 //!
-//! `~/x` is in the home directory (`docs::home`). A file is made of every
+//! `~/x` is in the home directory (`docs::home`), and `~` is it. A file is made of every
 //! block going to it, of every document that may share it (see
 //! [`neighbours`]): ordered by the documents' files, then as they are in
 //! each document, a blank line between two blocks.
@@ -60,19 +60,23 @@ pub fn effective(meta: &Metadata, lang: &str, tangle: &str) -> (String, Option<S
     (lang.to_string(), target.filter(|t| !t.is_empty() && *t != NO).map(str::to_string))
 }
 
-/// A path as written in metadata: `~/x` in the home directory, an absolute
-/// one as it is, a relative one in `base`.
+/// A path as written in metadata: `~/x` in the home directory (`~`, the
+/// home directory), an absolute one as it is, a relative one in `base`.
 fn expand(written: &str, base: Option<&Path>) -> Result<PathBuf, String> {
     let path = match written.strip_prefix("~/") {
         Some(rest) => docs::home().join(rest),
+        None if written == "~" => docs::home(),
         None if Path::new(written).is_absolute() => PathBuf::from(written),
         None => base.ok_or_else(|| format!("{written} is relative, and the document has no file yet"))?.join(written),
     };
     Ok(files::normalize(&path))
 }
 
-/// The directory relative files of a document are in.
-fn base(path: Option<&Path>, meta: &Metadata) -> Result<Option<PathBuf>, String> {
+/// The directory relative files of a document are in, and its blocks of
+/// shell run in (see `shell`): its `tangle-dir`, or else its own directory
+/// (`None`: it has no file yet, and no `tangle-dir` from the root or the
+/// home directory).
+pub fn dir(path: Option<&Path>, meta: &Metadata) -> Result<Option<PathBuf>, String> {
     let dir = path.and_then(files::dir_of);
     match get(meta, DIR) {
         "" => Ok(dir),
@@ -94,7 +98,7 @@ pub struct Block {
 /// The blocks of a document that go to files, in order. `path` is the
 /// document's file (`None`: it has none yet).
 pub fn blocks(path: Option<&Path>, doc: &Document) -> Result<Vec<Block>, String> {
-    let base = base(path, &doc.meta);
+    let base = dir(path, &doc.meta);
     let mut out = vec![];
     for b in semantics::code_blocks(&doc.text) {
         let (lang, Some(target)) = effective(&doc.meta, &b.lang, &b.tangle) else { continue };
@@ -262,6 +266,7 @@ mod tests {
         assert_eq!(expand("src/../a.rs", base), Ok(PathBuf::from("/p/a.rs")));
         assert_eq!(expand("/x/./y", None), Ok(PathBuf::from("/x/y")));
         assert_eq!(expand("~/z", None), Ok(docs::home().join("z")));
+        assert_eq!(expand("~", None), Ok(docs::home()));
         assert!(expand("a.rs", None).is_err());
         assert_eq!(files::normalize(Path::new("../a/../../b")), PathBuf::from("../../b"));
         assert_eq!(files::normalize(Path::new("/../a")), PathBuf::from("/a"));

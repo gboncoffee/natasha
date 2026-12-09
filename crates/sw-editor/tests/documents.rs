@@ -336,8 +336,10 @@ fn images_are_offered_from_beside_the_document() {
         assert!(names.contains(&n.to_string()), "{n} in {names:?}");
     }
     assert_eq!(names.len(), 2, "{names:?}");
+    // A path: what is typed answers until a match is chosen (Tab, Down).
     typing(&mut e, "b");
-    keys(&mut e, &["Enter"]);
+    assert_eq!(e.prompt.as_ref().unwrap().choice(), None);
+    keys(&mut e, &["Tab", "Enter"]);
     assert_eq!(e.doc.body(), "<img src=\"sub/b.JPG\"/>");
     // Its file is next to the document.
     assert_eq!(docs::image_path("sub/b.JPG", &e.base_dir()), e.base_dir().join("sub/b.JPG"));
@@ -402,6 +404,135 @@ fn documents_are_tangled_by_command_and_on_save() {
     let mut e = first("no code\n");
     keys(&mut e, &["Ctrl+Shift+T"]);
     assert_eq!(e.status, "nothing to tangle");
+}
+
+/// The editor of the window the block of shell just run opened: the
+/// document of its output.
+fn output(e: &mut Editor) -> Editor {
+    assert_eq!(e.windows.len(), 1, "{}", e.status);
+    e.windows.pop().unwrap()
+}
+
+/// Writes what the block of shell writing to `o` prints, until `done` says
+/// so of its document (or it ends, when `done` is `None`).
+fn poll_until(o: &mut Editor, done: Option<&dyn Fn(&Editor) -> bool>) {
+    let start = std::time::Instant::now();
+    loop {
+        o.poll();
+        match done {
+            Some(f) if f(o) => return,
+            None if !o.running() => return,
+            _ => {}
+        }
+        assert!(start.elapsed() < std::time::Duration::from_secs(10), "it never came: {}", o.doc.body());
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn blocks_of_shell_run_in_the_tangle_directory() {
+    let h = home();
+    let path = h.join("lit/run.sw");
+    let body = "<meta tangle-dir=\"out\"/>\nIntro\n<pre lang=\"sh\">\npwd\necho \"<b>\"\n</pre>\n<pre lang=\"bash\">\necho $BASH_VERSINFO\nexit 2\n</pre>\n<pre lang=\"rust\">\nfn main() {}\n</pre>\n";
+    sw_doc::files::write(&path, body.as_bytes()).unwrap();
+    std::fs::create_dir_all(h.join("lit/out")).unwrap();
+    let mut e = Editor::open_or_new(&path).unwrap();
+    // The block of the cursor: its output, in a window of its own.
+    keys(&mut e, &["Ctrl+Home", "Down", "Down"]);
+    keys(&mut e, &["Ctrl+Shift+Enter"]);
+    assert_eq!(e.status, "running ~/lit/run.sw@2 (sh)");
+    assert!(!e.running());
+    let mut o = output(&mut e);
+    assert!(o.short_name().starts_with("shell/"), "{}", o.short_name());
+    assert!(o.running());
+    // Not saved yet.
+    assert!(o.modified() && !o.name.as_ref().unwrap().exists());
+    poll_until(&mut o, None);
+    assert_eq!(o.status, "ran ~/lit/run.sw@2: exit status 0");
+    let out = std::fs::canonicalize(h.join("lit/out")).unwrap();
+    // How it ended, in a paragraph after its output.
+    assert_eq!(o.doc.body(), format!("<a href=\"~/lit/run.sw@2\">~/lit/run.sw@2</a>\n<pre>\n{}\n&lt;b&gt;\n</pre>\nexit status 0", out.display()));
+    // Its link goes to the block.
+    assert_eq!(docs::resolve_target("~/lit/run.sw@2", None), Ok((Some(path.clone()), Location::Line(2, None))));
+    // Another shell, by name; how it ended, when not well.
+    let bash = e.doc.text.text.find("echo $BASH").unwrap();
+    e.run(&Action::Move(Motion::To(Pos::Text(At::new(bash, 0)))), &NoLayout);
+    keys(&mut e, &["Alt+X"]);
+    typing(&mut e, "run-block");
+    keys(&mut e, &["Ctrl+Enter"]);
+    assert_eq!(e.status, "running ~/lit/run.sw@4 (bash)");
+    let mut o = output(&mut e);
+    poll_until(&mut o, None);
+    assert_eq!(o.status, "ran ~/lit/run.sw@4: exit status 2");
+    assert!(o.doc.body().starts_with("<a href=\"~/lit/run.sw@4\">~/lit/run.sw@4</a>\n<pre>\n"), "{}", o.doc.body());
+    assert!(o.doc.body().ends_with("\n</pre>\nexit status 2"), "{}", o.doc.body());
+    // Neither code of another language nor text are run.
+    let rust = e.doc.text.text.find("fn main").unwrap();
+    e.run(&Action::Move(Motion::To(Pos::Text(At::new(rust, 0)))), &NoLayout);
+    keys(&mut e, &["Ctrl+Shift+Enter"]);
+    assert_eq!(e.status, "not a block of shell (sh, bash, zsh…)");
+    keys(&mut e, &["Ctrl+Home"]);
+    keys(&mut e, &["Ctrl+Shift+Enter"]);
+    assert_eq!(e.status, "not in a block of code");
+    // A directory that is not there.
+    std::fs::remove_dir_all(h.join("lit/out")).unwrap();
+    keys(&mut e, &["Down"]);
+    keys(&mut e, &["Ctrl+Shift+Enter"]);
+    assert!(e.status.starts_with("cannot run ~/lit/run.sw@2: cannot run sh in "), "{}", e.status);
+    assert!(e.windows.is_empty());
+}
+
+#[test]
+fn blocks_of_shell_print_as_they_run() {
+    let h = home();
+    let path = h.join("lit/live.sw");
+    sw_doc::files::write(&path, b"<pre lang=\"sh\">\npwd; echo one; sleep 0.5; echo two\n</pre>\n").unwrap();
+    let mut e = Editor::open_or_new(&path).unwrap();
+    keys(&mut e, &["Ctrl+Home"]);
+    // Without a tangle directory, one is asked for, the home directory first.
+    keys(&mut e, &["Ctrl+Shift+Enter"]);
+    let p = e.prompt.as_ref().expect("a tangle directory asked for");
+    assert_eq!((p.question(), p.choice()), ("Tangle directory: ", Some("~")));
+    keys(&mut e, &["Enter"]);
+    assert_eq!(e.doc.meta("tangle-dir"), Some("~"));
+    assert_eq!(e.status, "running ~/lit/live.sw@1 (sh)");
+    let mut o = output(&mut e);
+    // What it prints shows as it prints it.
+    poll_until(&mut o, Some(&|o: &Editor| o.doc.body().contains("one")));
+    let home = std::fs::canonicalize(&h).unwrap();
+    assert_eq!(o.doc.body(), format!("<a href=\"~/lit/live.sw@1\">~/lit/live.sw@1</a>\n<pre>\n{}\none\n</pre>\n", home.display()));
+    assert!(o.running());
+    // It is read-only: what it prints is all it holds.
+    assert_eq!(o.doc.meta("tags"), Some("read_only"));
+    keys(&mut o, &["Ctrl+End"]);
+    typing(&mut o, "typed");
+    assert_eq!(o.status, "the document is read-only (untag it read_only to edit it)");
+    assert!(!o.doc.body().contains("typed"));
+    // Away from it (its link followed), it goes on to it.
+    o.run(&Action::Goto("~/lit/live.sw@1".into()), &NoLayout);
+    assert_eq!(o.short_name(), "~/lit/live.sw");
+    poll_until(&mut o, None);
+    keys(&mut o, &["Alt+Left"]);
+    assert!(o.short_name().starts_with("shell/"));
+    assert!(o.doc.body().ends_with("\none\ntwo\n</pre>\nexit status 0"), "{}", o.doc.body());
+    // A read-only document runs it in the directory answered, but keeps none.
+    let path = h.join("lit/ro.sw");
+    sw_doc::files::write(&path, b"<meta tags=\"read_only\"/>\n<pre lang=\"sh\">\npwd\n</pre>\n").unwrap();
+    let mut e = Editor::open_or_new(&path).unwrap();
+    keys(&mut e, &["Ctrl+Home", "Ctrl+Shift+Enter", "Enter"]);
+    assert_eq!(e.status, "running ~/lit/ro.sw@1 (sh)");
+    assert_eq!(e.doc.meta("tangle-dir"), None);
+    let mut o = output(&mut e);
+    poll_until(&mut o, None);
+    assert!(o.doc.body().contains(&format!("<pre>\n{}\n</pre>", home.display())), "{}", o.doc.body());
+    // Answered with nothing, nothing runs.
+    let path = h.join("lit/none.sw");
+    sw_doc::files::write(&path, b"<pre lang=\"sh\">\ntrue\n</pre>\n").unwrap();
+    let mut e = Editor::open_or_new(&path).unwrap();
+    keys(&mut e, &["Ctrl+Home", "Ctrl+Shift+Enter", "Ctrl+Enter"]);
+    assert_eq!(e.status, "not run: no tangle directory");
+    assert_eq!(e.doc.meta("tangle-dir"), None);
+    assert!(e.windows.is_empty());
 }
 
 #[test]
@@ -538,6 +669,56 @@ fn links_are_followed_from_the_menu_of_a_right_click() {
 }
 
 #[test]
+fn prompts_need_no_match_chosen() {
+    let mut e = first("x\n");
+    let choice = |e: &Editor| e.prompt.as_ref().unwrap().choice().map(str::to_string);
+    // A directory: what is offered first is chosen while nothing is typed;
+    // what is typed answers as it is, though a match begins with it.
+    e.run(&Action::SetTangleDir("~/sw".into()), &NoLayout);
+    keys(&mut e, &["Alt+X"]);
+    typing(&mut e, "tangle-dir");
+    keys(&mut e, &["Enter"]);
+    assert_eq!(choice(&e).as_deref(), Some("~/sw"));
+    typing(&mut e, "~");
+    assert_eq!(choice(&e), None);
+    assert_eq!(e.prompt.as_ref().unwrap().matches[0].text, "~/sw");
+    // Down chooses the first, Up from it none again.
+    keys(&mut e, &["Down"]);
+    assert_eq!(choice(&e).as_deref(), Some("~/sw"));
+    keys(&mut e, &["Up"]);
+    assert_eq!(choice(&e), None);
+    keys(&mut e, &["Enter"]);
+    assert_eq!(e.doc.meta("tangle-dir"), Some("~"));
+    // A command: the best match is chosen as it is typed, and Up from it
+    // chooses none: what is typed answers.
+    keys(&mut e, &["Alt+X"]);
+    typing(&mut e, "tgpnl");
+    assert_eq!(choice(&e).as_deref(), Some("toggle-panel"));
+    let n = e.prompt.as_ref().unwrap().matches.len();
+    keys(&mut e, &["Up"]);
+    assert_eq!(choice(&e), None);
+    // Up again, from none, the last; Down, none again, then the first.
+    keys(&mut e, &["Up"]);
+    assert_eq!(e.prompt.as_ref().unwrap().selected, Some(n - 1));
+    keys(&mut e, &["Down", "Down"]);
+    assert_eq!(choice(&e).as_deref(), Some("toggle-panel"));
+    keys(&mut e, &["Up", "Enter"]);
+    assert_eq!(e.status, "no command tgpnl");
+    assert!(!e.panel);
+    // A question of yes or no always has an answer chosen.
+    e.name = Some(home().join("sw/doomed.sw"));
+    keys(&mut e, &["Alt+X"]);
+    typing(&mut e, "delete-document");
+    keys(&mut e, &["Enter"]);
+    assert_eq!(choice(&e).as_deref(), Some("no"));
+    keys(&mut e, &["Up"]);
+    assert_eq!(choice(&e).as_deref(), Some("yes"));
+    keys(&mut e, &["Up"]);
+    assert_eq!(choice(&e).as_deref(), Some("no"));
+    keys(&mut e, &["Escape"]);
+}
+
+#[test]
 fn prompts_answer_the_mouse() {
     let mut e = first("x\n");
     keys(&mut e, &["Alt+X"]);
@@ -545,12 +726,18 @@ fn prompts_answer_the_mouse() {
     let n = e.prompt.as_ref().unwrap().matches.len();
     // The wheel chooses among the matches, stopping at the first and the last.
     assert!(e.scroll_matches(2));
-    assert_eq!(selected(&e), 2);
+    assert_eq!(selected(&e), Some(2));
     assert!(e.scroll_matches(-5));
-    assert_eq!(selected(&e), 0);
+    assert_eq!(selected(&e), Some(0));
     assert!(!e.scroll_matches(-1));
     assert!(e.scroll_matches(1000));
-    assert_eq!(selected(&e), n - 1);
+    assert_eq!(selected(&e), Some(n - 1));
+    // With none chosen, turned down, from the first; turned up, nothing.
+    keys(&mut e, &["Down"]);
+    assert_eq!(selected(&e), None);
+    assert!(!e.scroll_matches(-1));
+    assert!(e.scroll_matches(1));
+    assert_eq!(selected(&e), Some(0));
     // A click on its text places its cursor (past it, at its end).
     typing(&mut e, "tgpnl");
     assert!(e.pointer_prompt("Left", 2));

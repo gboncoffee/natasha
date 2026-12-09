@@ -6,7 +6,8 @@
 //! (`<img src="me.png" tags="favicon hidden"/>`) and in the document's
 //! metadata (`<meta tags="no_date"/>`). Any word is a tag; those of
 //! [`TITLE`], [`BLOCK`], [`IMAGE`] and [`DOCUMENT`] mean something when the
-//! document is exported (see `export` and `site`).
+//! document is exported (see `export` and `site`), and [`READ_ONLY`] while
+//! it is edited.
 
 /// A title's section is the page's sidebar.
 pub const SIDEBAR: &str = "sidebar";
@@ -22,6 +23,8 @@ pub const HIDDEN: &str = "hidden";
 pub const RAW: &str = "raw";
 /// The document's page does not say when it was created.
 pub const NO_DATE: &str = "no_date";
+/// The document cannot be edited: its only edit is taking this tag away.
+pub const READ_ONLY: &str = "read_only";
 
 /// The metadata holding the document's tags.
 pub const META: &str = "tags";
@@ -40,8 +43,11 @@ pub const BLOCK: &[(&str, &str)] = &[(RAW, "exported as it is, not as code"), (H
 pub const IMAGE: &[(&str, &str)] = &[(FAVICON, "its picture is the page's icon"), (HIDDEN, "not exported")];
 
 /// The tags meaning something on a document, and what.
-pub const DOCUMENT: &[(&str, &str)] =
-    &[(NO_DATE, "its page does not say when it was created"), (HIDDEN, "not exported when linked to")];
+pub const DOCUMENT: &[(&str, &str)] = &[
+    (NO_DATE, "its page does not say when it was created"),
+    (HIDDEN, "not exported when linked to"),
+    (READ_ONLY, "it cannot be edited, but to untag it"),
+];
 
 /// The tags of a list of them (`"sidebar footer"`).
 pub fn list(tags: &str) -> impl Iterator<Item = &str> {

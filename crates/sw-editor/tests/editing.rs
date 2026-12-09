@@ -1112,7 +1112,7 @@ fn images_are_tagged_in_them_or_right_after_them() {
     keys(&mut e, &["Alt+X"]);
     typing(&mut e, "tag");
     keys(&mut e, &["Ctrl+Enter"]);
-    assert_eq!(offered(&e), ["no_date", "hidden"]);
+    assert_eq!(offered(&e), ["no_date", "hidden", "read_only"]);
 }
 
 #[test]
@@ -1154,7 +1154,7 @@ fn tags_are_given_to_the_title_the_block_of_code_or_the_document() {
     keys(&mut e, &["Ctrl+End", "PageUp", "PageUp"]);
     assert_eq!(e.cursor(), Some(Pos::Text(At::new(4, 0))));
     tag(&mut e);
-    assert_eq!(offered(&e), ["no_date", "hidden"]);
+    assert_eq!(offered(&e), ["no_date", "hidden", "read_only"]);
     keys(&mut e, &["Enter"]);
     assert_eq!(e.status, "the document is tagged no_date");
     tag(&mut e);
@@ -1228,13 +1228,22 @@ fn right_clicks_on_blocks_of_code_and_images() {
     let mut e = editor("x\n<pre lang=\"sh\">\nls\n</pre>\n");
     let pre = e.view().blocks.iter().position(|b| matches!(b.kind, BlockKind::Pre { .. })).unwrap();
     assert!(e.pointer("Right", 1, pre, 1, &NoLayout));
-    // Code has no anchors.
-    assert_eq!(menu(&e), [vec!["Tangle Block To…", "Tag Block…", "Tangle"], vec!["Paste", "Select All"], vec!["Make Plain Paragraph"], vec!["Copy Link Here"]]);
+    // Code has no anchors; a block of shell runs.
+    assert_eq!(
+        menu(&e),
+        [vec!["Run Block", "Tangle Block To…", "Tag Block…", "Tangle"], vec!["Paste", "Select All"], vec!["Make Plain Paragraph"], vec!["Copy Link Here"]]
+    );
+    assert_eq!(e.menu.as_ref().unwrap()[0][0].key, Some("Ctrl+Shift+Enter"));
     choose(&mut e, "Tag Block…");
     assert_eq!(e.prompt.as_ref().map(|p| p.question()), Some("Tag: "));
     // While a line is asked for, no menu.
     assert!(!e.pointer("Right", 1, pre, 1, &NoLayout));
     assert!(e.menu.is_none());
+    // Code of another language does not.
+    let mut e = editor("x\n<pre lang=\"rust\">\nfn main() {}\n</pre>\n");
+    let pre = e.view().blocks.iter().position(|b| matches!(b.kind, BlockKind::Pre { .. })).unwrap();
+    assert!(e.pointer("Right", 1, pre, 1, &NoLayout));
+    assert_eq!(menu(&e)[0], ["Tangle Block To…", "Tag Block…", "Tangle"]);
     // An image's picture, clicked: the image.
     let mut e = editor("A cat: <img src=\"pics/cat.png\" alt=\"Tom\"/>, and <img src=\"dog.png\"/>.");
     assert!(e.pointer_image("Right", 0, 1, &NoLayout));
@@ -1435,4 +1444,60 @@ impl RunCommand for Editor {
         self.run(&sw_editor::keys::command(name).expect("a command"), &NoLayout);
         self.doc.body() != before.0 || (self.status.is_empty() && before.1.is_empty())
     }
+}
+
+#[test]
+fn read_only_documents_are_only_untagged() {
+    let src = "<meta tags=\"no_date read_only\"/>\n<h2>Title</h2>\nsome text\n<ul>\n<li><input type=\"checkbox\"/> a task</li>\n</ul>\n";
+    let mut e = editor(src);
+    let body = source(&e);
+    let refused = "the document is read-only (untag it read_only to edit it)";
+    // Neither typed into, deleted from, pasted into nor formatted.
+    keys(&mut e, &["Down", "End"]);
+    typing(&mut e, "x");
+    assert_eq!(e.status, refused);
+    keys(&mut e, &["Backspace", "Ctrl+Shift+K", "Ctrl+U", "Ctrl+Space", "Tab"]);
+    e.clipboard = "pasted".into();
+    keys(&mut e, &["Ctrl+V", "Ctrl+X", "Ctrl+Z"]);
+    e.run(&Action::ToggleFold(None), &NoLayout);
+    e.run(&Action::ToggleCheck(Some(source(&e).len())), &NoLayout);
+    e.run(&Action::SetDefaultLanguage("rust".into()), &NoLayout);
+    assert_eq!(source(&e), body);
+    assert_eq!(e.status, refused);
+    assert_eq!(e.doc.meta("lang"), None);
+    // But moved in, selected and copied from.
+    keys(&mut e, &["Ctrl+L", "Ctrl+C"]);
+    assert_eq!(e.clipboard, "some text");
+    // Its markup shows, but is not edited either.
+    keys(&mut e, &["Ctrl+E"]);
+    assert!(e.source.is_some());
+    typing(&mut e, "y");
+    keys(&mut e, &["Ctrl+E"]);
+    assert_eq!(source(&e), body);
+    // Only read_only is offered to tag it with, wherever the cursor is
+    // (on the title), and its only edit is untagging it.
+    keys(&mut e, &["Ctrl+Home"]);
+    keys(&mut e, &["Alt+X"]);
+    typing(&mut e, "tag");
+    keys(&mut e, &["Enter"]);
+    let p = e.prompt.as_ref().expect("a tag asked for");
+    assert_eq!(p.matches.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(), ["read_only"]);
+    typing(&mut e, "other");
+    keys(&mut e, &["Ctrl+Enter"]);
+    assert_eq!(e.status, refused);
+    keys(&mut e, &["Alt+X"]);
+    typing(&mut e, "tag");
+    keys(&mut e, &["Enter", "Enter"]);
+    assert_eq!(e.status, "the document is no longer tagged read_only");
+    assert_eq!(e.doc.meta("tags"), Some("no_date"));
+    assert_eq!(source(&e), body);
+    // Then it is edited as any other.
+    keys(&mut e, &["Down", "End"]);
+    typing(&mut e, "!");
+    assert!(source(&e).contains("some text!"), "{}", source(&e));
+    // Tagged again, it is read-only again.
+    e.run(&Action::Tag("read_only".into()), &NoLayout);
+    assert!(e.doc.read_only());
+    typing(&mut e, "?");
+    assert!(!source(&e).contains('?'));
 }

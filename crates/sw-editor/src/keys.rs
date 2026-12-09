@@ -82,6 +82,7 @@ pub const KEYMAP: &[(&str, &str)] = &[
     ("Ctrl+Shift+O", "show or hide the outline and backlinks"),
     ("Alt+Left", "go back where the last link was followed from"),
     ("Ctrl+Shift+T", "write the blocks of code to their files (tangle)"),
+    ("Ctrl+Shift+Enter", "run the block of shell in the tangle directory, its output in a new window"),
     ("Alt+X", "run a command by its name"),
 ];
 
@@ -97,6 +98,7 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
     ("rename", "Ctrl+R", "rename the document"),
     ("delete-document", "", "delete the document, once confirmed"),
     ("tangle", "Ctrl+Shift+T", "write the blocks of code to their files (tangle)"),
+    ("run-block", "Ctrl+Shift+Enter", "run the block of shell in the tangle directory, its output in a new window"),
     ("toggle-tangle-on-save", "", "tangle the document whenever it is saved, or stop"),
     ("export-html", "", "write the document and those it links to as pages of HTML"),
     ("return", "Alt+Left", "go back where the last link was followed from"),
@@ -151,6 +153,7 @@ pub const MENUS: &[(&str, &[(&str, &str)])] = &[
             ("", ""),
             ("Tangle", "tangle"),
             ("Tangle on Save", "toggle-tangle-on-save"),
+            ("Run Block", "run-block"),
             ("", ""),
             ("Export HTML…", "export-html"),
             ("", ""),
@@ -326,6 +329,7 @@ pub fn binding(name: &str) -> Option<Action> {
         "Ctrl+Space" => ToggleCheck(None),
         "Ctrl+Shift+O" => TogglePanel,
         "Ctrl+Shift+T" => Tangle,
+        "Ctrl+Shift+Enter" => RunBlock(None),
         "Alt+X" => Prompt(PromptKind::Command),
         _ => return None,
     })
