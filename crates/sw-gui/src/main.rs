@@ -154,6 +154,11 @@ const PARAGRAPH_SPACE: f32 = 8.0;
 /// How far a verse is set in from the left.
 const VERSE_INDENT: f32 = 24.0;
 
+/// How far a quote is set in from the left (a verse in it, further), and
+/// where the bar on its left is, and how wide.
+const QUOTE_INDENT: f32 = 20.0;
+const QUOTE_BAR: (f32, f32) = (4.0, 3.0);
+
 /// Width kept on the right of a scanned verse for the counts of syllables
 /// of its lines.
 const COUNT_GUTTER: f32 = 28.0;
@@ -167,7 +172,7 @@ fn block_font(kind: BlockKind) -> (f32, bool) {
     match kind {
         BlockKind::Source | BlockKind::Pre { .. } => (11.0, true),
         BlockKind::Error => (10.5, false),
-        BlockKind::Paragraph | BlockKind::Verse | BlockKind::Gap => (12.0, false),
+        BlockKind::Paragraph | BlockKind::Quote | BlockKind::Verse { .. } | BlockKind::Gap => (12.0, false),
         BlockKind::Line(Markup::Heading(level), _) => (
             match level {
                 1 => 24.0,
@@ -189,7 +194,7 @@ fn placeholder(kind: BlockKind, text: &str) -> Option<&'static str> {
         return None;
     }
     match kind {
-        BlockKind::Verse => Some("verse"),
+        BlockKind::Verse { .. } => Some("verse"),
         BlockKind::Pre { .. } => Some("code"),
         BlockKind::Line(Markup::Heading(_), _) => Some("title"),
         _ => None,
@@ -298,11 +303,12 @@ impl App {
             BlockKind::Error => palette::RED,
             _ => palette::FOREGROUND,
         };
-        // Prose is justified: paragraphs, titles and list items (a verse
-        // is not: its lines are on the left, as they break). The spaces
-        // of the markers shown (after a bullet, a number, a box) do not
-        // stretch, nor break the line: they keep the marker with its text.
-        let prose = matches!(block.kind, BlockKind::Paragraph | BlockKind::Line(..));
+        // Prose is justified: paragraphs (of a quote too), titles and list
+        // items (a verse is not: its lines are on the left, as they break).
+        // The spaces of the markers shown (after a bullet, a number, a box)
+        // do not stretch, nor break the line: they keep the marker with its
+        // text.
+        let prose = matches!(block.kind, BlockKind::Paragraph | BlockKind::Quote | BlockKind::Line(..));
         let texts: Vec<String> =
             block.runs.iter().map(|run| if run.style.marker { run.text.replace(' ', "\u{a0}") } else { run.text.clone() }).collect();
         let spans: Vec<Span> = block
@@ -323,7 +329,7 @@ impl App {
                     strike: false,
                 };
                 // Code in the text: colored, on a lifted background.
-                if s.code && matches!(block.kind, BlockKind::Paragraph | BlockKind::Line(..) | BlockKind::Verse) {
+                if s.code && matches!(block.kind, BlockKind::Paragraph | BlockKind::Quote | BlockKind::Line(..) | BlockKind::Verse { .. }) {
                     style.color = rgba(palette::ORANGE);
                     style.background = Some(rgba(palette::SURFACE));
                 }
@@ -400,7 +406,8 @@ impl App {
         let snap = |v: f32| (v * ppp).round() / ppp;
         for (i, block) in view.blocks.iter().enumerate() {
             let pad = if matches!(block.kind, BlockKind::Source | BlockKind::Pre { .. }) { 8.0 } else { 0.0 };
-            let indent = if block.kind == BlockKind::Verse { VERSE_INDENT } else { 0.0 };
+            let quoted = matches!(block.kind, BlockKind::Quote | BlockKind::Verse { quote: true });
+            let indent = if quoted { QUOTE_INDENT } else { 0.0 } + if matches!(block.kind, BlockKind::Verse { .. }) { VERSE_INDENT } else { 0.0 };
             let gutter = if block.counts.is_empty() { 0.0 } else { COUNT_GUTTER };
             let layout = self.layout_block(&view, i, ((width - 2.0 * pad - indent - gutter) * ppp).floor(), ppp, &mut next_cache);
             let gap = block.kind == BlockKind::Gap;
@@ -437,7 +444,29 @@ impl App {
                     drag_started = Some((name, at, at));
                 }
             }
+            // The items of a list are on lines one after the other.
+            let is_item = |k: BlockKind| {
+                matches!(k, BlockKind::Line(Markup::Bullet { .. } | Markup::Numbered { .. } | Markup::Check { .. }, _))
+            };
+            let next = view.blocks.get(i + 1).map(|b| b.kind);
+            let near_gap = gap || next == Some(BlockKind::Gap);
+            // The space after a block (the window's style puts none between widgets).
+            let space = match block.kind {
+                _ if near_gap => 5.0,
+                k if is_item(k) && next.is_some_and(is_item) => 4.0,
+                BlockKind::Paragraph if next == Some(BlockKind::Paragraph) => PARAGRAPH_SPACE,
+                BlockKind::Quote if next == Some(BlockKind::Quote) => PARAGRAPH_SPACE,
+                _ => 16.0,
+            };
             let painter = ui.painter();
+            if quoted {
+                // The bar on the left of a quote, across the space to the
+                // next block of it.
+                let down = if next.is_some_and(|k| matches!(k, BlockKind::Quote | BlockKind::Verse { quote: true })) { space } else { 0.0 };
+                let (x, w) = QUOTE_BAR;
+                let bar = Rect::from_min_max(pos2(snap(rect.min.x + x), rect.min.y), pos2(snap(rect.min.x + x + w), rect.max.y + down));
+                painter.rect_filled(bar, 0.0, palette::COMMENT);
+            }
             if block.kind == BlockKind::Source {
                 painter.rect_filled(rect, 4.0, palette::SURFACE);
                 painter.rect_stroke(rect, 4.0, Stroke::new(1.0, palette::SELECTION), egui::StrokeKind::Inside);
@@ -532,19 +561,7 @@ impl App {
                 let local = (p - origin) * ppp;
                 clicked = Some((name, count, i, layout.hit(local.x, local.y)));
             }
-            // The items of a list are on lines one after the other.
-            let is_item = |k: BlockKind| {
-                matches!(k, BlockKind::Line(Markup::Bullet { .. } | Markup::Numbered { .. } | Markup::Check { .. }, _))
-            };
-            let next = view.blocks.get(i + 1).map(|b| b.kind);
-            let near_gap = gap || next == Some(BlockKind::Gap);
-            // The space after a block (the window's style puts none between widgets).
-            ui.add_space(match block.kind {
-                _ if near_gap => 5.0,
-                k if is_item(k) && next.is_some_and(is_item) => 4.0,
-                BlockKind::Paragraph if next == Some(BlockKind::Paragraph) => PARAGRAPH_SPACE,
-                _ => 16.0,
-            });
+            ui.add_space(space);
             layouts.push(layout);
         }
         if let Some(at) = popup_at {
@@ -1009,9 +1026,11 @@ mod tests {
 
     #[test]
     fn empty_environments_show_their_names() {
-        assert_eq!(placeholder(BlockKind::Verse, ""), Some("verse"));
-        assert_eq!(placeholder(BlockKind::Verse, "\n\n"), Some("verse"));
-        assert_eq!(placeholder(BlockKind::Verse, "a line"), None);
+        assert_eq!(placeholder(BlockKind::Verse { quote: false }, ""), Some("verse"));
+        assert_eq!(placeholder(BlockKind::Verse { quote: true }, "\n\n"), Some("verse"));
+        assert_eq!(placeholder(BlockKind::Verse { quote: false }, "a line"), None);
+        // A quote shows by its bar.
+        assert_eq!(placeholder(BlockKind::Quote, ""), None);
         assert_eq!(placeholder(BlockKind::Line(Markup::Heading(2), false), ""), Some("title"));
         // A title the cursor is on shows its marker instead.
         assert_eq!(placeholder(BlockKind::Line(Markup::Heading(2), true), "#2 "), None);

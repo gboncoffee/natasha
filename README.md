@@ -35,6 +35,12 @@ Each line of text is a paragraph.
 A verse keeps its lines
   as they are written.
 </verse>
+<quote>
+A quoted paragraph.
+<verse>
+And a quoted verse.
+</verse>
+</quote>
 <ul>
 <li>an item
   <ol>
@@ -78,14 +84,19 @@ ls -la | grep "<sw>"
   **scanned** (`sw_doc::verse`): `‧` (U+2027) separates its poetic
   syllables and `ˈ` (U+02C8) starts a stressed one; spaces do not separate
   syllables (`e os` is one): `ˈAs‧ˈ ar‧mas‧ˈ e os‧ ba‧ˈrões‧ as‧si‧na‧ˈla‧dos`.
+* `<quote>` and `</quote>`, each alone on a line, hold a **quote** (as
+  org-mode's `#+BEGIN_QUOTE`): its lines, paragraphs (text with spans, as
+  any, empty ones too), and verses, each between `<verse>` and `</verse>`
+  inside it.
 * The first line can be the document's metadata, a `<meta …/>` tag: when it
   was created and last changed, and the defaults of its blocks of code. It
   is not part of its text.
 
 A document is one text: a string, with its formatting as ranges over it
 (`sw_doc::text`). A block of code is a run of lines formatted as code in the
-same language, going to the same file, and a verse a run of lines formatted
-as verse. `sw fmt` prints the canonical markup.
+same language, going to the same file, a verse a run of lines formatted
+as verse, and a quote a run of lines formatted as quoted: its paragraphs and
+the lines of its verses. `sw fmt` prints the canonical markup.
 
 Documents written when code was a language still open: their `<pre>` and
 `<pre closed>` blocks are blocks of code, and their `<code>` is code in the
@@ -224,7 +235,8 @@ or a verse, of a run of lines after an empty one (a stanza).
 
 * Formatted text shows formatted, its markup hidden: titles larger, bold and
   italic text as such, code in a monospace font, list items with a bullet,
-  their number or a box, a verse set in from the left, an image's picture
+  their number or a box, a verse set in from the left, a quote too, a bar
+  on its left (its verses set in further), an image's picture
   above the text of its line (as large as it is, at most as wide as the
   column; a line saying so when its file does not read as one) and its text
   in italics, in color. A verse, a block of
@@ -247,14 +259,16 @@ or a verse, of a run of lines after an empty one (a stanza).
   | `\image` | anywhere in the text (not inside an image) | asks for the path of a picture and inserts an image of it, whose text is the path |
   | `\anchor` | anywhere in the text (not inside an image) | asks for a name and adds an anchor there |
   | `\block` | alone at the start of a line | asks for a language (or none) and makes the line code |
-  | `\verse` | alone at the start of a line | the line becomes a verse |
+  | `\verse` | alone at the start of a line, or of a paragraph of a quote | the line becomes a verse (in the quote) |
+  | `\quote` | alone at the start of a line | the line becomes a quote |
   | `\title`, `\h1`… `\h6` | alone at the start of a line | the line becomes a title |
   | `\item`, `\numbered`, `\check` | alone at the start of a line (indented by two spaces per level) | the line becomes a list item, numbered item or task |
 
 * Deleting a marker removes its formatting, keeping the text: `Backspace`
   right after an opening or closing marker, `Delete` right before one,
   `Backspace` at the start of a formatted line. `Ctrl+U` removes the
-  innermost formatting around the cursor (a span, an anchor, the line's).
+  innermost formatting around the cursor (a span, an anchor, the line's:
+  of a verse in a quote, only the verse's).
   Deleting the whole text of a span from inside it (a link's, an image's,
   a bold word's) leaves the span, empty, with the cursor in it, so that its
   text can be typed again: an empty span (one started by its name too)
@@ -272,6 +286,13 @@ or a verse, of a run of lines after an empty one (a stanza).
   the left, each as it is typed (a line too long for the column wraps, on
   the left too). `Backspace` at the start of a line of it joins it with the
   line before, and at the start of the verse makes the line text again.
+* A quote is paragraphs and verses: `Enter` in it goes on in it (in a verse
+  of it, in the verse), empty lines too. `Backspace` at the start of a
+  paragraph of it joins it with the line before when that one is in the
+  quote, and at the start of a verse of it, with the line before when
+  that one is of the verse; else, the line leaves it: a verse in a quote
+  becomes a paragraph of the quote, and a paragraph of a quote, text
+  again.
 * A verse is scanned as it is typed: `.` separates two poetic syllables and
   `'` stresses the syllable the cursor is in (`'` again unstresses it). Once
   a line of the verse is scanned, a space separates syllables too (not when
@@ -300,8 +321,8 @@ or a verse, of a run of lines after an empty one (a stanza).
   list item has a place before it too, outside of it: text typed there is a
   plain line of its own before it, `Delete` deletes from the line and
   `Backspace` nothing (what is before it is another line).
-* A block of code or a verse has a place before it and one after it,
-  outside of it, each in the gap between the block and what is around it:
+* A block of code, a verse or a quote has a place before it and one after
+  it, outside of it, each in the gap between the block and what is around it:
   the cursor shows there as a line across the gap. The arrows go through
   them (`Down` from its last line is after it) and a click on a gap places
   the cursor there. Text typed there is prose, a plain line of its own
@@ -540,8 +561,8 @@ sw tangle <doc>...             write their blocks of code to their files
 `<doc>` is a file (relative to the working directory, as for any command)
 or the name of a document of `~/sw`. Each line of text is
 a paragraph (empty ones are left out); a verse keeps its lines broken,
-without its scansion. In
-the HTML, prose is justified, titles are anchors by their slugs and links
+without its scansion, and a quote is one in both (its lines after `>` in
+Markdown, a `<blockquote>` in HTML). In the HTML, prose is justified, titles are anchors by their slugs and links
 to other documents go to their `.html` files next to each other (a URL or a
 path to another file, to it); its `@sidebar`, `@footer` and `@favicon` are
 its sidebar, its footer and its icon. Images are images in both, their texts their descriptions.

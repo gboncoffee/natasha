@@ -20,7 +20,9 @@
 //!   verbatim (escaped like text); `tangle` is the file it is written to
 //!   (see `tangle`);
 //! - `<verse>` and `</verse>`, each alone on a line, around a verse: its
-//!   lines, text with spans, empty ones too.
+//!   lines, text with spans, empty ones too;
+//! - `<quote>` and `</quote>`, each alone on a line, around a quote: its
+//!   lines, paragraphs (text with spans, empty ones too) and verses.
 //!
 //! A tag that is not one of these, or a span not closed on its line, is
 //! text. A document may start with a metadata line, `<meta name="value"/>`.
@@ -390,6 +392,56 @@ impl DocParser<'_> {
             }
         }
     }
+
+    /// A line of text at the parser's place, up to its end (not consumed),
+    /// formatted as `kind`.
+    fn text_line(&mut self, t: &mut RichText, kind: Markup, pending: &mut bool) {
+        if *pending {
+            t.text.push('\n');
+        }
+        let start = t.text.len();
+        let pieces = self.inline(&mut vec![], Stop::Line).unwrap_or_default();
+        append(t, pieces);
+        add_line(t, start, kind);
+        *pending = true;
+    }
+
+    /// A verse whose `<verse>` line starts at `open`: its lines, up to its
+    /// `</verse>` line, in a quote or not. Returns where that line ends.
+    fn verse(&mut self, t: &mut RichText, open: usize, quote: bool, pending: &mut bool) -> Result<usize, ParseError> {
+        let src = self.src;
+        let line_end = |from: usize| src[from..].find('\n').map_or(src.len(), |k| from + k);
+        let kind = Markup::Verse { quote };
+        let mut j = (line_end(open) + 1).min(src.len());
+        let mut empty = true;
+        let close = loop {
+            if j >= src.len() {
+                return Err(ParseError::at(src, open, "unterminated verse (missing a line with </verse>)"));
+            }
+            let e = line_end(j);
+            if is_tag_line(&src[j..e], true, "verse") {
+                break e;
+            }
+            self.i = j;
+            self.text_line(t, kind, pending);
+            empty = false;
+            j = e + 1;
+        };
+        if empty {
+            empty_line(t, kind, pending);
+        }
+        Ok(close)
+    }
+}
+
+/// An empty line formatted as `kind` (an empty verse or quote).
+fn empty_line(t: &mut RichText, kind: Markup, pending: &mut bool) {
+    if *pending {
+        t.text.push('\n');
+    }
+    let start = t.text.len();
+    add_line(t, start, kind);
+    *pending = true;
 }
 
 /// Adds the mark of a line (lines before spans).
@@ -462,35 +514,36 @@ pub fn parse(src: &str) -> Result<RichText, ParseError> {
             continue;
         }
         if is_tag_line(&src[p.i..end], false, "verse") {
+            let close = p.verse(&mut t, p.i, false, &mut pending)?;
+            if close + 1 >= len {
+                break;
+            }
+            p.i = close + 1;
+            continue;
+        }
+        if is_tag_line(&src[p.i..end], false, "quote") {
+            let open = p.i;
             let mut j = (end + 1).min(len);
             let mut empty = true;
             let close = loop {
                 if j >= len {
-                    return Err(ParseError::at(src, p.i, "unterminated verse (missing a line with </verse>)"));
+                    return Err(ParseError::at(src, open, "unterminated quote (missing a line with </quote>)"));
                 }
                 let e = line_end(j);
-                if is_tag_line(&src[j..e], true, "verse") {
+                if is_tag_line(&src[j..e], true, "quote") {
                     break e;
                 }
-                if pending {
-                    t.text.push('\n');
-                }
-                let start = t.text.len();
-                p.i = j;
-                let pieces = p.inline(&mut vec![], Stop::Line).unwrap_or_default();
-                append(&mut t, pieces);
-                add_line(&mut t, start, Markup::Verse);
-                pending = true;
                 empty = false;
+                if is_tag_line(&src[j..e], false, "verse") {
+                    j = p.verse(&mut t, j, true, &mut pending)? + 1;
+                    continue;
+                }
+                p.i = j;
+                p.text_line(&mut t, Markup::Quote, &mut pending);
                 j = e + 1;
             };
             if empty {
-                if pending {
-                    t.text.push('\n');
-                }
-                let start = t.text.len();
-                add_line(&mut t, start, Markup::Verse);
-                pending = true;
+                empty_line(&mut t, Markup::Quote, &mut pending);
             }
             if close + 1 >= len {
                 break;
@@ -714,6 +767,20 @@ fn print_list(t: &RichText, lines: &[(usize, usize, Markup)], out: &mut String) 
     out.push_str(&rows.join("\n"));
 }
 
+/// Prints the verse starting at line `k` (in a quote or not), its closing
+/// tag ending a line, and moves `k` past it.
+fn print_verse(t: &RichText, lines: &[(usize, usize, Option<Markup>)], k: &mut usize, quote: bool, out: &mut String) {
+    out.push_str("<verse>\n");
+    while let Some(&(s, e, Some(Markup::Verse { quote: q }))) = lines.get(*k)
+        && q == quote
+    {
+        print_inline(t, s, e, out);
+        out.push('\n');
+        *k += 1;
+    }
+    out.push_str("</verse>\n");
+}
+
 /// Prints the text of a document with its markup.
 pub fn print(t: &RichText) -> String {
     let mut out = String::new();
@@ -756,14 +823,26 @@ pub fn print(t: &RichText) -> String {
                 last_block = true;
                 continue;
             }
-            Some(Markup::Verse) => {
-                out.push_str("<verse>\n");
-                while let Some(&(s, e, Some(Markup::Verse))) = lines.get(k) {
-                    print_inline(t, s, e, &mut out);
-                    out.push('\n');
-                    k += 1;
+            Some(Markup::Verse { quote: false }) => {
+                print_verse(t, &lines, &mut k, false, &mut out);
+                out.pop();
+                last_block = true;
+                continue;
+            }
+            Some(m) if m.in_quote() => {
+                out.push_str("<quote>\n");
+                while let Some(&(s, e, Some(m))) = lines.get(k)
+                    && m.in_quote()
+                {
+                    if m.is_verse() {
+                        print_verse(t, &lines, &mut k, true, &mut out);
+                    } else {
+                        print_inline(t, s, e, &mut out);
+                        out.push('\n');
+                        k += 1;
+                    }
                 }
-                out.push_str("</verse>");
+                out.push_str("</quote>");
                 last_block = true;
                 continue;
             }

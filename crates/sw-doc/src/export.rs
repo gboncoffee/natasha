@@ -2,7 +2,8 @@
 //! document and those it links to).
 //!
 //! In the text, every line is a paragraph (an empty one is left out).
-//! Titles, list items, verses and blocks of code are blocks of their own.
+//! Titles, list items, verses, blocks of code and quotes (of paragraphs and
+//! verses) are blocks of their own.
 
 use crate::markup::Markup;
 use crate::semantics::{self, Section};
@@ -19,6 +20,8 @@ enum Block {
     Verse(Vec<(usize, usize)>),
     /// Lines of code of the same markup (language and file), and its language.
     Code(Markup, String, Vec<(usize, usize)>),
+    /// The lines of a quote: its paragraphs (`Text`) and verses.
+    Quote(Vec<Block>),
 }
 
 fn blocks(t: &RichText) -> Vec<Block> {
@@ -38,12 +41,24 @@ fn blocks_where(t: &RichText, keep: &dyn Fn(usize) -> bool) -> Vec<Block> {
         }
         let last = if std::mem::take(&mut cut) { None } else { out.last_mut() };
         match t.line_kind(s) {
+            Some(m) if m.in_quote() => {
+                if !matches!(last, Some(Block::Quote(_))) {
+                    out.push(Block::Quote(vec![]));
+                }
+                let Some(Block::Quote(inner)) = out.last_mut() else { unreachable!("a quote was just pushed") };
+                match (m, inner.last_mut()) {
+                    (Markup::Quote, Some(Block::Text(lines))) => lines.push((s, e)),
+                    (Markup::Quote, _) => inner.push(Block::Text(vec![(s, e)])),
+                    (_, Some(Block::Verse(lines))) => lines.push((s, e)),
+                    _ => inner.push(Block::Verse(vec![(s, e)])),
+                }
+            }
             None => match last {
                 Some(Block::Text(lines)) => lines.push((s, e)),
                 _ => out.push(Block::Text(vec![(s, e)])),
             },
             Some(Markup::Heading(l)) => out.push(Block::Heading(l, s, e)),
-            Some(Markup::Verse) => match last {
+            Some(Markup::Verse { .. }) => match last {
                 Some(Block::Verse(lines)) => lines.push((s, e)),
                 _ => out.push(Block::Verse(vec![(s, e)])),
             },
@@ -168,8 +183,15 @@ fn md_line(t: &RichText, from: usize, to: usize) -> String {
 
 /// The text as Markdown.
 pub fn to_markdown(t: &RichText) -> String {
+    let mut s = md_blocks(t, blocks(t)).join("\n\n");
+    s.push('\n');
+    s
+}
+
+/// Blocks as Markdown, each a paragraph of it (several lines, for some).
+fn md_blocks(t: &RichText, blocks: Vec<Block>) -> Vec<String> {
     let mut out: Vec<String> = vec![];
-    let mut blocks = blocks(t).into_iter().peekable();
+    let mut blocks = blocks.into_iter().peekable();
     while let Some(b) = blocks.next() {
         match b {
             Block::Text(lines) => {
@@ -210,11 +232,15 @@ pub fn to_markdown(t: &RichText) -> String {
                 let f = fence(&body, 3);
                 out.push(format!("{f}{lang}\n{body}\n{f}"));
             }
+            // Its paragraphs and verses, each line after `>`.
+            Block::Quote(inner) => {
+                let inner = md_blocks(t, inner).join("\n\n");
+                let rows: Vec<String> = inner.split('\n').map(|l| if l.is_empty() { ">".into() } else { format!("> {l}") }).collect();
+                out.push(rows.join("\n"));
+            }
         }
     }
-    let mut s = out.join("\n\n");
-    s.push('\n');
-    s
+    out
 }
 
 // ---------------------------------------------------------------------- HTML
@@ -357,9 +383,14 @@ fn html_list(t: &RichText, items: &[(Markup, usize, usize)], links: &dyn Links, 
 /// it: they are a *directory*, the list shown under its name when its name
 /// is clicked (and from the start when it links to the page itself).
 fn html_blocks(t: &RichText, keep: &dyn Fn(usize) -> bool, links: &dyn Links, dirs: bool) -> String {
+    html_of(t, blocks_where(t, keep), &semantics::outline(t), links, dirs)
+}
+
+/// Blocks as HTML (see `html_blocks`), their titles with the slugs of
+/// `headings`.
+fn html_of(t: &RichText, blocks: Vec<Block>, headings: &[semantics::Heading], links: &dyn Links, dirs: bool) -> String {
     let mut body = String::new();
-    let headings = semantics::outline(t);
-    let mut blocks = blocks_where(t, keep).into_iter().peekable();
+    let mut blocks = blocks.into_iter().peekable();
     while let Some(b) = blocks.next() {
         match b {
             Block::Text(lines) => {
@@ -409,6 +440,9 @@ fn html_blocks(t: &RichText, keep: &dyn Fn(usize) -> bool, links: &dyn Links, di
                 let code: Vec<&str> = lines.iter().map(|&(s, e)| &t.text[s..e]).collect();
                 let class = if lang.is_empty() { String::new() } else { format!(" class=\"language-{}\"", html_escape(&lang)) };
                 body.push_str(&format!("<pre><code{class}>{}</code></pre>\n", html_escape(&code.join("\n"))));
+            }
+            Block::Quote(inner) => {
+                body.push_str(&format!("<blockquote>\n{}</blockquote>\n", html_of(t, inner, headings, links, false)));
             }
         }
     }
@@ -523,6 +557,7 @@ const STYLE: &str = concat!(
     "li{list-style-position:outside}",
     "p,li,h1,h2,h3,h4,h5,h6{text-align:justify}",
     ".verse{text-align:left;white-space:pre-wrap;margin-left:2em}",
+    "blockquote{margin:1em 0 1em 1em;padding-left:1em;border-left:3px solid var(--dim)}",
     "body.sidebar{display:grid;grid-template-columns:15em minmax(0,1fr);grid-template-rows:1fr auto;min-height:100vh}",
     "body.sidebar #sidebar{grid-column:1;grid-row:1/3}",
     "body.sidebar main,body.sidebar footer{grid-column:2;width:100%;box-sizing:border-box}",

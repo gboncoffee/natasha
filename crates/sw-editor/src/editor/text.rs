@@ -145,11 +145,18 @@ impl Editor {
             && let Some(li) = t.line_mark(at.offset)
             && t.marks[li].start == at.offset
         {
-            // Inside a block of code or a verse, lines join as in plain text.
+            // Inside a block of code or a verse, lines join as in plain
+            // text, and so do the paragraphs of a quote (with its verses).
+            // At the start of one, the line loses its formatting: a verse
+            // in a quote, only the verse's.
             let kind = t.marks[li].kind;
-            let joins = kind.is_block() && at.offset > 0 && t.line_kind(at.offset - 1) == Some(kind);
+            let before = if at.offset > 0 { t.line_kind(at.offset - 1) } else { None };
+            let joins = match kind {
+                Markup::Quote => before.is_some_and(Markup::in_quote),
+                k => k.is_block() && before == Some(k),
+            };
             if !joins {
-                self.edit_text(|t| t.remove_mark(li));
+                self.edit_text(|t| t.unwrap_line(li));
                 return true;
             }
         }
@@ -166,7 +173,7 @@ impl Editor {
         } else {
             // In a verse, a stress is not a character to delete: the one
             // after it is.
-            if t.text[at.offset..].starts_with(STRESS) && t.line_kind(at.offset) == Some(Markup::Verse) {
+            if t.text[at.offset..].starts_with(STRESS) && t.line_kind(at.offset).is_some_and(Markup::is_verse) {
                 let from = at.offset + STRESS.len_utf8();
                 let Some(next) = next_boundary(&t.text, from) else { return false };
                 self.text_delete(At::new(from, 0), next);
@@ -287,7 +294,7 @@ impl Editor {
     /// not in code.
     fn scans(&self, at: At) -> bool {
         let t = &self.doc.text;
-        t.line_kind(at.offset) == Some(Markup::Verse) && !t.in_code(at)
+        t.line_kind(at.offset).is_some_and(Markup::is_verse) && !t.in_code(at)
     }
 
     /// Typed text. In the text of a verse, `.` separates two syllables and
@@ -374,7 +381,7 @@ impl Editor {
         let settled = !matches!(self.edit_text(verse::settle), Shift::None);
         let t = &self.doc.text;
         let fix = |p: Pos| match p {
-            Pos::Text(a) if a.depth == 0 && t.text[..a.offset].ends_with(STRESS) && t.line_kind(a.offset) == Some(Markup::Verse) => {
+            Pos::Text(a) if a.depth == 0 && t.text[..a.offset].ends_with(STRESS) && t.line_kind(a.offset).is_some_and(Markup::is_verse) => {
                 let o = a.offset - STRESS.len_utf8();
                 Pos::Text(At::new(o, t.max_depth(o)))
             }
@@ -431,8 +438,10 @@ impl Editor {
     /// What a markup expansion would do at the caret, and how many bytes of
     /// the text before the caret its trigger takes: `\name` typed there, a
     /// prefix of the expansion's name (`\bo` for `bold`). Spans and anchors
-    /// apply anywhere in the text; the kinds of a line, blocks of code and
-    /// verses only alone at the start of a line (after its indentation).
+    /// apply anywhere in the text; the kinds of a line, blocks of code,
+    /// verses and quotes only alone at the start of a line (after its
+    /// indentation), and a verse in a quote alone at the start of a
+    /// paragraph of the quote.
     fn markup_at(&self, e: &Expansion) -> Option<(Make, usize)> {
         let sel = self.selections.get(self.primary)?;
         let Pos::Text(at) = sel.head else { return None };
@@ -447,6 +456,8 @@ impl Editor {
         // (on a formatted line, its content does not start a line).
         let prefix = t.line_mark(start).is_none().then(|| &t.text[t.line_start(start)..start]);
         let alone = prefix.filter(|p| p.chars().all(|c| c == ' '));
+        // Alone at the start of a paragraph of a quote.
+        let quoted = t.line_kind(start) == Some(Markup::Quote) && t.line_start(start) == start;
         let indent = |p: &str| (p.len() / 2).min(u8::MAX as usize) as u8;
         // An image's text is plain: nothing starts inside it.
         let in_image = t.spans_at(At::new(start, 0)).iter().any(|&i| matches!(t.marks[i].kind, Markup::Image(_)));
@@ -463,7 +474,9 @@ impl Editor {
             "image" => span(Markup::Image(Name::new("?"))).map(|_| (Make::Image, remove)),
             "anchor" => (!in_image).then_some((Make::Anchor, remove)),
             "block" => (alone? == "").then_some((Make::Block, remove)),
-            "verse" => (alone? == "").then_some((Make::Line(Markup::Verse), remove)),
+            "verse" if quoted => Some((Make::Line(Markup::Verse { quote: true }), remove)),
+            "verse" => (alone? == "").then_some((Make::Line(Markup::Verse { quote: false }), remove)),
+            "quote" => (alone? == "").then_some((Make::Line(Markup::Quote), remove)),
             "bullet" => Some((Make::Line(Markup::Bullet { indent: indent(alone?) }), remove + alone?.len())),
             "numbered" => Some((Make::Line(Markup::Numbered { indent: indent(alone?), n: 1 }), remove + alone?.len())),
             "check" => Some((Make::Line(Markup::Check { indent: indent(alone?), done: false }), remove + alone?.len())),
@@ -655,7 +668,7 @@ impl Editor {
     }
 
     /// Removes the innermost formatting around the cursor: a span, else an
-    /// anchor there, else the line's.
+    /// anchor there, else the line's (a verse in a quote stays in it).
     pub(super) fn unwrap(&mut self) -> bool {
         let Some(p) = self.cursor() else { return false };
         let Some(at) = Editor::text_at(p) else { return false };
@@ -669,7 +682,7 @@ impl Editor {
             return true;
         }
         let Some(i) = self.doc.text.line_mark(at.offset) else { return false };
-        self.edit_text(|t| t.remove_mark(i));
+        self.edit_text(|t| t.unwrap_line(i));
         true
     }
 

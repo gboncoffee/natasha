@@ -422,6 +422,19 @@ impl RichText {
         Shift::Unmark(removed)
     }
 
+    /// Removes the formatting of a line (its mark), one level at a time: a
+    /// line of a verse in a quote stays in the quote (see `Markup::outer`),
+    /// any other is plain.
+    pub fn unwrap_line(&mut self, i: usize) -> Shift {
+        match self.marks[i].kind.outer() {
+            Some(outer) => {
+                self.marks[i].kind = outer;
+                Shift::None
+            }
+            None => self.remove_mark(i),
+        }
+    }
+
     /// Adds an empty span at a place; returns the place inside it.
     pub fn add_span(&mut self, at: At, kind: Markup) -> (At, Shift) {
         // Markers of the other spans before the place (empty ones not counted).

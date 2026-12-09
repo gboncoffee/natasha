@@ -57,10 +57,9 @@ pub fn count(line: &str) -> Option<usize> {
 
 /// Whether the verse holding an offset is scanned: a line of it is.
 pub fn in_scanned_verse(t: &RichText, offset: usize) -> bool {
-    let verse = |o: usize| t.line_kind(o) == Some(Markup::Verse);
-    if !verse(offset) {
-        return false;
-    }
+    // The lines of the same verse (in a quote, or not).
+    let Some(kind) = t.line_kind(offset).filter(|k| k.is_verse()) else { return false };
+    let verse = |o: usize| t.line_kind(o) == Some(kind);
     let mut start = t.line_start(offset);
     while start > 0 && verse(start - 1) {
         start = t.line_start(start - 1);
@@ -100,10 +99,9 @@ pub fn syllable_at(t: &RichText, offset: usize) -> (usize, usize) {
 /// the offset is inside it; else the one before it, on the line before at
 /// the start of a line. `None` at the start of the verse, or out of one.
 pub fn prev_syllable(t: &RichText, offset: usize) -> Option<usize> {
-    let verse = |o: usize| t.line_kind(o) == Some(Markup::Verse);
-    if !verse(offset) {
-        return None;
-    }
+    // The lines of the same verse (in a quote, or not).
+    let Some(kind) = t.line_kind(offset).filter(|k| k.is_verse()) else { return None };
+    let verse = |o: usize| t.line_kind(o) == Some(kind);
     let (start, _) = syllable_at(t, offset);
     if start < offset {
         return Some(start);
@@ -119,10 +117,9 @@ pub fn prev_syllable(t: &RichText, offset: usize) -> Option<usize> {
 /// separator, or at the start of the next line of the verse; at the end of
 /// the verse, its end. `None` there, or out of a verse.
 pub fn next_syllable(t: &RichText, offset: usize) -> Option<usize> {
-    let verse = |o: usize| t.line_kind(o) == Some(Markup::Verse);
-    if !verse(offset) {
-        return None;
-    }
+    // The lines of the same verse (in a quote, or not).
+    let Some(kind) = t.line_kind(offset).filter(|k| k.is_verse()) else { return None };
+    let verse = |o: usize| t.line_kind(o) == Some(kind);
     let (_, end) = syllable_at(t, offset);
     let le = t.line_end(offset);
     if end < le {
@@ -137,7 +134,7 @@ pub fn next_syllable(t: &RichText, offset: usize) -> Option<usize> {
 /// The separator before the syllable holding an offset of a verse (its
 /// start), when it is not the first of its line.
 pub fn separator_before(t: &RichText, offset: usize) -> Option<usize> {
-    if t.line_kind(offset) != Some(Markup::Verse) {
+    if !t.line_kind(offset).is_some_and(Markup::is_verse) {
         return None;
     }
     let (start, _) = syllable_at(t, offset);
@@ -169,7 +166,7 @@ pub fn settle(t: &mut RichText) -> Shift {
     if !t.text.contains(STRESS) {
         return Shift::None;
     }
-    let mut lines: Vec<(usize, usize)> = t.marks.iter().filter(|m| m.kind == Markup::Verse).map(|m| (m.start, m.end)).collect();
+    let mut lines: Vec<(usize, usize)> = t.marks.iter().filter(|m| m.kind.is_verse()).map(|m| (m.start, m.end)).collect();
     lines.sort_unstable();
     let mut shifts = vec![];
     // From the end, so that the edits leave the places before them as they are.
@@ -208,7 +205,7 @@ mod tests {
     fn verse(text: &str) -> RichText {
         let mut t = RichText::plain(text);
         let lines: Vec<(usize, usize)> = t.lines().collect();
-        t.marks = lines.into_iter().map(|(s, e)| Mark::span(s, e, Markup::Verse)).collect();
+        t.marks = lines.into_iter().map(|(s, e)| Mark::span(s, e, Markup::Verse { quote: false })).collect();
         t
     }
 

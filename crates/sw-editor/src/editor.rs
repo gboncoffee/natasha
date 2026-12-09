@@ -140,8 +140,8 @@ impl Selection {
 pub struct Expansion {
     pub name: &'static str,
     /// What it makes: `bold`, `italic`, `link`, `image`, `code`, `block`,
-    /// `verse`, `anchor`, `heading1`…`heading6`, `bullet`, `numbered` or
-    /// `check`.
+    /// `verse`, `quote`, `anchor`, `heading1`…`heading6`, `bullet`,
+    /// `numbered` or `check`.
     pub kind: &'static str,
 }
 
@@ -153,6 +153,7 @@ pub const EXPANSIONS: &[Expansion] = &[
     Expansion { name: "code", kind: "code" },
     Expansion { name: "block", kind: "block" },
     Expansion { name: "verse", kind: "verse" },
+    Expansion { name: "quote", kind: "quote" },
     Expansion { name: "anchor", kind: "anchor" },
     Expansion { name: "title", kind: "heading1" },
     Expansion { name: "h1", kind: "heading1" },
@@ -953,7 +954,7 @@ impl Editor {
             let blank = |from: usize| text[from.min(text.len())..].iter().take_while(|c| **c != '\n').all(|c| c.is_whitespace());
             let first = |pred: &dyn Fn(&crate::view::Stop) -> bool| (i..end).find(|&k| pred(&stops[k]));
             match block.kind {
-                BlockKind::Paragraph | BlockKind::Line(..) => {
+                BlockKind::Paragraph | BlockKind::Quote | BlockKind::Line(..) => {
                     // Past the place before a title or an item, and its marker.
                     if let Some(k) = first(&|s| matches!(s.pos, Pos::Text(_)))
                         && !blank(stops[k].display)
@@ -961,7 +962,7 @@ impl Editor {
                         out.push(k);
                     }
                 }
-                BlockKind::Pre { .. } | BlockKind::Verse | BlockKind::Source => {
+                BlockKind::Pre { .. } | BlockKind::Verse { .. } | BlockKind::Source => {
                     let mut after_blank = true;
                     let mut d = 0;
                     loop {

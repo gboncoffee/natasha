@@ -77,10 +77,14 @@ pub enum BlockKind {
     /// A block of code, in a language (empty: none), tangled to a file
     /// (empty: as the document says; see `sw_doc::tangle::effective`).
     Pre { lang: Name, tangle: Name },
-    /// A verse: its lines, broken as written, each on the left.
-    Verse,
-    /// The place before or after a block of code or a verse, between it and
-    /// what is around it: no text, one stop (drawn as a line across the gap).
+    /// A verse: its lines, broken as written, each on the left; `quote`:
+    /// in a quote.
+    Verse { quote: bool },
+    /// A paragraph of a quote (a line of it).
+    Quote,
+    /// The place before or after a block of code, a verse or a quote,
+    /// between it and what is around it: no text, one stop (drawn as a line
+    /// across the gap).
     Gap,
     /// The document's markup, open for editing.
     Source,
@@ -307,6 +311,13 @@ impl Builder<'_> {
         }
     }
 
+    /// The kind of the line after the one ending at `end` (none for a
+    /// plain line, or at the end of the text).
+    fn kind_after(&self, end: usize) -> Option<Markup> {
+        let t = self.t;
+        (end < t.text.len()).then(|| self.index.line_mark(end + 1).map(|i| t.marks[i].kind)).flatten()
+    }
+
     /// A marker of markup: shown, but not a place for the cursor.
     fn marker(&mut self, text: String, style: Style) {
         let style = Style { marker: true, bold: false, italic: false, ..style };
@@ -316,7 +327,8 @@ impl Builder<'_> {
     /// The text: each line a block of its own (a paragraph, a formatted
     /// line), and each block of code and verse, a stop at every place of the
     /// text (several between the markers of spans), markers where the
-    /// cursor is.
+    /// cursor is. A quote is its paragraphs and verses, blocks of their own
+    /// between the same two gaps.
     fn text(&mut self) {
         let t = self.t;
         let mut pos = 0;
@@ -324,34 +336,45 @@ impl Builder<'_> {
             let mut end = t.line_end(pos);
             match self.index.line_mark(pos) {
                 Some(li) if t.marks[li].kind.is_block() => {
-                    // The places before and after a block of code or a
-                    // verse are gaps of their own: with no marker, they
-                    // would show as the start and the end of its text.
+                    // The places before and after a block of code, a verse
+                    // or a quote are gaps of their own: with no marker,
+                    // they would show as the start and the end of its text.
                     self.para.push(Piece::Stop(Pos::Before(pos)));
                     self.flush(BlockKind::Gap);
-                    let kind = t.marks[li].kind;
-                    let (base, block) = match kind {
-                        Markup::Pre { lang, tangle } => (Style { code: true, ..Style::default() }, BlockKind::Pre { lang, tangle }),
-                        _ => (Style::default(), BlockKind::Verse),
-                    };
-                    let scanned = kind == Markup::Verse;
+                    let first = t.marks[li].kind;
+                    let mut kind = first;
                     loop {
-                        self.line(pos, end, &base, scanned);
-                        if scanned && let Some(n) = verse::count(&t.text[pos..end]) {
-                            self.para.push(Piece::Count(n));
+                        let (base, block) = match kind {
+                            Markup::Pre { lang, tangle } => (Style { code: true, ..Style::default() }, BlockKind::Pre { lang, tangle }),
+                            Markup::Verse { quote } => (Style::default(), BlockKind::Verse { quote }),
+                            _ => (Style::default(), BlockKind::Quote),
+                        };
+                        let scanned = kind.is_verse();
+                        loop {
+                            self.line(pos, end, &base, scanned);
+                            if scanned && let Some(n) = verse::count(&t.text[pos..end]) {
+                                self.para.push(Piece::Count(n));
+                            }
+                            // The next line, when it is of the same block (a
+                            // paragraph of a quote is one of its own).
+                            if kind == Markup::Quote || self.kind_after(end) != Some(kind) {
+                                break;
+                            }
+                            self.para.push(Piece::Text { text: "\n".into(), style: base.clone() });
+                            pos = end + 1;
+                            end = t.line_end(pos);
                         }
-                        // The next line, when it is of the same block.
-                        let next = end + 1;
-                        let same = end < t.text.len()
-                            && self.index.line_mark(next).is_some_and(|i| t.marks[i].kind == kind);
-                        if !same {
-                            break;
+                        self.flush(block);
+                        // The next paragraph or verse of the quote.
+                        match self.kind_after(end) {
+                            Some(k) if first.in_quote() && k.in_quote() => {
+                                kind = k;
+                                pos = end + 1;
+                                end = t.line_end(pos);
+                            }
+                            _ => break,
                         }
-                        self.para.push(Piece::Text { text: "\n".into(), style: base.clone() });
-                        pos = next;
-                        end = t.line_end(pos);
                     }
-                    self.flush(block);
                     self.para.push(Piece::Stop(Pos::After(end)));
                     self.flush(BlockKind::Gap);
                 }

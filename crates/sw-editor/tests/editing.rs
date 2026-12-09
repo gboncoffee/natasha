@@ -756,7 +756,7 @@ fn verses_are_scanned_as_typed() {
     assert_eq!(source(&e), "<verse>\nˈAs‧ˈ ar‧mas‧ˈ e‧ os‧ ba‧ˈrões‧ as‧si‧na‧ˈla‧dos\n</verse>\n");
     // Its syllables show apart, the letters of the stressed ones as such,
     // and the line counts its syllables up to the last stressed one.
-    let verse = e.view().blocks.iter().find(|b| b.kind == BlockKind::Verse).unwrap().clone();
+    let verse = e.view().blocks.iter().find(|b| b.kind == BlockKind::Verse { quote: false }).unwrap().clone();
     assert_eq!(verse.text(), "As\u{b7} ar\u{b7}mas\u{b7} e\u{b7} os\u{b7} ba\u{b7}rões\u{b7} as\u{b7}si\u{b7}na\u{b7}la\u{b7}dos");
     let stressed: Vec<&str> = verse.runs.iter().filter(|r| r.style.stress).map(|r| r.text.as_str()).collect();
     assert_eq!(stressed, ["As", "ar", "e", "rões", "la"]);
@@ -788,7 +788,7 @@ fn spaces_break_the_syllables_of_scanned_verses() {
     keys(&mut e, &vec!["Right"; 16]);
     keys(&mut e, &["Backspace"]);
     assert_eq!(source(&e), format!("<verse>\nCanto  one\n{}\n</verse>\n", line.replace("e‧ os", "e os")));
-    let verse = e.view().blocks.iter().find(|b| b.kind == BlockKind::Verse).unwrap().clone();
+    let verse = e.view().blocks.iter().find(|b| b.kind == BlockKind::Verse { quote: false }).unwrap().clone();
     assert_eq!(verse.counts, [(verse.len, 10)]);
     // A space typed before a separator adds none.
     keys(&mut e, &["Right", "Right", "Right"]);
@@ -926,7 +926,7 @@ fn verses_break_their_lines_as_typed() {
     // One block of its lines, with a gap before and after it.
     let blocks: Vec<(BlockKind, String)> = e.view().blocks.iter().map(|b| (b.kind, b.text())).collect();
     let gap = (BlockKind::Gap, String::new());
-    assert_eq!(blocks[1..4], [gap.clone(), (BlockKind::Verse, "one\ntwo\n\nthree".into()), gap]);
+    assert_eq!(blocks[1..4], [gap.clone(), (BlockKind::Verse { quote: false }, "one\ntwo\n\nthree".into()), gap]);
     // Its text is text: spans start in it.
     keys(&mut e, &["Ctrl+Home", "Down", "Down", "Down", "End"]);
     typing(&mut e, " \\bold");
@@ -948,6 +948,68 @@ fn verses_break_their_lines_as_typed() {
     // \verse only alone on its line.
     let mut e = Editor::from_source("").unwrap();
     typing(&mut e, "x \\verse");
+    assert!(e.suggestions().iter().all(|s| s.name != "verse"));
+}
+
+#[test]
+fn quotes_hold_paragraphs_and_verses_as_typed() {
+    let mut e = Editor::from_source("").unwrap();
+    typing(&mut e, "He said:\n\\quote");
+    keys(&mut e, &["Tab"]);
+    // Enter goes on in the quote, each line a paragraph of it; \verse at
+    // the start of one makes it a verse in the quote.
+    typing(&mut e, "One.\nTwo.\n\\verse");
+    keys(&mut e, &["Tab"]);
+    typing(&mut e, "one\ntwo");
+    keys(&mut e, &["Down"]);
+    typing(&mut e, "End.");
+    assert_eq!(source(&e), "He said:\n<quote>\nOne.\nTwo.\n<verse>\none\ntwo\n</verse>\n</quote>\nEnd.");
+    // Its paragraphs and its verse are blocks of their own, between the
+    // two gaps of the quote.
+    let blocks: Vec<(BlockKind, String)> = e.view().blocks.iter().map(|b| (b.kind, b.text())).collect();
+    let gap = (BlockKind::Gap, String::new());
+    assert_eq!(
+        blocks[1..6],
+        [gap.clone(), (BlockKind::Quote, "One.".into()), (BlockKind::Quote, "Two.".into()), (BlockKind::Verse { quote: true }, "one\ntwo".into()), gap]
+    );
+    let to = |e: &mut Editor, s: &str| {
+        let o = e.doc.text.text.find(s).unwrap();
+        e.run(&Action::Move(Motion::To(Pos::Text(At::new(o, 0)))), &NoLayout);
+    };
+    // Backspace at the start of the verse makes the line a paragraph of the
+    // quote, and at the start of that, joins it with the one before.
+    to(&mut e, "one");
+    keys(&mut e, &["Backspace"]);
+    assert_eq!(source(&e), "He said:\n<quote>\nOne.\nTwo.\none\n<verse>\ntwo\n</verse>\n</quote>\nEnd.");
+    keys(&mut e, &["Backspace"]);
+    assert_eq!(source(&e), "He said:\n<quote>\nOne.\nTwo.one\n<verse>\ntwo\n</verse>\n</quote>\nEnd.");
+    // At the start of the quote, the line is text again.
+    to(&mut e, "One.");
+    keys(&mut e, &["Backspace"]);
+    assert_eq!(source(&e), "He said:\nOne.\n<quote>\nTwo.one\n<verse>\ntwo\n</verse>\n</quote>\nEnd.");
+    // Ctrl+U takes a verse out of the quote's verse, then out of the quote.
+    to(&mut e, "two");
+    keys(&mut e, &["Ctrl+U"]);
+    assert_eq!(source(&e), "He said:\nOne.\n<quote>\nTwo.one\ntwo\n</quote>\nEnd.");
+    keys(&mut e, &["Ctrl+U"]);
+    assert_eq!(source(&e), "He said:\nOne.\n<quote>\nTwo.one\n</quote>\ntwo\nEnd.");
+    // A verse in a quote is scanned as any, as typed.
+    let mut e = editor("<quote>\n<verse>\nab\n</verse>\n</quote>\n");
+    to(&mut e, "b");
+    typing(&mut e, ".");
+    keys(&mut e, &["Home"]);
+    typing(&mut e, "'");
+    assert_eq!(source(&e), "<quote>\n<verse>\nˈa‧b\n</verse>\n</quote>\n");
+    let verse = e.view().blocks.iter().find(|b| b.kind == BlockKind::Verse { quote: true }).unwrap().clone();
+    assert_eq!(verse.counts, [(verse.len, 1)]);
+    // \quote only alone on its line, \verse in a quote only at the start
+    // of its paragraph.
+    let mut e = Editor::from_source("").unwrap();
+    typing(&mut e, "x \\quote");
+    assert!(e.suggestions().iter().all(|s| s.name != "quote"));
+    let mut e = editor("<quote>\nx\n</quote>\n");
+    keys(&mut e, &["End"]);
+    typing(&mut e, " \\verse");
     assert!(e.suggestions().iter().all(|s| s.name != "verse"));
 }
 

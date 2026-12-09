@@ -46,13 +46,13 @@ fn verses_are_lines_of_text() {
     assert_eq!(t.text, "before\nA line, with a span,\n\n  and <another>\nafter");
     // Every line of it is a line of the verse, the empty one too.
     let kinds: Vec<Option<Markup>> = t.lines().map(|(s, _)| t.line_kind(s)).collect();
-    assert_eq!(kinds, [None, Some(Markup::Verse), Some(Markup::Verse), Some(Markup::Verse), None]);
+    assert_eq!(kinds, [None, Some(Markup::Verse { quote: false }), Some(Markup::Verse { quote: false }), Some(Markup::Verse { quote: false }), None]);
     assert!(t.marks.iter().any(|m| m.kind == Markup::Italic && &t.text[m.start..m.end] == "with a span"));
     round_trip(src);
     round_trip("<verse>\nalone\n</verse>\n");
     // An empty verse is an empty line of it; one not closed does not read.
     let t = parse("<verse>\n</verse>\n").unwrap();
-    assert_eq!((t.text.as_str(), t.line_kind(0)), ("", Some(Markup::Verse)));
+    assert_eq!((t.text.as_str(), t.line_kind(0)), ("", Some(Markup::Verse { quote: false })));
     assert!(parse("<verse>\nnot closed\n").is_err());
     // A verse and a block of code after it are two blocks.
     round_trip("<verse>\nx\n</verse>\n<pre>\ny\n</pre>\n");
@@ -60,6 +60,39 @@ fn verses_are_lines_of_text() {
     let t = parse("<verse>\none\n<b>two</b>\n\nthree\n</verse>\n").unwrap();
     assert_eq!(export::to_markdown(&t), "one\\\n**two**\n\nthree\n");
     assert!(export::to_html(&t, "V").contains("<p class=\"verse\">one\n<strong>two</strong>\n\nthree</p>"));
+}
+
+#[test]
+fn quotes_hold_paragraphs_and_verses() {
+    let src = "before\n<quote>\nA <i>quoted</i> paragraph.\n\n<verse>\nˈAs‧ˈ ar‧mas\n\nsecond stanza\n</verse>\nAnd &lt;another&gt;.\n</quote>\nafter";
+    let t = parse(src).unwrap();
+    assert_eq!(t.text, "before\nA quoted paragraph.\n\nˈAs‧ˈ ar‧mas\n\nsecond stanza\nAnd <another>.\nafter");
+    let quoted = Some(Markup::Verse { quote: true });
+    let kinds: Vec<Option<Markup>> = t.lines().map(|(s, _)| t.line_kind(s)).collect();
+    assert_eq!(kinds, [None, Some(Markup::Quote), Some(Markup::Quote), quoted, quoted, quoted, Some(Markup::Quote), None]);
+    // Its verse is a verse, scanned as any.
+    let second = t.text.find("second").unwrap();
+    assert!(sw_doc::verse::in_scanned_verse(&t, second));
+    let mas = t.text.find("mas").unwrap();
+    assert_eq!(sw_doc::verse::prev_syllable(&t, mas + 1), Some(mas));
+    round_trip(src);
+    round_trip("<quote>\n<verse>\nonly a verse\n</verse>\n</quote>\n");
+    // A verse out of it and one in it are two verses.
+    round_trip("<verse>\nout\n</verse>\n<quote>\n<verse>\nin\n</verse>\n</quote>\n");
+    // An empty quote is an empty line of it; one not closed does not read.
+    let t = parse("<quote>\n</quote>\n").unwrap();
+    assert_eq!((t.text.as_str(), t.line_kind(0)), ("", Some(Markup::Quote)));
+    assert!(parse("<quote>\nnot closed\n").is_err());
+    assert!(parse("<quote>\n<verse>\nnot closed\n</quote>\n").is_err());
+    // Exported: a blockquote of its paragraphs and verses; in Markdown,
+    // each line after `>`.
+    let t = parse("<quote>\nSaid:\n<verse>\none\n<b>two</b>\n</verse>\n</quote>\n").unwrap();
+    assert_eq!(export::to_markdown(&t), "> Said:\n>\n> one\\\n> **two**\n");
+    assert!(
+        export::to_html(&t, "Q").contains("<blockquote>\n<p>Said:</p>\n<p class=\"verse\">one\n<strong>two</strong></p>\n</blockquote>\n"),
+        "{}",
+        export::to_html(&t, "Q")
+    );
 }
 
 #[test]

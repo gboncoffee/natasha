@@ -68,8 +68,13 @@ pub enum Markup {
     /// Consecutive lines of the same language and file are one block.
     Pre { lang: Name, tangle: Name },
     /// A line of a verse: text broken in lines as written, each on the
-    /// left. Consecutive lines are one verse.
-    Verse,
+    /// left; `quote`: in a quote (see `Quote`). Consecutive lines (with the
+    /// same `quote`) are one verse.
+    Verse { quote: bool },
+    /// A line of a quote: a paragraph, quoted. Consecutive lines in a quote
+    /// (`Quote`, or a verse with `quote`) are one quote, of paragraphs and
+    /// verses.
+    Quote,
 }
 
 impl Markup {
@@ -84,10 +89,29 @@ impl Markup {
     }
 
     /// Whether its lines make a block of several lines (a block of code, a
-    /// verse): a line break goes on in it, empty lines too.
+    /// verse, a quote): a line break goes on in it, empty lines too.
     pub fn is_block(self) -> bool {
-        matches!(self, Markup::Pre { .. } | Markup::Verse)
+        matches!(self, Markup::Pre { .. } | Markup::Verse { .. } | Markup::Quote)
     }
+
+    /// Whether it makes a line of a verse (in a quote or not).
+    pub fn is_verse(self) -> bool {
+        matches!(self, Markup::Verse { .. })
+    }
+
+    /// Whether it makes a line of a quote (a paragraph of it, or a line of
+    /// a verse in it).
+    pub fn in_quote(self) -> bool {
+        matches!(self, Markup::Quote | Markup::Verse { quote: true })
+    }
+
+    /// What its line is once its own formatting is removed: a line of a
+    /// verse in a quote is a paragraph of the quote; any other, a plain
+    /// line.
+    pub fn outer(self) -> Option<Markup> {
+        matches!(self, Markup::Verse { quote: true }).then_some(Markup::Quote)
+    }
+
 
     /// Whether it makes a line of a list.
     pub fn is_list(self) -> bool {
@@ -107,7 +131,7 @@ impl Markup {
             Markup::Bullet { indent } => format!("{}- ", pad(indent)),
             Markup::Numbered { indent, n } => format!("{}{n}. ", pad(indent)),
             Markup::Check { indent, done } => format!("{}- [{}] ", pad(indent), if done { 'X' } else { ' ' }),
-            Markup::Pre { .. } | Markup::Verse => String::new(),
+            Markup::Pre { .. } | Markup::Verse { .. } | Markup::Quote => String::new(),
         }
     }
 

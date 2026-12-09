@@ -22,6 +22,16 @@ In a verse, <code>.</code> separates poetic syllables and <code>'</code> stresse
 Que‧ da o‧ci‧ˈden‧tal‧ˈ prai‧a ‧lu‧si‧ˈta‧na,
 </verse>
 
+<h2>Quotes</h2>
+A quote holds paragraphs and verses, set in, a bar on its left. Type <code>\quote</code> alone on a line, then Tab; <code>\verse</code> at the start of one of its paragraphs makes it a verse in the quote:
+<quote>
+Enter goes on in the quote, each line a paragraph of it.
+<verse>
+And its verses keep their lines
+  as any verse does.
+</verse>
+</quote>
+
 <h2>Lists and tasks</h2>
 <ul>
 <li>A bullet item
