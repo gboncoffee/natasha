@@ -22,7 +22,7 @@ fn code_is_verbatim() {
     let src = "text\n<pre lang=\"rust\">\nfn main() { if a &lt; b && c { } }\n\n  *x*\n</pre>\nmore <code>&lt;b&gt;x&lt;/b&gt;</code> end";
     let t = parse(src).unwrap();
     assert_eq!(t.text, "text\nfn main() { if a < b && c { } }\n\n  *x*\nmore <b>x</b> end");
-    let rust = Markup::Pre { lang: Name::new("rust"), tangle: Name::new("") };
+    let rust = Markup::Pre { lang: Name::new("rust"), tangle: Name::new(""), tags: Name::new("") };
     assert_eq!(t.line_kind(5), Some(rust));
     assert_eq!(t.line_kind(t.text.find("  *x*").unwrap()), Some(rust));
     assert_eq!(t.line_kind(t.text.find("more").unwrap()), None);
@@ -34,7 +34,7 @@ fn code_is_verbatim() {
     assert_eq!(print(&t), "<pre>\nlet x = 1 &lt; 2;\n</pre>\n");
     // An empty block is an empty line of code.
     let t = parse("<pre>\n</pre>\n").unwrap();
-    assert_eq!((t.text.as_str(), t.line_kind(0)), ("", Some(Markup::Pre { lang: Name::new(""), tangle: Name::new("") })));
+    assert_eq!((t.text.as_str(), t.line_kind(0)), ("", Some(Markup::Pre { lang: Name::new(""), tangle: Name::new(""), tags: Name::new("") })));
     // Two languages are two blocks.
     round_trip("<pre lang=\"a\">\nx\n</pre>\n<pre lang=\"b\">\ny\n</pre>\n");
 }
@@ -112,7 +112,7 @@ fn blocks_of_code_name_the_files_they_are_tangled_to() {
     let src = "<pre lang=\"rust\" tangle=\"src/a.rs\">\nx\n</pre>\n<pre lang=\"rust\" tangle=\"src/b.rs\">\ny\n</pre>\n<pre tangle=\"no\">\nz\n</pre>\n";
     round_trip(src);
     let t = parse(src).unwrap();
-    assert_eq!(t.line_kind(0), Some(Markup::Pre { lang: Name::new("rust"), tangle: Name::new("src/a.rs") }));
+    assert_eq!(t.line_kind(0), Some(Markup::Pre { lang: Name::new("rust"), tangle: Name::new("src/a.rs"), tags: Name::new("") }));
     // The same language, but two files: two blocks.
     let blocks = semantics::code_blocks(&t);
     let seen: Vec<(&str, &str, &str)> = blocks.iter().map(|b| (b.lang.as_str(), b.tangle.as_str(), b.text.as_str())).collect();
@@ -212,20 +212,34 @@ fn exports() {
 }
 
 #[test]
-fn blocks_of_code_after_raw_are_exported_as_they_are() {
-    let src = "a\n@raw\n<pre lang=\"html\">\n&lt;div class=\"x\"&gt;&amp;amp; *b*&lt;/div&gt;\n&lt;br&gt;\n</pre>\nb\n";
+fn titles_blocks_of_code_and_documents_have_tags() {
+    round_trip("<h2 tags=\"sidebar footer\">Navigation</h2>\nx");
+    round_trip("<pre lang=\"html\" tangle=\"a.html\" tags=\"raw\">\n&lt;hr&gt;\n</pre>\n");
+    // Each once, one space between them.
+    let t = parse("<h1 tags=\" a  b a \">T</h1>").unwrap();
+    assert_eq!(print(&t), "<h1 tags=\"a b\">T</h1>");
+    assert_eq!(t.marks[0].kind.tags().map(|n| n.get().to_string()).as_deref(), Some("a b"));
+    // A block of code is lines of the same tags too.
+    let t = parse("<pre tags=\"raw\">\na\n</pre>\n<pre>\nb\n</pre>\n").unwrap();
+    assert_eq!(semantics::code_blocks(&t).len(), 2);
+    let doc = Document::parse("<meta tags=\"no_date\"/>\nx").unwrap();
+    assert_eq!(doc.meta("tags"), Some("no_date"));
+}
+
+#[test]
+fn blocks_of_code_tagged_raw_are_exported_as_they_are() {
+    let src = "a\n<pre lang=\"html\" tags=\"raw\">\n&lt;div class=\"x\"&gt;&amp;amp; *b*&lt;/div&gt;\n&lt;br&gt;\n</pre>\nb\n";
     let t = parse(src).unwrap();
-    assert_eq!(t.text, "a\n@raw\n<div class=\"x\">&amp; *b*</div>\n<br>\nb\n");
+    assert_eq!(t.text, "a\n<div class=\"x\">&amp; *b*</div>\n<br>\nb\n");
     let html = export::to_html(&t, "R");
     assert!(html.contains("<main>\n<p>a</p>\n<div class=\"x\">&amp; *b*</div>\n<br>\n<p>b</p>\n</main>"), "{html}");
     assert_eq!(export::to_markdown(&t), "a\n\n<div class=\"x\">&amp; *b*</div>\n<br>\n\nb\n");
-    // Not right before it (an empty line between), `@raw` is text, and the
-    // block code.
-    let t = parse("@raw\n\n<pre>\n<b>\n</pre>\n").unwrap();
+    // Without the tag, it is code.
+    let t = parse("<pre>\n<b>\n</pre>\n").unwrap();
     let html = export::to_html(&t, "R");
-    assert!(html.contains("<p>@raw</p>\n<pre><code>&lt;b&gt;</code></pre>"), "{html}");
+    assert!(html.contains("<pre><code>&lt;b&gt;</code></pre>"), "{html}");
     // In a sidebar too.
-    let t = parse("<h1>@sidebar</h1>\n@raw\n<pre>\n<hr>\n</pre>\n<h1>T</h1>\n").unwrap();
+    let t = parse("<h1 tags=\"sidebar\">Nav</h1>\n<pre tags=\"raw\">\n<hr>\n</pre>\n<h1>T</h1>\n").unwrap();
     let html = export::to_html(&t, "T");
     assert!(html.contains("<nav id=\"sidebar\">\n<hr>\n<button"), "{html}");
 }

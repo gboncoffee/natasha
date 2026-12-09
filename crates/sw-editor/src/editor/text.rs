@@ -7,7 +7,7 @@
 
 use sw_doc::text::{At, RichText, Shift};
 use sw_doc::verse::{self, SEPARATOR, STRESS};
-use sw_doc::{Document, Markup, Name, format};
+use sw_doc::{Document, Markup, Name, format, tags};
 
 use super::{Editor, Expansion, Pos, Selection, SourceView, next_boundary, prev_boundary};
 use crate::action::PromptKind;
@@ -23,7 +23,40 @@ enum Make {
     Block,
     /// An anchor: its name is asked for.
     Anchor,
+    /// A tag (of the title, the block of code or the document): it is
+    /// asked for.
+    Tag,
     Line(Markup),
+}
+
+/// What a tag is given to (see `sw_doc::tags`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Tagged {
+    /// A title, by the start of its line.
+    Title(usize),
+    /// A block of code, by the starts of its lines.
+    Block(Vec<usize>),
+    Document,
+}
+
+impl Tagged {
+    /// What it is, as the status bar names it.
+    fn name(&self) -> &'static str {
+        match self {
+            Tagged::Title(_) => "the title",
+            Tagged::Block(_) => "the block of code",
+            Tagged::Document => "the document",
+        }
+    }
+
+    /// The tags meaning something on it, and what.
+    fn supported(&self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            Tagged::Title(_) => tags::TITLE,
+            Tagged::Block(_) => tags::BLOCK,
+            Tagged::Document => tags::DOCUMENT,
+        }
+    }
 }
 
 impl Editor {
@@ -473,6 +506,7 @@ impl Editor {
             "link" => span(Markup::Link(Name::new("?"))).map(|_| (Make::Link, remove)),
             "image" => span(Markup::Image(Name::new("?"))).map(|_| (Make::Image, remove)),
             "anchor" => (!in_image).then_some((Make::Anchor, remove)),
+            "tag" => (!in_image).then_some((Make::Tag, remove)),
             "block" => (alone? == "").then_some((Make::Block, remove)),
             "verse" if quoted => Some((Make::Line(Markup::Verse { quote: true }), remove)),
             "verse" => (alone? == "").then_some((Make::Line(Markup::Verse { quote: false }), remove)),
@@ -485,7 +519,7 @@ impl Editor {
                     "" => 1,
                     l => l.parse().ok().filter(|l| (1..=6).contains(l))?,
                 };
-                (alone? == "").then_some((Make::Line(Markup::Heading(level)), remove))
+                (alone? == "").then_some((Make::Line(Markup::Heading(level, Name::new(""))), remove))
             }
         }
     }
@@ -524,6 +558,7 @@ impl Editor {
             Make::Image => ask(self, PromptKind::Image),
             Make::Block => ask(self, PromptKind::Language),
             Make::Anchor => ask(self, PromptKind::Anchor),
+            Make::Tag => ask(self, PromptKind::Tag),
             Make::Line(m) => {
                 self.edit_text(|t| {
                     t.set_line(start.offset, m);
@@ -604,9 +639,119 @@ impl Editor {
         }
         let lang = Name::new(lang.trim());
         self.edit_text(|t| {
-            t.set_line(offset, Markup::Pre { lang, tangle });
+            t.set_line(offset, Markup::Pre { lang, tangle, tags: Name::new("") });
             Shift::None
         });
+        self.refresh();
+        self.normalize();
+        true
+    }
+
+    /// The starts of the lines of the block holding the line at `offset`:
+    /// those around it of the same markup (in order).
+    fn block_lines(&self, offset: usize) -> Vec<usize> {
+        let t = &self.doc.text;
+        let kind = t.line_kind(offset);
+        let mut first = t.line_start(offset);
+        while first > 0 && t.line_kind(first - 1) == kind {
+            first = t.line_start(first - 1);
+        }
+        let mut starts = vec![first];
+        loop {
+            let end = t.line_end(*starts.last().unwrap());
+            if end >= t.text.len() || t.line_kind(end + 1) != kind {
+                break;
+            }
+            starts.push(end + 1);
+        }
+        starts
+    }
+
+    /// What a tag is given to at the main cursor: the title or the block of
+    /// code it is in (or right before or after), or else the document.
+    pub(super) fn tagged(&self) -> Tagged {
+        let Some(offset) = self.cursor_offset() else { return Tagged::Document };
+        let t = &self.doc.text;
+        match t.line_kind(offset) {
+            Some(Markup::Heading(..)) => Tagged::Title(t.line_start(offset)),
+            Some(Markup::Pre { .. }) => Tagged::Block(self.block_lines(offset)),
+            _ => Tagged::Document,
+        }
+    }
+
+    /// The tags of what a tag is given to at the main cursor.
+    fn tags_of(&self, what: &Tagged) -> String {
+        match what {
+            Tagged::Title(s) => self.doc.text.line_kind(*s).and_then(Markup::tags).map(|n| n.get().to_string()).unwrap_or_default(),
+            Tagged::Block(lines) => self.doc.text.line_kind(lines[0]).and_then(Markup::tags).map(|n| n.get().to_string()).unwrap_or_default(),
+            Tagged::Document => self.doc.meta(tags::META).unwrap_or_default().to_string(),
+        }
+    }
+
+    /// The tags offered where the main cursor is: those meaning something
+    /// there, then those it has besides (answered, they are taken away);
+    /// with what each does, or that it has it.
+    pub(super) fn tag_candidates(&self) -> Vec<(String, String)> {
+        let what = self.tagged();
+        let has = self.tags_of(&what);
+        let mut out: Vec<(String, String)> = what
+            .supported()
+            .iter()
+            .map(|(tag, does)| {
+                let note = if tags::has(&has, tag) { format!("{does} (tagged: untag)") } else { does.to_string() };
+                (tag.to_string(), note)
+            })
+            .collect();
+        for tag in tags::list(&has) {
+            if !out.iter().any(|(t, _)| t == tag) {
+                out.push((tag.to_string(), "(tagged: untag)".into()));
+            }
+        }
+        out
+    }
+
+    /// Gives the tag `tag` to the title or the block of code of the main
+    /// cursor, or else to the document; takes it away when it has it.
+    pub(super) fn tag(&mut self, tag: &str) -> bool {
+        let tag = tag.trim();
+        if tag.is_empty() {
+            self.status = "no tag".into();
+            return false;
+        }
+        if tag.contains(char::is_whitespace) {
+            self.status = "a tag is one word".into();
+            return false;
+        }
+        let what = self.tagged();
+        let (tags, has) = tags::toggle(&self.tags_of(&what), tag);
+        match &what {
+            Tagged::Title(s) => {
+                let s = *s;
+                let Some(m) = self.doc.text.line_kind(s) else { return false };
+                self.edit_text(|t| {
+                    t.set_line(s, m.with_tags(Name::new(&tags)));
+                    Shift::None
+                });
+            }
+            Tagged::Block(lines) => {
+                let Some(m) = self.doc.text.line_kind(lines[0]) else { return false };
+                let kind = m.with_tags(Name::new(&tags));
+                self.edit_text(|t| {
+                    for &s in lines {
+                        t.set_line(s, kind);
+                    }
+                    Shift::None
+                });
+            }
+            Tagged::Document => {
+                if tags.is_empty() {
+                    self.doc.remove_meta(tags::META);
+                } else {
+                    self.doc.set_meta(tags::META, &tags);
+                }
+            }
+        }
+        self.status = if has { format!("{} is tagged {tag}", what.name()) } else { format!("{} is no longer tagged {tag}", what.name()) };
         self.refresh();
         self.normalize();
         true
@@ -617,25 +762,13 @@ impl Editor {
     pub(super) fn set_tangle(&mut self, target: &str) -> bool {
         let Some(offset) = self.cursor_offset() else { return false };
         let t = &self.doc.text;
-        let Some(pre @ Markup::Pre { lang, .. }) = t.line_kind(offset) else {
+        let Some(Markup::Pre { lang, tags, .. }) = t.line_kind(offset) else {
             self.status = "not in a block of code".into();
             return false;
         };
-        // The lines of the block: those around the cursor's of the same markup.
-        let mut first = t.line_start(offset);
-        while first > 0 && t.line_kind(first - 1) == Some(pre) {
-            first = t.line_start(first - 1);
-        }
-        let mut starts = vec![first];
-        loop {
-            let end = t.line_end(*starts.last().unwrap());
-            if end >= t.text.len() || t.line_kind(end + 1) != Some(pre) {
-                break;
-            }
-            starts.push(end + 1);
-        }
+        let starts = self.block_lines(offset);
         let target = target.trim();
-        let kind = Markup::Pre { lang, tangle: Name::new(target) };
+        let kind = Markup::Pre { lang, tangle: Name::new(target), tags };
         self.edit_text(|t| {
             for s in starts {
                 t.set_line(s, kind);

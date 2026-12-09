@@ -221,7 +221,7 @@ fn markers_show_only_around_the_cursor() {
     // title its level; a bullet item its dot and a checklist item its box always.
     let mut e = editor("<h1>T</h1>\n<ul>\n<li>x</li>\n<li><input type=\"checkbox\" checked/> y</li>\n</ul>\n");
     assert_eq!(e.view().plain(), "#1 T\n\u{2022} x\n\u{2611} y\n");
-    assert!(matches!(e.view().blocks[0].kind, BlockKind::Line(Markup::Heading(1), true)));
+    assert!(matches!(e.view().blocks[0].kind, BlockKind::Line(Markup::Heading(1, _), true)));
     keys(&mut e, &["Right", "Right", "Right"]);
     assert_eq!(e.view().plain(), "T\n\u{2022} x\n\u{2611} y\n");
     keys(&mut e, &["Down"]);
@@ -1082,4 +1082,57 @@ fn page_keys_go_by_paragraphs() {
     // In a question asked, they do nothing.
     keys(&mut e, &["Alt+X", "PageDown", "PageUp"]);
     assert!(e.prompt.is_some() && e.selections()[0] == s);
+}
+
+#[test]
+fn tags_are_given_to_the_title_the_block_of_code_or_the_document() {
+    let mut e = editor("<h2>Nav</h2>\nx\n<pre lang=\"html\">\n<hr>\n</pre>\n");
+    let offered = |e: &Editor| -> Vec<String> { e.prompt.as_ref().unwrap().matches.iter().map(|m| m.text.clone()).collect() };
+    let tag = |e: &mut Editor| {
+        keys(e, &["Alt+X"]);
+        typing(e, "tag");
+        keys(e, &["Ctrl+Enter"]);
+        assert_eq!(e.prompt.as_ref().map(|p| p.question()), Some("Tag: "));
+    };
+    // In a title, \tag offers the tags meaning something on a title.
+    keys(&mut e, &["End"]);
+    typing(&mut e, "\\tag");
+    keys(&mut e, &["Tab"]);
+    assert_eq!(e.prompt.as_ref().map(|p| p.question()), Some("Tag: "));
+    assert_eq!(offered(&e), ["sidebar", "footer", "favicon"]);
+    typing(&mut e, "side");
+    keys(&mut e, &["Enter"]);
+    assert_eq!(e.status, "the title is tagged sidebar");
+    assert!(source(&e).starts_with("<h2 tags=\"sidebar\">Nav</h2>\nx\n"), "{}", source(&e));
+    // A tag it has, answered again, is taken away.
+    tag(&mut e);
+    let p = e.prompt.as_ref().unwrap();
+    assert!(p.matches[0].detail.as_deref().is_some_and(|d| d.ends_with("(tagged: untag)")), "{:?}", p.matches);
+    typing(&mut e, "sidebar");
+    keys(&mut e, &["Enter"]);
+    assert_eq!(e.status, "the title is no longer tagged sidebar");
+    assert!(source(&e).starts_with("<h2>Nav</h2>"));
+    // In (or right after) a block of code, the block: all its lines.
+    keys(&mut e, &["Ctrl+End"]);
+    tag(&mut e);
+    assert_eq!(offered(&e), ["raw"]);
+    keys(&mut e, &["Enter"]);
+    assert_eq!(e.status, "the block of code is tagged raw");
+    assert!(source(&e).ends_with("<pre lang=\"html\" tags=\"raw\">\n&lt;hr&gt;\n</pre>\n"), "{}", source(&e));
+    // Elsewhere, the document; any word, typed as it is.
+    keys(&mut e, &["Ctrl+End", "PageUp", "PageUp"]);
+    assert_eq!(e.cursor(), Some(Pos::Text(At::new(4, 0))));
+    tag(&mut e);
+    assert_eq!(offered(&e), ["no_date"]);
+    keys(&mut e, &["Enter"]);
+    assert_eq!(e.status, "the document is tagged no_date");
+    tag(&mut e);
+    typing(&mut e, "mine");
+    keys(&mut e, &["Ctrl+Enter"]);
+    assert_eq!(e.doc.meta("tags"), Some("no_date mine"));
+    tag(&mut e);
+    typing(&mut e, "two words");
+    keys(&mut e, &["Ctrl+Enter"]);
+    assert_eq!(e.status, "a tag is one word");
+    assert_eq!(e.doc.meta("tags"), Some("no_date mine"));
 }

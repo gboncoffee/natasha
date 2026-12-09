@@ -464,7 +464,7 @@ fn documents_are_exported_with_those_they_link_to() {
     let h = home();
     let path = h.join("site/index.sw");
     sw_doc::files::write(&h.join("site/posts/a.sw"), b"<h1>A</h1>\n<a href=\"../index\">home</a>\n").unwrap();
-    sw_doc::files::write(&path, b"<h1>@sidebar</h1>\n<a href=\"./index\">Home</a>\n<h1>Hi</h1>\n<a href=\"./posts/a\">a</a>\n").unwrap();
+    sw_doc::files::write(&path, b"<h1 tags=\"sidebar\">Nav</h1>\n<a href=\"./index\">Home</a>\n<h1>Hi</h1>\n<a href=\"./posts/a\">a</a>\n").unwrap();
     let mut e = Editor::open_or_new(&path).unwrap();
     // The document as it is, saved or not.
     keys(&mut e, &["Ctrl+End"]);

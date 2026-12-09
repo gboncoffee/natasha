@@ -173,7 +173,7 @@ fn block_font(kind: BlockKind) -> (f32, bool) {
         BlockKind::Source | BlockKind::Pre { .. } => (11.0, true),
         BlockKind::Error => (10.5, false),
         BlockKind::Paragraph | BlockKind::Quote | BlockKind::Verse { .. } | BlockKind::Gap => (12.0, false),
-        BlockKind::Line(Markup::Heading(level), _) => (
+        BlockKind::Line(Markup::Heading(level, _), _) => (
             match level {
                 1 => 24.0,
                 2 => 19.0,
@@ -196,7 +196,7 @@ fn placeholder(kind: BlockKind, text: &str) -> Option<&'static str> {
     match kind {
         BlockKind::Verse { .. } => Some("verse"),
         BlockKind::Pre { .. } => Some("code"),
-        BlockKind::Line(Markup::Heading(_), _) => Some("title"),
+        BlockKind::Line(Markup::Heading(..), _) => Some("title"),
         _ => None,
     }
 }
@@ -467,19 +467,31 @@ impl App {
                 let bar = Rect::from_min_max(pos2(snap(rect.min.x + x), rect.min.y), pos2(snap(rect.min.x + x + w), rect.max.y + down));
                 painter.rect_filled(bar, 0.0, palette::COMMENT);
             }
+            // A title's tags, on its right, as org-mode shows them.
+            if let BlockKind::Line(Markup::Heading(_, tags), _) = block.kind
+                && ui.is_rect_visible(rect)
+            {
+                let shown = sw_doc::tags::shown(&tags.get());
+                if !shown.is_empty() {
+                    let look = Look::new(palette::COMMENT).mono().points(theme::LABEL_POINTS);
+                    self.text.paint_at(painter, rect.right_center(), Align2::RIGHT_CENTER, &[(&shown, look)]);
+                }
+            }
             if block.kind == BlockKind::Source {
                 painter.rect_filled(rect, 4.0, palette::SURFACE);
                 painter.rect_stroke(rect, 4.0, Stroke::new(1.0, palette::SELECTION), egui::StrokeKind::Inside);
             }
-            if let BlockKind::Pre { lang, tangle } = block.kind {
+            if let BlockKind::Pre { lang, tangle, tags } = block.kind {
                 painter.rect_filled(rect, 4.0, palette::SURFACE);
-                // Its language, as the document gives it, and the file it is tangled to.
+                // Its language, as the document gives it, the file it is
+                // tangled to and its tags.
                 let (lang, file) = tangle::effective(&self.editor.doc.meta, &lang.get(), &tangle.get());
                 let label = match file {
                     Some(f) if lang.is_empty() => format!("\u{2192} {f}"),
                     Some(f) => format!("{lang} \u{2192} {f}"),
                     None => lang,
                 };
+                let label = [label, sw_doc::tags::shown(&tags.get())].into_iter().filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ");
                 if !label.is_empty() && ui.is_rect_visible(rect) {
                     let look = Look::new(palette::COMMENT).mono().points(theme::LABEL_POINTS);
                     self.text.paint_at(painter, rect.right_top() + Vec2::new(-6.0, 4.0), Align2::RIGHT_TOP, &[(&label, look)]);
@@ -811,6 +823,11 @@ impl App {
                 if !dates.is_empty() {
                     label(ui, &dates.join(" · "), palette::COMMENT);
                 }
+                // The document's tags.
+                let tags = sw_doc::tags::shown(doc.meta(sw_doc::tags::META).unwrap_or_default());
+                if !tags.is_empty() {
+                    label(ui, &tags, palette::COMMENT);
+                }
                 let summary = semantics::summary(&doc.text);
                 let mut counts = vec![format!("{} words", summary.words)];
                 if summary.tasks > 0 {
@@ -995,6 +1012,7 @@ fn window() -> eframe::Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sw_editor::Name;
 
     #[test]
     fn images_show_as_large_as_they_are_within_the_column() {
@@ -1031,9 +1049,9 @@ mod tests {
         assert_eq!(placeholder(BlockKind::Verse { quote: false }, "a line"), None);
         // A quote shows by its bar.
         assert_eq!(placeholder(BlockKind::Quote, ""), None);
-        assert_eq!(placeholder(BlockKind::Line(Markup::Heading(2), false), ""), Some("title"));
+        assert_eq!(placeholder(BlockKind::Line(Markup::Heading(2, Name::new("")), false), ""), Some("title"));
         // A title the cursor is on shows its marker instead.
-        assert_eq!(placeholder(BlockKind::Line(Markup::Heading(2), true), "#2 "), None);
+        assert_eq!(placeholder(BlockKind::Line(Markup::Heading(2, Name::new("")), true), "#2 "), None);
         assert_eq!(placeholder(BlockKind::Paragraph, ""), None);
     }
 }

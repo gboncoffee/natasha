@@ -89,8 +89,12 @@ ls -la | grep "<sw>"
   any, empty ones too), and verses, each between `<verse>` and `</verse>`
   inside it.
 * The first line can be the document's metadata, a `<meta …/>` tag: when it
-  was created and last changed, and the defaults of its blocks of code. It
-  is not part of its text.
+  was created and last changed, the defaults of its blocks of code and its
+  tags. It is not part of its text.
+* A title or a block of code can have **tags**, words saying what it is
+  for, in a `tags` attribute (`<h2 tags="sidebar">`, `<pre tags="raw">`,
+  several separated by spaces); the document's are in its metadata
+  (`<meta tags="no_date"/>`). See [Tags](#tags).
 
 A document is one text: a string, with its formatting as ranges over it
 (`sw_doc::text`). A block of code is a run of lines formatted as code in the
@@ -188,7 +192,7 @@ the commands of the keys, each shown with its key.
 what the keys do (`save`, `rename`, `toggle-panel`…, each shown with its key)
 and a few that have no key (`code-block`, `anchor`, `make-image`, `single-cursor`,
 `delete-document`, `tangle-to`, `default-language`, `default-tangle-to`,
-`tangle-dir`, `toggle-tangle-on-save`, `export-html`).
+`tangle-dir`, `toggle-tangle-on-save`, `tag`, `export-html`).
 
 ### Links
 
@@ -258,6 +262,7 @@ or a verse, of a run of lines after an empty one (a stanza).
   | `\link` | anywhere in the text (not inside a link, nor an image) | asks for a target and inserts a link to it, whose text is the target |
   | `\image` | anywhere in the text (not inside an image) | asks for the path of a picture and inserts an image of it, whose text is the path |
   | `\anchor` | anywhere in the text (not inside an image) | asks for a name and adds an anchor there |
+  | `\tag` | anywhere in the text (not inside an image) | asks for a tag and gives it to the title, or else to the document (see [Tags](#tags)) |
   | `\block` | alone at the start of a line | asks for a language (or none) and makes the line code |
   | `\verse` | alone at the start of a line, or of a paragraph of a quote | the line becomes a verse (in the quote) |
   | `\quote` | alone at the start of a line | the line becomes a quote |
@@ -449,6 +454,27 @@ is edited with `Ctrl+E`. A block started with `\block`
 another is typed. A block of code shows its language and its file
 (`rust → src/main.rs`) at its top right.
 
+## Tags
+
+A title, a block of code or the whole document can have tags: words saying
+what it is for, as org-mode's tags do. `\tag`, then `Tab`, typed in a
+title (or `tag`, Format, Tag…, anywhere) asks `Tag: ` and gives the tag
+answered to the title or the block of code the cursor is in (or right
+before or after), or else to the document; answered again, a tag it has is
+taken away. The tags meaning something there are offered, with what each
+does, and those it has (`(tagged: untag)`); any other word is a tag too,
+answered as typed with `Ctrl+Enter`. A title shows its tags on its right
+and a block of code with its language, as org-mode does (`:sidebar:`), and
+the status bar those of the document.
+
+| Tag | Given to | Means |
+|---|---|---|
+| `sidebar` | a title | its section is the page's sidebar (see [Exporting](#exporting)) |
+| `footer` | a title | its section is the page's footer |
+| `favicon` | a title | the picture in its section is the page's icon |
+| `raw` | a block of code | exported as it is, not as code |
+| `no_date` | the document | its page does not say when it was created |
+
 ## Exporting
 
 A document is a page of HTML, and so, with the documents it links to, a
@@ -475,22 +501,19 @@ links to, those they link to, and so on, each a page:
   the directory is touched. Exporting a document where it is (into its
   own directory) leaves its files as they are.
 * A page starts with when its document was created (its `creation`, as
-  `08 December, 2026 Anno Domini - 21:01`), unless a paragraph of that
-  document says only `@no_date` (a paragraph shown on no page): another
-  page with the same sidebar still has its date.
+  `08 December, 2026 Anno Domini - 21:01`), unless that document is
+  tagged `no_date`: another page with the same sidebar still has its date.
 * Pages are light or dark as the browser prefers; a button (at the end of
   the sidebar, or of the footer) chooses the other theme, which the browser
   keeps for the next pages.
 
-A block of code right after a paragraph that is only `@raw` (its first
-line on the line after it) is not code of the page: its text is written as
-it is, in place of both, in a page and in Markdown alike, to put HTML of
-one's own in them. Nothing in it is read: links in it are not followed,
-nor are the files they name copied.
+A block of code tagged `raw` is not code of the page: its text is written
+as it is, in a page and in Markdown alike, to put HTML of one's own in
+them. Nothing in it is read: links in it are not followed, nor are the
+files they name copied.
 
 ```html
-@raw
-<pre lang="html">
+<pre lang="html" tags="raw">
 &lt;iframe src="https://example.com/player"&gt;&lt;/iframe&gt;
 </pre>
 ```
@@ -499,12 +522,13 @@ The directory answered is kept in the document's metadata
 (`export-dir="../public"`) and offered first the next time (nothing,
 answered as typed: that one).
 
-Three sections are not text of the page: a title whose text is
-`@sidebar`, `@footer` or `@favicon` (at any level) starts one, which goes
-on until the next title of its level or a higher one:
+Three sections are not text of the page: a title tagged `sidebar`,
+`footer` or `favicon` (at any level, its text anything) starts one, which
+goes on until the next title of its level or a higher one; the title is
+not shown:
 
 ```html
-<h2>@sidebar</h2>
+<h2 tags="sidebar">Navigation</h2>
 <a href="./index">Me</a>
 
 <ul>
@@ -516,24 +540,24 @@ Projects/
 <li><a href="./projects/calc">Calc</a></li>
 <li><a href="./projects/sw">The Software</a></li>
 </ul>
-<h2>@footer</h2>
+<h2 tags="footer">Footer</h2>
 © Me, <a href="https://creativecommons.org/licenses/by-nc/4.0/">CC BY-NC</a>
-<h2>@favicon</h2>
+<h2 tags="favicon">Icon</h2>
 <img src="pics/icon.png" alt="icon"/>
 <h1>Hello</h1>
 ```
 
-* What follows `@sidebar` is the page's **sidebar**, beside its text (above
+* The section of the title tagged `sidebar` is the page's **sidebar**, beside its text (above
   it on narrow screens): any text, usually lists of links. A list right
   after a paragraph (its first item on the line after it, as `Projects/`)
   is a **directory** named by that paragraph: only its name shows, and
   clicking it shows the list under it (or hides it). A list after an
   empty line is only a list. A link to the page itself is marked, and the
   directory holding it shows its list from the start.
-* What follows `@footer` is the page's **footer**, after its text, written
-  as a sidebar is (its directories too).
-* The picture of the first image after `@favicon` (or where its first link
-  goes) is the page's **icon**.
+* The section of the title tagged `footer` is the page's **footer**, after
+  its text, written as a sidebar is (its directories too).
+* The picture of the first image in the section of the title tagged
+  `favicon` (or where its first link goes) is the page's **icon**.
 * A page without any of them has those of the first document exported,
   their links going where they go from it.
 
@@ -564,8 +588,9 @@ a paragraph (empty ones are left out); a verse keeps its lines broken,
 without its scansion, and a quote is one in both (its lines after `>` in
 Markdown, a `<blockquote>` in HTML). In the HTML, prose is justified, titles are anchors by their slugs and links
 to other documents go to their `.html` files next to each other (a URL or a
-path to another file, to it); its `@sidebar`, `@footer` and `@favicon` are
-its sidebar, its footer and its icon. Images are images in both, their texts their descriptions.
+path to another file, to it); the sections of its titles tagged `sidebar`,
+`footer` and `favicon` are its sidebar, its footer and its icon, and its
+blocks of code tagged `raw` are written as they are. Images are images in both, their texts their descriptions.
 `sw export site` exports as `export-html` does (see
 [Exporting](#exporting)): it prints each page and file, written or not
 (`unchanged`), and what was not exported, with why.

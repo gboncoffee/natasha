@@ -75,8 +75,9 @@ pub enum BlockKind {
     /// the window draws it (a bullet, a number, a box).
     Line(Markup, bool),
     /// A block of code, in a language (empty: none), tangled to a file
-    /// (empty: as the document says; see `sw_doc::tangle::effective`).
-    Pre { lang: Name, tangle: Name },
+    /// (empty: as the document says; see `sw_doc::tangle::effective`), with
+    /// its tags (see `sw_doc::tags`).
+    Pre { lang: Name, tangle: Name, tags: Name },
     /// A verse: its lines, broken as written, each on the left; `quote`:
     /// in a quote.
     Verse { quote: bool },
@@ -345,7 +346,7 @@ impl Builder<'_> {
                     let mut kind = first;
                     loop {
                         let (base, block) = match kind {
-                            Markup::Pre { lang, tangle } => (Style { code: true, ..Style::default() }, BlockKind::Pre { lang, tangle }),
+                            Markup::Pre { lang, tangle, tags } => (Style { code: true, ..Style::default() }, BlockKind::Pre { lang, tangle, tags }),
                             Markup::Verse { quote } => (Style::default(), BlockKind::Verse { quote }),
                             _ => (Style::default(), BlockKind::Quote),
                         };
@@ -387,7 +388,7 @@ impl Builder<'_> {
                     // its dot and a checklist item its box, the cursor on
                     // it or not.
                     let marker = match m.kind {
-                        Markup::Heading(l) if shown => Some(format!("#{l} ")),
+                        Markup::Heading(l, _) if shown => Some(format!("#{l} ")),
                         Markup::Check { .. } | Markup::Bullet { .. } => list_glyph(m.kind),
                         _ if shown => Some(m.kind.marker()),
                         _ => list_glyph(m.kind),
@@ -397,7 +398,7 @@ impl Builder<'_> {
                         let button = matches!(m.kind, Markup::Check { .. }).then(|| self.action(Action::ToggleCheck(Some(pos))));
                         self.marker(marker, Style { button, ..Style::default() });
                     }
-                    let base = Style { bold: matches!(m.kind, Markup::Heading(_)), ..Style::default() };
+                    let base = Style { bold: matches!(m.kind, Markup::Heading(..)), ..Style::default() };
                     self.line(pos, end, &base, false);
                     self.flush(BlockKind::Line(m.kind, shown));
                 }

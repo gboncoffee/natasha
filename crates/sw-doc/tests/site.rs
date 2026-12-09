@@ -44,13 +44,13 @@ fn site(root: &Path) -> PathBuf {
     let index = root.join("index.sw");
     write(
         &index,
-        "<h2>@sidebar</h2>\n\
+        "<h2 tags=\"sidebar\">Navigation</h2>\n\
          <a href=\"#hello\">Gabriel</a>\n\
          \n\
          <ul>\n<li><a href=\"./index\">Home</a></li>\n<li><a href=\"https://git.example.com/\">Git</a></li>\n</ul>\n\
          Posts/\n\
          <ul>\n<li><a href=\"./posts/a\">A</a></li>\n</ul>\n\
-         <h2>@favicon</h2>\n\
+         <h2 tags=\"favicon\">Icon</h2>\n\
          <img src=\"../icons/fav.png\"/>\n\
          <h1>Hello</h1>\n\
          See <a href=\"./posts/a#later\">the post</a>, <a href=\"./cv.pdf\">my CV</a>, <a href=\"notes/x\">notes</a>, <a href=\"../elsewhere/index\">elsewhere</a> and <a href=\"./missing\">nothing</a>.\n\
@@ -61,7 +61,7 @@ fn site(root: &Path) -> PathBuf {
         &root.join("posts/a.sw"),
         "<h1>A post</h1>\nBack <a href=\"../index\">home</a>, on to <a href=\"./b\">b</a>.\n<h2>Later</h2>\n<a href=\"#later\">here</a>\n",
     );
-    write(&root.join("posts/b.sw"), "<h1>@sidebar</h1>\n<a href=\"./a\">only a</a>\n<h1>B</h1>\nb\n");
+    write(&root.join("posts/b.sw"), "<h1 tags=\"sidebar\">Mine</h1>\n<a href=\"./a\">only a</a>\n<h1>B</h1>\nb\n");
     write(&root.join("pics/me.png"), "me");
     write(&root.join("cv.pdf"), "cv");
     write(&root.join("not-linked.sw"), "<h1>Not linked</h1>\n");
@@ -108,7 +108,7 @@ fn a_document_and_those_it_links_to_are_pages() {
     assert!(nav.contains("<details><summary>Posts/</summary>\n<ul><li><a href=\"posts/a.html\">A</a></li></ul></details>"), "{nav}");
     assert!(nav.ends_with("<button id=\"themetoggle\" type=\"button\" hidden>Toggle dark mode</button>\n"), "{nav}");
     let main = between(&html, "<main>", "</main>");
-    assert!(!main.contains("@sidebar") && !main.contains("@favicon") && !main.contains("Posts"), "{main}");
+    assert!(!main.contains("Navigation") && !main.contains("Icon") && !main.contains("Posts"), "{main}");
     assert!(main.contains("<a href=\"posts/a.html#later\">the post</a>"), "{main}");
     assert!(main.contains("<a href=\"cv.pdf\">my CV</a>"), "{main}");
     assert!(main.contains("<img src=\"pics/me.png\" alt=\"Me\">") && main.contains("<img src=\"files/fav-2.png\" alt=\"Other\">"), "{main}");
@@ -162,7 +162,7 @@ fn a_site_exported_where_it_is_keeps_its_files() {
 
 #[test]
 fn a_page_alone_has_its_sidebar_and_icon() {
-    let doc = Document::parse("<h1>@favicon</h1>\n<a href=\"./i.png\">icon</a>\n<h1>T</h1>\nt\n<h2>@sidebar</h2>\n<a href=\"notes\">Notes</a>\n").unwrap();
+    let doc = Document::parse("<h1 tags=\"favicon\">I</h1>\n<a href=\"./i.png\">icon</a>\n<h1>T</h1>\nt\n<h2 tags=\"sidebar\">S</h2>\n<a href=\"notes\">Notes</a>\n").unwrap();
     let html = export::to_html(&doc.text, "T");
     assert!(html.contains("<link rel=\"icon\" href=\"./i.png\">"), "{html}");
     assert!(html.contains("<body class=\"sidebar\">\n<nav id=\"sidebar\">\n<p><a href=\"notes.html\">Notes</a></p>\n<button id=\"themetoggle\""), "{html}");
@@ -187,19 +187,19 @@ fn pages_are_light_or_dark_as_the_browser_prefers_or_the_reader_chooses() {
 }
 
 #[test]
-fn pages_say_when_their_documents_were_created_unless_they_say_no_date() {
+fn pages_say_when_their_documents_were_created_unless_tagged_no_date() {
     let root = home().join("dated");
     let index = root.join("index.sw");
-    write(&index, "<meta creation=\"2026-12-08T21:01:42-03:00\"/>\n<h1>@sidebar</h1>\n@no_date\n<a href=\"./a\">A</a>\n<h1>Hi</h1>\n<a href=\"./b\">b</a>\n");
+    write(&index, "<meta creation=\"2026-12-08T21:01:42-03:00\" tags=\"no_date\"/>\n<h1 tags=\"sidebar\">Nav</h1>\n<a href=\"./a\">A</a>\n<h1>Hi</h1>\n<a href=\"./b\">b</a>\n");
     write(&root.join("a.sw"), "<meta creation=\"2025-06-02T09:05:00+00:00\"/>\n<h1>A</h1>\n");
     write(&root.join("b.sw"), "<h1>B, never saved with its times</h1>\n");
     let out = home().join("dated-public");
     site::export(&index, &Document::open(&index).unwrap(), &out).unwrap();
-    // `@no_date` keeps the date off its document's page only, and shows nowhere.
+    // `no_date` keeps the date off its document's page only, not off the
+    // pages with its sidebar.
     let html = read(&out.join("index.html"));
-    assert!(!html.contains("id=\"date\"") && !html.contains("@no_date"), "{html}");
+    assert!(!html.contains("id=\"date\""), "{html}");
     let html = read(&out.join("a.html"));
-    assert!(!html.contains("@no_date"), "{html}");
     assert!(
         html.contains("<main>\n<p id=\"date\"><time datetime=\"2025-06-02T09:05:00+00:00\">02 June, 2025 <i>Anno Domini</i> - 09:05</time></p>\n<h1 id=\"a\">A</h1>"),
         "{html}"
@@ -214,10 +214,10 @@ fn footers_are_written_and_had_as_sidebars_are() {
     let index = root.join("index.sw");
     write(
         &index,
-        "<h1>Hi</h1>\n<a href=\"./a\">a</a> <a href=\"./b\">b</a>\n<h1>@footer</h1>\n© me, <a href=\"#hi\">top</a>\n<h1>@sidebar</h1>\n<a href=\"./index\">Home</a>\n",
+        "<h1>Hi</h1>\n<a href=\"./a\">a</a> <a href=\"./b\">b</a>\n<h1 tags=\"footer\">F</h1>\n© me, <a href=\"#hi\">top</a>\n<h1 tags=\"sidebar\">Nav</h1>\n<a href=\"./index\">Home</a>\n",
     );
     write(&root.join("a.sw"), "<h1>A</h1>\n");
-    write(&root.join("b.sw"), "<h1>B</h1>\n<h2>@footer</h2>\nB's own\n");
+    write(&root.join("b.sw"), "<h1>B</h1>\n<h2 tags=\"footer\">F</h2>\nB's own\n");
     let out = home().join("footed-public");
     site::export(&index, &Document::open(&index).unwrap(), &out).unwrap();
     // The footer follows the text; with a sidebar, the button choosing the
@@ -233,7 +233,7 @@ fn footers_are_written_and_had_as_sidebars_are() {
     let html = read(&out.join("b.html"));
     assert!(html.contains("<footer>\n<p>B's own</p>\n</footer>") && !html.contains("©"), "{html}");
     // Alone, without a sidebar, the footer ends with the button.
-    let doc = Document::parse("x\n<h1>@footer</h1>\nfoot\n").unwrap();
+    let doc = Document::parse("x\n<h1 tags=\"footer\">F</h1>\nfoot\n").unwrap();
     let html = export::to_html(&doc.text, "x");
     assert!(html.contains("</main>\n<footer>\n<p>foot</p>\n<button id=\"themetoggle\""), "{html}");
 }
@@ -243,7 +243,7 @@ fn a_footer_inside_the_sidebar_is_still_the_footer() {
     // The sidebar's section goes on to the end, holding the footer's and the
     // icon's, titled lower: each is still its own, and out of the sidebar.
     let doc = Document::parse(
-        "<h1>Hi</h1>\nhi\n<h1>@sidebar</h1>\n<h2>Me</h2>\n<a href=\"notes\">Notes</a>\n<h6>@footer</h6>\n© me\n<h6>@favicon</h6>\n<img src=\"i.png\"/>\n",
+        "<h1>Hi</h1>\nhi\n<h1 tags=\"sidebar\">Nav</h1>\n<h2>Me</h2>\n<a href=\"notes\">Notes</a>\n<h6 tags=\"footer\">F</h6>\n© me\n<h6 tags=\"favicon\">I</h6>\n<img src=\"i.png\"/>\n",
     )
     .unwrap();
     let html = export::to_html(&doc.text, "x");

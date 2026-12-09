@@ -42,6 +42,9 @@ pub enum PromptKind {
     Language,
     /// The name of an anchor to add (`Anchor: `).
     Anchor,
+    /// A tag to give to (or take from) the title, the block of code or the
+    /// document (`Tag: `, see `sw_doc::tags`).
+    Tag,
     /// The name of a command to run (`Command: `, see `keys::COMMANDS`).
     Command,
     /// The file a block of code is tangled to (`Tangle to: `).
@@ -69,6 +72,7 @@ impl PromptKind {
             PromptKind::Image => "Image: ",
             PromptKind::Language => "Language: ",
             PromptKind::Anchor => "Anchor: ",
+            PromptKind::Tag => "Tag: ",
             PromptKind::Command => "Command: ",
             PromptKind::Tangle => "Tangle to: ",
             PromptKind::DefaultLanguage => "Default language: ",
@@ -175,6 +179,9 @@ pub enum Action {
     /// Set the directory the files the document's blocks of code are
     /// tangled to are relative to (empty: the document's own).
     SetTangleDir(String),
+    /// Give a tag to the title or the block of code of the main cursor, or
+    /// else to the document; take it away when it has it.
+    Tag(String),
     /// Export the document and those it links to as a website, in a
     /// directory (empty: the document's `export-dir`), which becomes its
     /// `export-dir`.

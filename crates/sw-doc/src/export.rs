@@ -7,6 +7,7 @@
 
 use crate::markup::Markup;
 use crate::semantics::{self, Section};
+use crate::tags;
 use crate::text::RichText;
 use crate::verse;
 
@@ -57,7 +58,7 @@ fn blocks_where(t: &RichText, keep: &dyn Fn(usize) -> bool) -> Vec<Block> {
                 Some(Block::Text(lines)) => lines.push((s, e)),
                 _ => out.push(Block::Text(vec![(s, e)])),
             },
-            Some(Markup::Heading(l)) => out.push(Block::Heading(l, s, e)),
+            Some(Markup::Heading(l, _)) => out.push(Block::Heading(l, s, e)),
             Some(Markup::Verse { .. }) => match last {
                 Some(Block::Verse(lines)) => lines.push((s, e)),
                 _ => out.push(Block::Verse(vec![(s, e)])),
@@ -75,20 +76,16 @@ fn blocks_where(t: &RichText, keep: &dyn Fn(usize) -> bool) -> Vec<Block> {
     out
 }
 
-/// When lines of text end with a paragraph that is only `@raw` (see
-/// `semantics::RAW`) on the line right before a block of code (the block
-/// `next`), the text of that block: exported as it is, in place of both.
-fn raw(t: &RichText, lines: &[(usize, usize)], next: Option<&Block>) -> Option<String> {
-    let &(s, e) = lines.last()?;
-    let Some(Block::Code(_, _, code)) = next else { return None };
-    let raw = t.text[s..e].trim() == semantics::RAW && e + 1 == code[0].0;
-    raw.then(|| code.iter().map(|&(s, e)| &t.text[s..e]).collect::<Vec<_>>().join("\n"))
+/// The text of a block of code tagged `raw` (see `tags::RAW`): exported as
+/// it is, not as code.
+fn raw(t: &RichText, m: Markup, lines: &[(usize, usize)]) -> Option<String> {
+    let tags = m.tags()?.get();
+    tags::has(&tags, tags::RAW).then(|| lines.iter().map(|&(s, e)| &t.text[s..e]).collect::<Vec<_>>().join("\n"))
 }
 
-/// The paragraphs of lines of text: those that are not empty, nor say
-/// only `@no_date` (see [`date`]).
+/// The paragraphs of lines of text: those that are not empty.
 fn paragraphs<'a>(t: &'a RichText, lines: &'a [(usize, usize)]) -> impl Iterator<Item = (usize, usize)> + 'a {
-    lines.iter().copied().filter(|&(s, e)| !matches!(t.text[s..e].trim(), "" | semantics::NO_DATE))
+    lines.iter().copied().filter(|&(s, e)| !t.text[s..e].trim().is_empty())
 }
 
 /// Bytes `from..to` of a line with its spans, written by `open`/`close`
@@ -195,13 +192,7 @@ fn md_blocks(t: &RichText, blocks: Vec<Block>) -> Vec<String> {
     while let Some(b) = blocks.next() {
         match b {
             Block::Text(lines) => {
-                let raw = raw(t, &lines, blocks.peek());
-                let n = lines.len() - usize::from(raw.is_some());
-                out.extend(paragraphs(t, &lines[..n]).map(|(s, e)| md_line(t, s, e)));
-                if let Some(r) = raw {
-                    blocks.next();
-                    out.push(r);
-                }
+                out.extend(paragraphs(t, &lines).map(|(s, e)| md_line(t, s, e)));
             }
             Block::Heading(l, s, e) => out.push(format!("{} {}", "#".repeat(l as usize), md_line(t, s, e))),
             // Its stanzas (between empty lines) are paragraphs, their lines broken.
@@ -226,12 +217,15 @@ fn md_blocks(t: &RichText, blocks: Vec<Block>) -> Vec<String> {
                     .collect();
                 out.push(rows.join("\n"));
             }
-            Block::Code(_, lang, lines) => {
-                let body: Vec<&str> = lines.iter().map(|&(s, e)| &t.text[s..e]).collect();
-                let body = body.join("\n");
-                let f = fence(&body, 3);
-                out.push(format!("{f}{lang}\n{body}\n{f}"));
-            }
+            Block::Code(m, lang, lines) => match raw(t, m, &lines) {
+                Some(r) => out.push(r),
+                None => {
+                    let body: Vec<&str> = lines.iter().map(|&(s, e)| &t.text[s..e]).collect();
+                    let body = body.join("\n");
+                    let f = fence(&body, 3);
+                    out.push(format!("{f}{lang}\n{body}\n{f}"));
+                }
+            },
             // Its paragraphs and verses, each line after `>`.
             Block::Quote(inner) => {
                 let inner = md_blocks(t, inner).join("\n\n");
@@ -245,9 +239,10 @@ fn md_blocks(t: &RichText, blocks: Vec<Block>) -> Vec<String> {
 
 // ---------------------------------------------------------------------- HTML
 //
-// A page is the text but for its special sections (see `semantics::SIDEBAR`
-// and `semantics::FAVICON`): the body of the one titled `@sidebar` is the
-// page's sidebar, and the picture of the one titled `@favicon` its icon.
+// A page is the text but for its special sections, those of the titles
+// tagged `sidebar`, `footer` and `favicon` (see `tags`): the body of the
+// first is the page's sidebar, of the second its footer, and the picture of
+// the third its icon.
 
 pub(crate) fn html_escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
@@ -395,22 +390,12 @@ fn html_of(t: &RichText, blocks: Vec<Block>, headings: &[semantics::Heading], li
         match b {
             Block::Text(lines) => {
                 let dir = match (lines.last(), blocks.peek()) {
-                    (Some(&(s, e)), Some(Block::List(items)))
-                        if dirs && e + 1 == items[0].1 && !matches!(t.text[s..e].trim(), "" | semantics::NO_DATE) =>
-                    {
-                        Some((s, e))
-                    }
+                    (Some(&(s, e)), Some(Block::List(items))) if dirs && e + 1 == items[0].1 && !t.text[s..e].trim().is_empty() => Some((s, e)),
                     _ => None,
                 };
-                let raw = raw(t, &lines, blocks.peek());
-                let named = lines.len() - usize::from(dir.is_some() || raw.is_some());
+                let named = lines.len() - usize::from(dir.is_some());
                 for (s, e) in paragraphs(t, &lines[..named]) {
                     body.push_str(&format!("<p>{}</p>\n", html_line(t, s, e, links)));
-                }
-                if let Some(r) = raw {
-                    blocks.next();
-                    body.push_str(&r);
-                    body.push('\n');
                 }
                 if let Some((s, e)) = dir
                     && let Some(Block::List(items)) = blocks.next()
@@ -436,11 +421,17 @@ fn html_of(t: &RichText, blocks: Vec<Block>, headings: &[semantics::Heading], li
                 html_list(t, &items, links, &mut body);
                 body.push('\n');
             }
-            Block::Code(_, lang, lines) => {
-                let code: Vec<&str> = lines.iter().map(|&(s, e)| &t.text[s..e]).collect();
-                let class = if lang.is_empty() { String::new() } else { format!(" class=\"language-{}\"", html_escape(&lang)) };
-                body.push_str(&format!("<pre><code{class}>{}</code></pre>\n", html_escape(&code.join("\n"))));
-            }
+            Block::Code(m, lang, lines) => match raw(t, m, &lines) {
+                Some(r) => {
+                    body.push_str(&r);
+                    body.push('\n');
+                }
+                None => {
+                    let code: Vec<&str> = lines.iter().map(|&(s, e)| &t.text[s..e]).collect();
+                    let class = if lang.is_empty() { String::new() } else { format!(" class=\"language-{}\"", html_escape(&lang)) };
+                    body.push_str(&format!("<pre><code{class}>{}</code></pre>\n", html_escape(&code.join("\n"))));
+                }
+            },
             Block::Quote(inner) => {
                 body.push_str(&format!("<blockquote>\n{}</blockquote>\n", html_of(t, inner, headings, links, false)));
             }
@@ -449,9 +440,10 @@ fn html_of(t: &RichText, blocks: Vec<Block>, headings: &[semantics::Heading], li
     body
 }
 
-/// The special sections of the text (the sidebar's, the icon's).
+/// The special sections of the text (the sidebar's, the footer's, the
+/// icon's).
 fn special(t: &RichText) -> Vec<Section> {
-    [semantics::SIDEBAR, semantics::FOOTER, semantics::FAVICON].into_iter().filter_map(|title| semantics::section(t, title)).collect()
+    [tags::SIDEBAR, tags::FOOTER, tags::FAVICON].into_iter().filter_map(|tag| semantics::section(t, tag)).collect()
 }
 
 fn inside(s: usize, section: &Section) -> bool {
@@ -464,33 +456,33 @@ pub fn body(t: &RichText, links: &dyn Links) -> String {
     html_blocks(t, &|s| !special.iter().any(|x| inside(s, x)), links, false)
 }
 
-/// The body of the section titled `title` (without another special section
-/// inside it), as HTML, its lists named by the paragraphs right before them
+/// The body of the section whose title has the tag `tag` (without another
+/// special section inside it), as HTML, its lists named by the paragraphs right before them
 /// directories (see `html_blocks`). A special section the section is inside
 /// of (a footer titled `<h6>` under a sidebar titled `<h1>`) leaves it
 /// whole.
-fn part(t: &RichText, title: &str, links: &dyn Links) -> Option<String> {
-    let sec = semantics::section(t, title)?;
+fn part(t: &RichText, tag: &str, links: &dyn Links) -> Option<String> {
+    let sec = semantics::section(t, tag)?;
     let others: Vec<Section> = special(t).into_iter().filter(|x| *x != sec && inside(x.start, &sec)).collect();
     Some(html_blocks(t, &|s| s > sec.start && s < sec.end && !others.iter().any(|x| inside(s, x)), links, true))
 }
 
-/// The page's sidebar: the body of its section titled `@sidebar` (see
-/// `part`).
+/// The page's sidebar: the body of the section of its title tagged
+/// `sidebar` (see `part`).
 pub fn sidebar(t: &RichText, links: &dyn Links) -> Option<String> {
-    part(t, semantics::SIDEBAR, links)
+    part(t, tags::SIDEBAR, links)
 }
 
-/// The page's footer: the body of its section titled `@footer`, written as
-/// a sidebar is (see `part`).
+/// The page's footer: the body of the section of its title tagged
+/// `footer`, written as a sidebar is (see `part`).
 pub fn footer(t: &RichText, links: &dyn Links) -> Option<String> {
-    part(t, semantics::FOOTER, links)
+    part(t, tags::FOOTER, links)
 }
 
-/// The page's icon: the picture of the first image of its section titled
-/// `@favicon` (or where its first link goes).
+/// The page's icon: the picture of the first image of the section of its
+/// title tagged `favicon` (or where its first link goes).
 pub fn favicon(t: &RichText, links: &dyn Links) -> Option<String> {
-    let sec = semantics::section(t, semantics::FAVICON)?;
+    let sec = semantics::section(t, tags::FAVICON)?;
     let marks = || t.marks.iter().filter(|m| m.start >= sec.body && m.end <= sec.end && m.start < m.end);
     marks()
         .find_map(|m| match m.kind {
@@ -507,10 +499,10 @@ pub fn favicon(t: &RichText, links: &dyn Links) -> Option<String> {
 
 /// When the document was created, as its page says it at its top
 /// (`08 December, 2026 Anno Domini - 21:01`, in the time zone it was
-/// written in); `None` without its `creation`, or when a paragraph of its
-/// own says only `@no_date` (it is not one of the page's).
+/// written in); `None` without its `creation`, or when the document is
+/// tagged `no_date` (see `tags`).
 pub fn date(doc: &crate::Document) -> Option<String> {
-    if semantics::has_paragraph(&doc.text, semantics::NO_DATE) {
+    if doc.meta(tags::META).is_some_and(|t| tags::has(t, tags::NO_DATE)) {
         return None;
     }
     let created = doc.meta("creation")?;

@@ -12,9 +12,8 @@
 //! relative paths; a URL stays as it is. What is not there is not exported:
 //! a link to it is only its text, an image of it keeps its path.
 //!
-//! A page without a sidebar, a footer or an icon of its own (see
-//! `semantics::SIDEBAR`, `semantics::FOOTER` and `semantics::FAVICON`) has
-//! the root's.
+//! A page without a sidebar, a footer or an icon of its own (titles tagged
+//! `sidebar`, `footer` and `favicon`, see `tags`) has the root's.
 //!
 //! Files are written only when that changes what they hold.
 

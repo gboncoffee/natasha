@@ -115,7 +115,7 @@ pub fn outline(t: &RichText) -> Vec<Heading> {
     let mut seen: Vec<String> = vec![];
     let mut out = vec![];
     for m in t.marks.iter().filter(|m| m.is_line()) {
-        let Markup::Heading(level) = m.kind else { continue };
+        let Markup::Heading(level, _) = m.kind else { continue };
         let text = t.text[m.start..m.end].trim().to_string();
         let base = match slug(&text) {
             s if s.is_empty() => "section".to_string(),
@@ -133,29 +133,6 @@ pub fn outline(t: &RichText) -> Vec<Heading> {
     out
 }
 
-/// The title of the section holding a page's sidebar when exported (see
-/// `export`).
-pub const SIDEBAR: &str = "@sidebar";
-/// The title of the section holding a page's footer when exported (see
-/// `export`).
-pub const FOOTER: &str = "@footer";
-/// The title of the section holding the picture of a page's icon when
-/// exported (see `export`).
-pub const FAVICON: &str = "@favicon";
-
-/// The text of the paragraph right before a block of code whose text is
-/// written as it is when exported (raw HTML, say; see `export`).
-pub const RAW: &str = "@raw";
-
-/// The text of a paragraph that keeps the time a document was created off
-/// its page when exported (see `export`).
-pub const NO_DATE: &str = "@no_date";
-
-/// Whether the text has a paragraph (a plain line) whose text is `text`.
-pub fn has_paragraph(t: &RichText, text: &str) -> bool {
-    t.lines().any(|(s, e)| t.line_kind(s).is_none() && t.text[s..e].trim() == text)
-}
-
 /// A section of the text: a title and what follows it, up to the next title
 /// of its level or a higher one (or the end).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -169,14 +146,14 @@ pub struct Section {
     pub end: usize,
 }
 
-/// The first section whose title's text is `title`.
-pub fn section(t: &RichText, title: &str) -> Option<Section> {
+/// The first section whose title has the tag `tag` (see `tags`).
+pub fn section(t: &RichText, tag: &str) -> Option<Section> {
     let mut headings = t.marks.iter().filter(|m| m.is_line()).filter_map(|m| match m.kind {
-        Markup::Heading(level) => Some((level, m.start, m.end)),
+        Markup::Heading(level, tags) => Some((level, tags, m.start, m.end)),
         _ => None,
     });
-    let (level, start, body) = headings.find(|&(_, s, e)| t.text[s..e].trim() == title)?;
-    let end = headings.find(|&(l, _, _)| l <= level).map_or(t.text.len(), |(_, s, _)| s);
+    let (level, _, start, body) = headings.find(|(_, tags, _, _)| crate::tags::has(&tags.get(), tag))?;
+    let end = headings.find(|&(l, _, _, _)| l <= level).map_or(t.text.len(), |(_, _, s, _)| s);
     Some(Section { start, body, end })
 }
 
@@ -204,7 +181,7 @@ pub fn tasks(t: &RichText) -> Vec<Task> {
     let mut out = vec![];
     for m in t.marks.iter().filter(|m| m.is_line()) {
         match m.kind {
-            Markup::Heading(level) => {
+            Markup::Heading(level, _) => {
                 section.retain(|(l, _)| *l < level);
                 section.push((level, t.text[m.start..m.end].trim().to_string()));
             }
@@ -249,7 +226,7 @@ pub fn code_blocks(t: &RichText) -> Vec<CodeBlock> {
     // The end and the markup of the line of code before.
     let mut prev: Option<(usize, Markup)> = None;
     for m in t.marks.iter().filter(|m| m.is_line()) {
-        let Markup::Pre { lang, tangle } = m.kind else {
+        let Markup::Pre { lang, tangle, .. } = m.kind else {
             prev = None;
             continue;
         };

@@ -155,6 +155,7 @@ pub const EXPANSIONS: &[Expansion] = &[
     Expansion { name: "verse", kind: "verse" },
     Expansion { name: "quote", kind: "quote" },
     Expansion { name: "anchor", kind: "anchor" },
+    Expansion { name: "tag", kind: "tag" },
     Expansion { name: "title", kind: "heading1" },
     Expansion { name: "h1", kind: "heading1" },
     Expansion { name: "h2", kind: "heading2" },
@@ -722,6 +723,7 @@ impl Editor {
                     PromptKind::Image => Action::MakeImage(text),
                     PromptKind::Language => Action::MakeBlock(text),
                     PromptKind::Anchor => Action::AddAnchor(text),
+                    PromptKind::Tag => Action::Tag(text),
                     PromptKind::Tangle => Action::SetTangle(text),
                     PromptKind::DefaultLanguage => Action::SetDefaultLanguage(text),
                     PromptKind::DefaultTangle => Action::SetDefaultTangle(text),
@@ -775,6 +777,7 @@ impl Editor {
             Action::TogglePanel => self.panel = !self.panel,
             Action::Tangle => return self.tangle(),
             Action::Export(dir) => return self.export(dir),
+            Action::Tag(tag) => return self.tag(tag),
             Action::SetTangle(target) => return self.set_tangle(target),
             Action::ToggleTangleOnSave => {
                 let on = self.doc.meta(tangle::ON_SAVE) == Some("yes");
@@ -1228,7 +1231,11 @@ impl Editor {
             _ => vec![],
         };
         let names = named.iter().map(|(n, _)| n.clone()).collect();
-        let titles = named.into_iter().filter_map(|(n, t)| Some((n, t?))).collect();
+        let titles = match kind {
+            // What each tag does, shown and matched with it.
+            PromptKind::Tag => self.tag_candidates().into_iter().collect(),
+            _ => named.into_iter().filter_map(|(n, t)| Some((n, t?))).collect(),
+        };
         self.prompt = Some(Prompt { kind, text: String::new(), cursor: 0, matches: vec![], selected: 0, names, titles });
         self.complete();
     }
@@ -1283,6 +1290,7 @@ impl Editor {
             PromptKind::Export => self.doc.meta(site::DIR).map(str::to_string).into_iter().collect(),
             // No first: chosen until another answer is.
             PromptKind::DeleteDocument => vec!["no".into(), "yes".into()],
+            PromptKind::Tag => self.tag_candidates().into_iter().map(|(t, _)| t).collect(),
             PromptKind::Rename | PromptKind::Anchor => vec![],
         }
     }

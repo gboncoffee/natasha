@@ -9,7 +9,8 @@
 //! - `<img src="cat.png" alt="A cat"/>`: an image, a span whose text is its
 //!   `alt` (its `src` when it has none);
 //! - `<a id="name"></a>`: an anchor, a named place of the text;
-//! - `<h1>Title</h1>` to `<h6>`: a title, a whole line;
+//! - `<h1>Title</h1>` to `<h6>`: a title, a whole line (`tags="sidebar"`:
+//!   its tags, see `tags`);
 //! - lists, a line per item: `<ul>` and `<ol>` (`start="3"`) holding `<li>`
 //!   items (`value="5"` renumbers one), lists nested inside an item, and
 //!   checklist items starting with `<input type="checkbox"/>` (`checked`
@@ -18,7 +19,7 @@
 //! - `<pre>` (or `<pre lang="rust">`, `<pre lang="rust" tangle="src/lib.rs">`)
 //!   and `</pre>`, each alone on a line, around a block of code: its lines,
 //!   verbatim (escaped like text); `tangle` is the file it is written to
-//!   (see `tangle`);
+//!   (see `tangle`), `tags` its tags (see `tags`);
 //! - `<verse>` and `</verse>`, each alone on a line, around a verse: its
 //!   lines, text with spans, empty ones too;
 //! - `<quote>` and `</quote>`, each alone on a line, around a quote: its
@@ -169,7 +170,12 @@ fn pre_start(line: &str) -> Option<Markup> {
     let line = line.trim_end();
     let t = tag(line).filter(|t| t.is(false, "pre") && t.len == line.len())?;
     let attr = |name: &str| Name::new(t.attr(name).flatten().unwrap_or("").trim());
-    Some(Markup::Pre { lang: attr("lang"), tangle: attr("tangle") })
+    Some(Markup::Pre { lang: attr("lang"), tangle: attr("tangle"), tags: tags_of(&t) })
+}
+
+/// The tags of a tag's `tags` attribute (see `tags`), as written.
+fn tags_of(t: &Tag) -> Name {
+    Name::new(&crate::tags::normalize(t.attr("tags").flatten().unwrap_or("")))
 }
 
 /// Whether a line is a tag alone (`<verse>`, `</verse>`).
@@ -566,7 +572,7 @@ pub fn parse(src: &str) -> Result<RichText, ParseError> {
                         // What follows the title on its line is part of it.
                         let rest = p.inline(&mut vec![], Stop::Line).unwrap_or_default();
                         append(&mut t, rest);
-                        add_line(&mut t, start, Markup::Heading(level));
+                        add_line(&mut t, start, Markup::Heading(level, tags_of(&tag)));
                         done = true;
                     }
                     None => p.i = save,
@@ -803,9 +809,9 @@ pub fn print(t: &RichText) -> String {
             continue;
         }
         match m {
-            Some(pre @ Markup::Pre { lang, tangle }) => {
+            Some(pre @ Markup::Pre { lang, tangle, tags }) => {
                 out.push_str("<pre");
-                for (name, value) in [("lang", lang), ("tangle", tangle)] {
+                for (name, value) in [("lang", lang), ("tangle", tangle), ("tags", tags)] {
                     let value = value.get();
                     if !value.is_empty() {
                         out.push_str(&format!(" {name}=\"{}\"", escape_attr(&value)));
@@ -846,8 +852,12 @@ pub fn print(t: &RichText) -> String {
                 last_block = true;
                 continue;
             }
-            Some(Markup::Heading(l)) => {
-                out.push_str(&format!("<h{l}>"));
+            Some(Markup::Heading(l, tags)) => {
+                let tags = tags.get();
+                match &*tags {
+                    "" => out.push_str(&format!("<h{l}>")),
+                    tags => out.push_str(&format!("<h{l} tags=\"{}\">", escape_attr(tags))),
+                }
                 print_inline(t, start, end, &mut out);
                 out.push_str(&format!("</h{l}>"));
             }

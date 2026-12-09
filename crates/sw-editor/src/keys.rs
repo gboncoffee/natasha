@@ -107,6 +107,7 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
     ("default-tangle-to", "", "set the file the document's blocks of code are tangled to by default"),
     ("tangle-dir", "", "set the directory the document's blocks of code are tangled in"),
     ("anchor", "", "add an anchor at the cursor"),
+    ("tag", "", "tag the title or the block of code, or else the document (a tag it has: untag it)"),
     ("toggle-check", "Ctrl+Space", "check or uncheck the checklist item"),
     ("unwrap", "Ctrl+U", "remove the formatting around the cursor"),
     ("toggle-markup", "Ctrl+E", "open the document as its markup, or close it"),
@@ -176,6 +177,7 @@ pub const MENUS: &[(&str, &[(&str, &str)])] = &[
             ("Default Tangle To…", "default-tangle-to"),
             ("Tangle Directory…", "tangle-dir"),
             ("Anchor…", "anchor"),
+            ("Tag…", "tag"),
             ("", ""),
             ("Check / Uncheck", "toggle-check"),
             ("Remove Formatting", "unwrap"),
@@ -218,6 +220,7 @@ pub fn command(name: &str) -> Option<Action> {
     match name.trim() {
         "code-block" => Some(Action::Prompt(PromptKind::Language)),
         "anchor" => Some(Action::Prompt(PromptKind::Anchor)),
+        "tag" => Some(Action::Prompt(PromptKind::Tag)),
         "make-image" => Some(Action::Prompt(PromptKind::Image)),
         "single-cursor" => Some(Action::SingleCursor),
         "delete-document" => Some(Action::Prompt(PromptKind::DeleteDocument)),

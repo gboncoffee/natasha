@@ -55,8 +55,9 @@ pub enum Markup {
     /// (relative to the document's directory; see `docs::image_path`); its
     /// text describes it, plain (no other span inside it).
     Image(Name),
-    /// `#`, `##`, ... (level 1 to 6) at the start of a line.
-    Heading(u8),
+    /// `#`, `##`, ... (level 1 to 6) at the start of a line; with its tags
+    /// (see `tags`), separated by spaces (empty: none).
+    Heading(u8, Name),
     /// `- ` at the start of a line, after `indent` levels of two spaces.
     Bullet { indent: u8 },
     /// `n. ` at the start of a line.
@@ -64,9 +65,10 @@ pub enum Markup {
     /// `- [ ] ` or `- [X] ` at the start of a line.
     Check { indent: u8, done: bool },
     /// A line of a block of code, verbatim, in a language, written to a
-    /// file when tangled (see `tangle`); either empty when not given.
-    /// Consecutive lines of the same language and file are one block.
-    Pre { lang: Name, tangle: Name },
+    /// file when tangled (see `tangle`), with its tags (see `tags`); each
+    /// empty when not given. Consecutive lines of the same language, file
+    /// and tags are one block.
+    Pre { lang: Name, tangle: Name, tags: Name },
     /// A line of a verse: text broken in lines as written, each on the
     /// left; `quote`: in a quote (see `Quote`). Consecutive lines (with the
     /// same `quote`) are one verse.
@@ -113,6 +115,24 @@ impl Markup {
     }
 
 
+    /// The tags of its line: those of a title or a block of code (see
+    /// `tags`); `None` for lines that have none.
+    pub fn tags(self) -> Option<Name> {
+        match self {
+            Markup::Heading(_, tags) | Markup::Pre { tags, .. } => Some(tags),
+            _ => None,
+        }
+    }
+
+    /// The same line with the tags `tags` (when it can have tags).
+    pub fn with_tags(self, tags: Name) -> Markup {
+        match self {
+            Markup::Heading(l, _) => Markup::Heading(l, tags),
+            Markup::Pre { lang, tangle, .. } => Markup::Pre { lang, tangle, tags },
+            m => m,
+        }
+    }
+
     /// Whether it makes a line of a list.
     pub fn is_list(self) -> bool {
         matches!(self, Markup::Bullet { .. } | Markup::Numbered { .. } | Markup::Check { .. })
@@ -127,7 +147,7 @@ impl Markup {
             Markup::Code => "`".into(),
             Markup::Link(_) => "[".into(),
             Markup::Image(_) => "![".into(),
-            Markup::Heading(l) => format!("{} ", "#".repeat(l.clamp(1, 6) as usize)),
+            Markup::Heading(l, _) => format!("{} ", "#".repeat(l.clamp(1, 6) as usize)),
             Markup::Bullet { indent } => format!("{}- ", pad(indent)),
             Markup::Numbered { indent, n } => format!("{}{n}. ", pad(indent)),
             Markup::Check { indent, done } => format!("{}- [{}] ", pad(indent), if done { 'X' } else { ' ' }),

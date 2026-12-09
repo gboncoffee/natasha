@@ -59,5 +59,8 @@ fn main() {
 </pre>
 Enter goes on in the block; Enter on its empty last line ends it.
 
+<h2 tags="example">Tags</h2>
+A title, a block of code or the document can have tags, words saying what it is for: this title is tagged <code>example</code>, shown on its right. Type <code>\tag</code>, then Tab, to give one (or take it away); those that mean something are offered.
+
 <h2>Links and anchors</h2>
 A link goes to a place: a title, by its slug (<a href="#code">the code</a>), an <a id="here"></a>anchor (<a href="#here">here</a>), a line and a character (<a href="@3.5">line 3</a>), or another document (<a href="./missing">one that does not exist yet</a>).

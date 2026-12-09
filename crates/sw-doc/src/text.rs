@@ -321,7 +321,7 @@ impl RichText {
                 if Some(i) == line {
                     let end = m.end;
                     m.end = o;
-                    if !matches!(m.kind, Markup::Heading(_)) {
+                    if !matches!(m.kind, Markup::Heading(..)) {
                         new_marks.push(Mark::span(o + n, end + n, next_line_kind(m.kind)));
                     }
                 } else if m.start > o {
@@ -712,9 +712,9 @@ mod tests {
         t.delete(At::new(2, 0), 3);
         assert!(t.marks.is_empty());
         // Joined lines keep the first line's mark, up to the new end of the line.
-        let mut t = rt("x\ny\nz", vec![Mark::span(0, 1, Markup::Heading(1)), Mark::span(2, 3, Markup::Bullet { indent: 0 })]);
+        let mut t = rt("x\ny\nz", vec![Mark::span(0, 1, Markup::Heading(1, Name::new(""))), Mark::span(2, 3, Markup::Bullet { indent: 0 })]);
         t.delete(At::new(1, 0), 2);
-        assert_eq!((t.text.as_str(), t.marks.clone()), ("xy\nz", vec![Mark::span(0, 2, Markup::Heading(1))]));
+        assert_eq!((t.text.as_str(), t.marks.clone()), ("xy\nz", vec![Mark::span(0, 2, Markup::Heading(1, Name::new("")))]));
     }
 
     #[test]
@@ -731,9 +731,9 @@ mod tests {
         let (after, _) = t.break_line(At::new(2, 0));
         assert_eq!((t.text.as_str(), t.marks.clone(), after), ("a\n", vec![item(0, 1, 1)], At::new(2, 0)));
         // A heading goes on in plain text.
-        let mut t = rt("Title", vec![Mark::span(0, 5, Markup::Heading(1))]);
+        let mut t = rt("Title", vec![Mark::span(0, 5, Markup::Heading(1, Name::new("")))]);
         t.break_line(At::new(5, 0));
-        assert_eq!((t.text.as_str(), t.marks.clone()), ("Title\n", vec![Mark::span(0, 5, Markup::Heading(1))]));
+        assert_eq!((t.text.as_str(), t.marks.clone()), ("Title\n", vec![Mark::span(0, 5, Markup::Heading(1, Name::new("")))]));
         // Typing at the start of a list item's content stays in it.
         let mut t = rt("x\nb", vec![Mark::span(2, 3, Markup::Bullet { indent: 0 })]);
         t.insert(At::new(2, 0), "a");
@@ -762,7 +762,7 @@ mod tests {
 
     #[test]
     fn lines_start_before_and_after_formatted_ones() {
-        let code = Markup::Pre { lang: Name::new("rs"), tangle: Name::new("") };
+        let code = Markup::Pre { lang: Name::new("rs"), tangle: Name::new(""), tags: Name::new("") };
         let mut t = rt("x\ny", vec![Mark::span(0, 1, code), bold(2, 3)]);
         let sh = t.line_after(1);
         assert_eq!((t.text.as_str(), t.marks.clone()), ("x\n\ny", vec![Mark::span(0, 1, code), bold(3, 4)]));
@@ -775,10 +775,10 @@ mod tests {
 
     #[test]
     fn split_and_join_at_lines() {
-        let t = rt("a\nb", vec![bold(0, 1), Mark::span(2, 3, Markup::Heading(2))]);
+        let t = rt("a\nb", vec![bold(0, 1), Mark::span(2, 3, Markup::Heading(2, Name::new("")))]);
         let (a, b) = t.split_at_line(2);
         assert_eq!((a.text.as_str(), a.marks.clone()), ("a", vec![bold(0, 1)]));
-        assert_eq!((b.text.as_str(), b.marks.clone()), ("b", vec![Mark::span(0, 1, Markup::Heading(2))]));
+        assert_eq!((b.text.as_str(), b.marks.clone()), ("b", vec![Mark::span(0, 1, Markup::Heading(2, Name::new("")))]));
         assert_eq!(a.join(&b), t);
     }
 }
