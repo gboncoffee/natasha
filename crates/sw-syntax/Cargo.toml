@@ -1,6 +1,6 @@
 [package]
 name = "sw-syntax"
-description = "Highlighting of code in The Software, by tree-sitter"
+description = "Highlighting and structure of code in The Software, by tree-sitter"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

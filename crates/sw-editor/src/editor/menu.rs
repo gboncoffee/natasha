@@ -102,7 +102,7 @@ impl Editor {
         } else if self.selections.is_empty() {
             self.document_menu()
         } else if self.selections.iter().any(|s| !s.is_empty()) {
-            vec![self.editing(), self.formats()]
+            vec![self.editing(), self.formats(), self.code_items()]
         } else {
             self.place_menu()
         };
@@ -189,6 +189,7 @@ impl Editor {
                     thing.push(run("Run Block", "run-block"));
                 }
                 thing.extend([run("Tangle Block To…", "tangle-to"), run("Tag Block…", "tag"), run("Tangle", "tangle")]);
+                thing.extend(self.code_items());
             }
             Tagged::Document => {}
         }
@@ -219,6 +220,22 @@ impl Editor {
             format.push(run("Add Anchor…", "anchor"));
         }
         vec![thing, self.editing(), format, vec![run("Copy Link Here", "link-here")]]
+    }
+
+    /// What can be done with the code of the main cursor by its structure
+    /// (see `structure`): select its node, raise it, wrap it in a template.
+    fn code_items(&self) -> Vec<MenuItem> {
+        let mut out = vec![];
+        if self.structured() {
+            out.push(run("Select Node", "select-node"));
+            if self.can_raise() {
+                out.push(run("Raise", "raise"));
+            }
+            if !self.templates_here().is_empty() {
+                out.push(run("Wrap In…", "wrap"));
+            }
+        }
+        out
     }
 
     /// What `unwrap` would do at the main cursor, said as an item of a menu.

@@ -210,7 +210,7 @@ click on a match (or an answer) answers with it, the wheel over the box
 chooses among the matches, and a click anywhere else drops the question;
 while it is asked, the rest of the window takes no clicks.
 
-The menu bar at the top of the window (File, Edit, Format, Go, View) has
+The menu bar at the top of the window (File, Edit, Format, Code, Go, View) has
 the commands of the keys, each shown with its key.
 
 A right click shows a menu of what can be done with what it is on
@@ -220,14 +220,16 @@ A right click shows a menu of what can be done with what it is on
 * on an image, its text or its picture: copy the path of its file, tag it;
 * on a title: copy a link to it (`notes#next-steps`), tag it;
 * in a block of code: run it (a block of shell), the file it is tangled
-  to, tag it, tangle;
+  to, tag it, tangle; select its node, raise it, wrap it in a template
+  (see [Its structure](#its-structure));
 * on a task: check or uncheck it; in a verse, join the syllable with the
   one before;
 * anywhere in the text, as well: paste, select everything, remove the
   formatting there (saying which: `Remove Bold`, `Remove Link`,
   `Make Plain Paragraph`…), add an anchor and copy a link to the place;
 * on the text selected (which stays selected): cut, copy and paste, and
-  make it bold, italic, code, a link or an image, as far as it can be;
+  make it bold, italic, code, a link or an image, as far as it can be (in
+  code, select its node and wrap it in a template);
 * in the markup: cut, copy, paste, select everything, close it;
 * beside the column of the text: the document's commands (new, open,
   rename, save, tag, tangle, export, the outline and its markup, back).
@@ -237,7 +239,8 @@ of the character clicked. In the panel, a title can be linked to and a
 task checked the same way.
 
 `Alt+X` asks `Command: ` and runs a command by its name, chosen the same way:
-what the keys do (`save`, `rename`, `toggle-panel`…, each shown with its key)
+what the keys do (`save`, `rename`, `toggle-panel`, `select-node`, `raise`,
+`wrap`…, each shown with its key)
 and a few that have no key (`code-block`, `anchor`, `make-bold`, `make-italic`,
 `make-code`, `make-image`, `toggle-fold`, `unfold-all`, `single-cursor`,
 `delete-document`, `tangle-to`, `default-language`, `default-tangle-to`,
@@ -450,6 +453,77 @@ A block of code is edited as code:
 by name. While the markup is open (`Ctrl+E`), nothing is highlighted, and
 `Tab` inserts two spaces.
 
+#### Its structure
+
+A block of code is also edited by its **structure**, as tree-sitter reads
+it in its language (`sw_syntax::Tree`): its text stays what is edited, its
+tree a guide. Only the named nodes count (an `if`, a call, an argument, not
+the keywords and the punctuation between them), never the whole block,
+and nodes one inside the other with the same text are one (a call and its
+statement, the `statement_or_null` → `statement` → `statement_item` of
+SystemVerilog). Code that does not parse still has a structure, as far as
+it parses.
+
+* `Ctrl+Up` (`select-node`) selects the node at the cursor (the smallest
+  holding the selection; right after a name, the name), and again the one
+  around it. The selections are then **on nodes**: `Up` goes to the node
+  around, `Down` to the first one in it, `Left` and `Right` to the ones
+  before and after it (past the first or the last, to the one around),
+  and `Up` from the outermost leaves the tree. `Backspace` and `Delete`
+  delete the node with the separator of its list (`g(a, b, c)` without
+  `b` is `g(a, c)`) or, alone on its lines, its lines, and select the one
+  before it; `Enter` starts another after it, past the separator of its
+  list (`, ` between arguments, a line break between statements), the
+  cursor there. Any other action leaves the nodes: typing replaces the
+  node, as any selection.
+* `Ctrl+U` (`raise`) **raises** the node selected, or that of the cursor:
+  it replaces what is around it (`foo(x + 1)` becomes `x + 1`), its lines
+  moved to the indentation of what it replaces. What it replaces is the
+  nearest node around it that, replaced by it, parses as well as the code
+  did, with it a node there (the arguments of `f(x)` are not replaced:
+  `fx` is a name), and in Rust, Go, C and SystemVerilog one of its own
+  category first (an expression around an expression, a statement around
+  a statement). With nothing to raise, `Ctrl+U` removes the formatting
+  around the cursor, as in the text (on nodes, it does nothing).
+* `Ctrl+Shift+Up` and `Ctrl+Shift+Down` (`move-node-up`,
+  `move-node-down`) swap the node selected with the one before or after
+  it; it stays selected.
+* A word typed in code that names a **template** of its language,
+  then `Tab`, becomes the template: `if` becomes `if cond { body }`, its
+  **holes** (`cond`, `body`) shown apart and the first one selected. `Tab`
+  (`next-hole`) selects the next hole of the block, `Shift+Tab`
+  (`previous-hole`) the one before; typing fills it, and a hole filled is
+  no longer one. Only a whole name expands, so that a name typed in a hole
+  is not taken for a template: with no template there, `Tab` goes to the
+  next hole, and with no hole left, it indents. Undo brings the holes back.
+* `Alt+W` (`wrap`) asks `Wrap in: ` for a template and wraps the
+  selection (or the node selected) in it: what is selected goes in its
+  hole for it (the body of an `if`, the value of a `match`), its lines
+  moved to its indentation.
+
+The templates are `sw_syntax::templates`, written as text with holes
+(`if ${cond} {\n\t${=body}\n}`: a tab is a level of indentation, as the
+`.editorconfig` says, and `${=body}` the hole what is wrapped goes in).
+Rust, Go, C and SystemVerilog have them (and the categories and the
+separators of their lists, `sw_syntax::langs`):
+
+* Rust: `let`, `letmut`, `if`, `iflet`, `else`, `match`, `arm`, `for`,
+  `while`, `whilelet`, `loop`, `fn`, `struct`, `enum`, `impl`,
+  `impltrait`, `trait`, `mod`, `test`, `closure`, `Some`, `Ok`, `Err`,
+  `dbg`;
+* Go: `if`, `iferr`, `else`, `for`, `fori`, `forr`, `switch`, `case`,
+  `func`, `method`, `struct`, `interface`, `var`, `defer`, `go`;
+* C: `if`, `else`, `for`, `while`, `do`, `switch`, `case`, `fn`, `main`,
+  `struct`, `enum`, `typedef`, `include`, `define`;
+* SystemVerilog: `module`, `always_ff`, `always_comb`, `always_latch`,
+  `initial`, `begin`, `if`, `else`, `case`, `for`, `foreach`, `function`,
+  `task`, `assign`, `logic`, `generate`.
+
+The other languages are gone through, edited and raised by their
+structure all the same, with no templates. The Code menu has these
+commands, and the menu of a right click in a block of code selects the
+node, raises it and wraps it.
+
 ### Folding
 
 A line holding others (`sw_doc::folds`) can be folded: a title its
@@ -479,13 +553,16 @@ after what it holds) only unfolds it, what it would join showing first.
 
 | Key | Does |
 |---|---|
-| `Enter` | start a new paragraph (or answer the question asked, as chosen) |
+| `Enter` | start a new paragraph (or answer the question asked, as chosen; on a node of code, start another after it) |
 | `Ctrl+Enter` | answer the question asked as typed, not as chosen |
 | `Alt+X` | run a command by its name (`save`, `toggle-panel`, `code-block`…) |
-| `Tab` | format as the `\name` typed says, or indent (in a block of code, as its `.editorconfig` says; elsewhere, two spaces) |
-| `Shift+Tab` | in a block of code: dedent the line, or the lines selected |
-| `Backspace` / `Delete` | delete (a marker: its formatting) |
-| arrows, `Home`, `End` | move; with Shift, select; with Ctrl, by words |
+| `Tab` | format as the `\name` typed says, or indent (in a block of code: expand the template named, or go to the next hole, or indent as its `.editorconfig` says; elsewhere, two spaces) |
+| `Shift+Tab` | in a block of code: go to the hole before, or dedent the line, or the lines selected |
+| `Backspace` / `Delete` | delete (a marker: its formatting; a node of code: it, with its separator) |
+| arrows, `Home`, `End` | move; with Shift, select; with Ctrl, by words (on a node of code: to the node around, in, before or after it) |
+| `Ctrl+Up` | in code: select the node at the cursor (again: the one around it); the arrows then go through the tree |
+| `Ctrl+Shift+Up` / `Ctrl+Shift+Down` | on a node of code: swap it with the one before / after it |
+| `Alt+W` | in code: wrap the selection in a template |
 | `Alt+,` / `Alt+.` | in a verse: go to the start of the syllable / of the next one (with Shift, select) |
 | `Alt+Backspace` | in a verse: join the syllable with the one before |
 | `Ctrl+Home` / `Ctrl+End` | go to the start / end of the document |
@@ -496,7 +573,7 @@ after what it holds) only unfolds it, what it would join showing first.
 | `Ctrl+S` / `Ctrl+Q` | save / quit |
 | `Ctrl+E` | open the document as its markup, or close it |
 | `Ctrl+N` / `Ctrl+P` | choose the next / previous suggestion |
-| `Ctrl+U` | remove the formatting around the cursor |
+| `Ctrl+U` | remove the formatting around the cursor (in code: replace what is around the node with it) |
 | `Ctrl+Backspace` / `Ctrl+Delete` | delete a word |
 | `Ctrl+A` / `Ctrl+L` | select everything / the line |
 | `Ctrl+Shift+K` | delete the line |

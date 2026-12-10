@@ -1233,7 +1233,12 @@ fn right_clicks_on_blocks_of_code_and_images() {
     // Code has no anchors; a block of shell runs.
     assert_eq!(
         menu(&e),
-        [vec!["Run Block", "Tangle Block To…", "Tag Block…", "Tangle"], vec!["Paste", "Select All"], vec!["Make Plain Paragraph"], vec!["Copy Link Here"]]
+        [
+            vec!["Run Block", "Tangle Block To…", "Tag Block…", "Tangle", "Select Node"],
+            vec!["Paste", "Select All"],
+            vec!["Make Plain Paragraph"],
+            vec!["Copy Link Here"]
+        ]
     );
     assert_eq!(e.menu.as_ref().unwrap()[0][0].key, Some("Ctrl+Shift+Enter"));
     choose(&mut e, "Tag Block…");
@@ -1241,11 +1246,18 @@ fn right_clicks_on_blocks_of_code_and_images() {
     // While a line is asked for, no menu.
     assert!(!e.pointer("Right", 1, pre, 1, &NoLayout));
     assert!(e.menu.is_none());
-    // Code of another language does not.
+    // Code of another language does not; one with templates wraps in them.
     let mut e = editor("x\n<pre lang=\"rust\">\nfn main() {}\n</pre>\n");
     let pre = e.view().blocks.iter().position(|b| matches!(b.kind, BlockKind::Pre { .. })).unwrap();
     assert!(e.pointer("Right", 1, pre, 1, &NoLayout));
-    assert_eq!(menu(&e)[0], ["Tangle Block To…", "Tag Block…", "Tangle"]);
+    assert_eq!(menu(&e)[0], ["Tangle Block To…", "Tag Block…", "Tangle", "Select Node", "Wrap In…"]);
+    // In a node that can be raised: raising it.
+    let mut e = editor("x\n<pre lang=\"rust\">\nfn main() { f(x) }\n</pre>\n");
+    let pre = e.view().blocks.iter().position(|b| matches!(b.kind, BlockKind::Pre { .. })).unwrap();
+    assert!(e.pointer("Right", 1, pre, 15, &NoLayout));
+    assert_eq!(menu(&e)[0], ["Tangle Block To…", "Tag Block…", "Tangle", "Select Node", "Raise", "Wrap In…"]);
+    choose(&mut e, "Raise");
+    assert_eq!(e.view().blocks[pre].text(), "fn main() { x }");
     // An image's picture, clicked: the image.
     let mut e = editor("A cat: <img src=\"pics/cat.png\" alt=\"Tom\"/>, and <img src=\"dog.png\"/>.");
     assert!(e.pointer_image("Right", 0, 1, &NoLayout));

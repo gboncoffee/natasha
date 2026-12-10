@@ -86,6 +86,11 @@ impl Editor {
             Pos::After(offset) => Pos::After(sh.map(At::new(offset, 0)).offset),
             q => q,
         });
+        // The holes of templates move along (text typed at the end of one
+        // goes in it: it is filled).
+        for h in &mut self.holes {
+            h.range = sh.map(At::new(h.range.start, 0)).offset..sh.map(At::new(h.range.end, 0)).offset;
+        }
         shift
     }
 
@@ -573,6 +578,9 @@ impl Editor {
     /// and formats the text there (a span, the line, a block of code, an
     /// anchor or a link, asking for what they need).
     pub(super) fn expand(&mut self) -> bool {
+        if self.code_template().is_some() {
+            return self.expand_code();
+        }
         let suggestions = self.suggestions();
         let Some(e) = suggestions.get(self.suggestion.min(suggestions.len().saturating_sub(1))).copied() else { return false };
         self.suggestion = 0;
@@ -985,6 +993,7 @@ impl Editor {
         });
         self.source = Some(SourceView { buffer, error: None });
         self.set_caret(Pos::Source(offset));
+        self.holes.clear();
     }
 
     /// Applies the source buffer to the document when it reads as one.

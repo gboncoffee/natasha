@@ -27,6 +27,19 @@ pub enum Motion {
     To(crate::view::Pos),
 }
 
+/// Where the selections on nodes of code go (see `Action::Node`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum NodeMotion {
+    /// To the node around each.
+    Parent,
+    /// To the first node in each.
+    Child,
+    /// To the node after each (past the last, the one around).
+    Next,
+    /// To the node before each (past the first, the one around).
+    Prev,
+}
+
 /// A line of text asked for, and what it is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PromptKind {
@@ -64,6 +77,8 @@ pub enum PromptKind {
     /// Whether to delete the document (`Delete the document? (y/n) `), a
     /// question of yes or no (see [`PromptKind::is_yes_no`]).
     DeleteDocument,
+    /// The template of code to wrap the selection in (`Wrap in: `).
+    Wrap,
 }
 
 impl PromptKind {
@@ -83,6 +98,7 @@ impl PromptKind {
             PromptKind::TangleDir | PromptKind::RunIn => "Tangle directory: ",
             PromptKind::Export => "Export to: ",
             PromptKind::DeleteDocument => "Delete the document? (y/n) ",
+            PromptKind::Wrap => "Wrap in: ",
         }
     }
 
@@ -146,6 +162,32 @@ pub enum Action {
     /// In a verse, join the syllable of every cursor with the one before
     /// it: remove the separator between them.
     JoinSyllables,
+    /// In code, select the node at every cursor (the smallest holding its
+    /// selection), or, on nodes, the one around each: the selections are
+    /// then on nodes (see `Action::Node`).
+    SelectNode,
+    /// On nodes of code, select others: around, in or beside them. Does
+    /// not apply when the selections are not on nodes (or, going up, when
+    /// nothing is around them).
+    Node(NodeMotion),
+    /// On nodes of code, delete them with the separators of their lists.
+    DeleteNode,
+    /// On nodes of code, start another after each, past the separator of
+    /// its list.
+    AddSibling,
+    /// In code, replace what is around the node selected (or at the
+    /// cursor) with it.
+    Raise,
+    /// On nodes of code, swap each with the one after it (`true`) or
+    /// before it.
+    SwapNode(bool),
+    /// In code, wrap the selection in the template of a name (see
+    /// `sw_syntax::templates`).
+    Wrap(String),
+    /// In a block of code, select the next hole of a template in it.
+    NextHole,
+    /// In a block of code, select the hole of a template before.
+    PrevHole,
     /// Run the first action; when it does not apply, the second one.
     Either(Box<Action>, Box<Action>),
     Seq(Vec<Action>),
@@ -249,6 +291,11 @@ impl Action {
                 | Action::Dedent
                 | Action::Unwrap
                 | Action::JoinSyllables
+                | Action::DeleteNode
+                | Action::AddSibling
+                | Action::Raise
+                | Action::SwapNode(_)
+                | Action::Wrap(_)
                 | Action::Cut
                 | Action::Paste
                 | Action::MakeLink(_)
@@ -279,6 +326,10 @@ impl Action {
             | Action::CopyText(_)
             | Action::NextSuggestion
             | Action::PrevSuggestion
+            | Action::SelectNode
+            | Action::Node(_)
+            | Action::NextHole
+            | Action::PrevHole
             | Action::LinkHere
             | Action::TogglePanel
             | Action::Tangle

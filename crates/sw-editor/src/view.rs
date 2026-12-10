@@ -70,6 +70,8 @@ pub struct Style {
     pub image: bool,
     /// What a piece of code is, highlighted in its language.
     pub syntax: Option<Highlight>,
+    /// A hole of a template of code, to fill (see `Editor::holes`).
+    pub hole: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -142,6 +144,9 @@ pub struct CodeLook {
 #[derive(Clone, Debug, PartialEq)]
 pub struct BlockCode {
     pub highlights: std::rc::Rc<[(std::ops::Range<usize>, Highlight)]>,
+    /// The holes of templates in it, to fill (byte ranges of its text, in
+    /// order and apart).
+    pub holes: std::rc::Rc<[std::ops::Range<usize>]>,
     pub look: CodeLook,
 }
 
@@ -428,9 +433,9 @@ impl Builder<'_> {
                         let first_line = pos;
                         let code = self.code.get(&first_line).filter(|_| matches!(kind, Markup::Pre { .. }));
                         self.look = code.map(|c| c.look);
-                        let highlights = code.map(|c| (first_line, c.highlights.clone()));
+                        let pieces = code.map(|c| (first_line, c.highlights.clone(), c.holes.clone()));
                         loop {
-                            self.line_with(pos, end, &base, scanned, highlights.as_ref().map(|(o, h)| (*o, &h[..])));
+                            self.line_with(pos, end, &base, scanned, pieces.as_ref().map(|(o, h, k)| (*o, &h[..], &k[..])));
                             if scanned && let Some(n) = verse::count(&t.text[pos..end]) {
                                 self.para.push(Piece::Count(n));
                             }
@@ -514,8 +519,9 @@ impl Builder<'_> {
     }
 
     /// Bytes `from..to` of a line, as [`Builder::line`]; `syntax`: of a
-    /// block of code, where its text starts and what its pieces are.
-    fn line_with(&mut self, from: usize, to: usize, base: &Style, verse: bool, syntax: Option<(usize, &[(std::ops::Range<usize>, Highlight)])>) {
+    /// block of code, where its text starts, what its pieces are and where
+    /// its holes are.
+    fn line_with(&mut self, from: usize, to: usize, base: &Style, verse: bool, syntax: Option<(usize, &[(std::ops::Range<usize>, Highlight)], &[std::ops::Range<usize>])>) {
         let t = self.t;
         let verse = verse && verse::is_scanned(&t.text[from..to]);
         let syllables = if verse { verse::syllables(&t.text, from, to) } else { vec![] };
@@ -582,7 +588,7 @@ impl Builder<'_> {
             // separator or a stress is a piece of its own; in code, each
             // piece highlighted).
             let mut end = self.index.next_change(o).min(to);
-            if let Some((start, highlights)) = syntax {
+            if let Some((start, highlights, holes)) = syntax {
                 let here = o - start;
                 let i = highlights.partition_point(|(r, _)| r.end <= here);
                 match highlights.get(i) {
@@ -591,6 +597,15 @@ impl Builder<'_> {
                         end = end.min(start + r.end);
                     }
                     Some((r, _)) => end = end.min(start + r.start),
+                    None => {}
+                }
+                let i = holes.partition_point(|r| r.end <= here);
+                match holes.get(i) {
+                    Some(r) if r.start <= here => {
+                        style.hole = true;
+                        end = end.min(start + r.end);
+                    }
+                    Some(r) => end = end.min(start + r.start),
                     None => {}
                 }
             }

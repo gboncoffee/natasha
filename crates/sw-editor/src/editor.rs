@@ -19,6 +19,7 @@ mod code;
 mod fold;
 mod menu;
 mod shell;
+mod structure;
 mod text;
 
 pub use menu::{Menu, MenuItem};
@@ -148,31 +149,35 @@ pub struct Expansion {
     pub name: &'static str,
     /// What it makes: `bold`, `italic`, `link`, `image`, `code`, `block`,
     /// `verse`, `quote`, `anchor`, `heading1`…`heading6`, `bullet`,
-    /// `numbered` or `check`.
+    /// `numbered` or `check`; of a template of code, what it is (`if cond
+    /// { … }`).
     pub kind: &'static str,
+    /// It is a template of code, started by its name with no backslash
+    /// (see `sw_syntax::templates`).
+    pub code: bool,
 }
 
 pub const EXPANSIONS: &[Expansion] = &[
-    Expansion { name: "bold", kind: "bold" },
-    Expansion { name: "italic", kind: "italic" },
-    Expansion { name: "link", kind: "link" },
-    Expansion { name: "image", kind: "image" },
-    Expansion { name: "code", kind: "code" },
-    Expansion { name: "block", kind: "block" },
-    Expansion { name: "verse", kind: "verse" },
-    Expansion { name: "quote", kind: "quote" },
-    Expansion { name: "anchor", kind: "anchor" },
-    Expansion { name: "tag", kind: "tag" },
-    Expansion { name: "title", kind: "heading1" },
-    Expansion { name: "h1", kind: "heading1" },
-    Expansion { name: "h2", kind: "heading2" },
-    Expansion { name: "h3", kind: "heading3" },
-    Expansion { name: "h4", kind: "heading4" },
-    Expansion { name: "h5", kind: "heading5" },
-    Expansion { name: "h6", kind: "heading6" },
-    Expansion { name: "item", kind: "bullet" },
-    Expansion { name: "numbered", kind: "numbered" },
-    Expansion { name: "check", kind: "check" },
+    Expansion { name: "bold", kind: "bold", code: false },
+    Expansion { name: "italic", kind: "italic", code: false },
+    Expansion { name: "link", kind: "link", code: false },
+    Expansion { name: "image", kind: "image", code: false },
+    Expansion { name: "code", kind: "code", code: false },
+    Expansion { name: "block", kind: "block", code: false },
+    Expansion { name: "verse", kind: "verse", code: false },
+    Expansion { name: "quote", kind: "quote", code: false },
+    Expansion { name: "anchor", kind: "anchor", code: false },
+    Expansion { name: "tag", kind: "tag", code: false },
+    Expansion { name: "title", kind: "heading1", code: false },
+    Expansion { name: "h1", kind: "heading1", code: false },
+    Expansion { name: "h2", kind: "heading2", code: false },
+    Expansion { name: "h3", kind: "heading3", code: false },
+    Expansion { name: "h4", kind: "heading4", code: false },
+    Expansion { name: "h5", kind: "heading5", code: false },
+    Expansion { name: "h6", kind: "heading6", code: false },
+    Expansion { name: "item", kind: "bullet", code: false },
+    Expansion { name: "numbered", kind: "numbered", code: false },
+    Expansion { name: "check", kind: "check", code: false },
 ];
 
 /// An edit of the text, undone and redone as one step.
@@ -189,6 +194,9 @@ struct Change {
     /// The selections before and after it, with the main one.
     before: (Vec<Selection>, usize),
     after: (Vec<Selection>, usize),
+    /// The holes of templates before and after it.
+    holes_before: Vec<structure::Hole>,
+    holes_after: Vec<structure::Hole>,
 }
 
 /// What changed from one text to another, when anything did.
@@ -214,6 +222,7 @@ struct Group {
     base: RichText,
     selections: Vec<Selection>,
     primary: usize,
+    holes: Vec<structure::Hole>,
     /// It is typing: more typing joins it.
     typing: bool,
 }
@@ -274,6 +283,13 @@ pub struct Editor {
     /// What was found of the blocks of code (their highlights, their
     /// `.editorconfig`), kept from one view to the next.
     code: code::CodeCache,
+    /// The selections are on nodes of code (see `structure`): the arrows
+    /// go through its tree.
+    on_nodes: bool,
+    /// The action being run keeps the selections on nodes.
+    nodes_kept: bool,
+    /// The holes of the templates expanded, to fill (see `structure`).
+    holes: Vec<structure::Hole>,
 }
 
 /// What word motions cross between two places at the same spot.
@@ -324,6 +340,9 @@ impl Editor {
             pending_run: None,
             windows: vec![],
             code: Default::default(),
+            on_nodes: false,
+            nodes_kept: false,
+            holes: vec![],
         };
         e.saved = e.content();
         // No cursor until one is placed (a click, a key); but an empty
@@ -358,6 +377,7 @@ impl Editor {
 
     /// Recomputes the view (and which markers show).
     fn refresh(&mut self) {
+        self.prune_holes();
         let positions: Vec<Pos> = self.selections.iter().flat_map(|s| [s.head, s.anchor]).collect();
         self.reveal = revealed_marks(&self.doc.text, &positions);
         let cursors: Vec<usize> = positions
@@ -446,8 +466,12 @@ impl Editor {
     }
 
     /// Expansions offered for `\word` typed at the main cursor; an exact
-    /// match comes first.
+    /// match comes first. In code, the template whose name is the word
+    /// typed before the cursor.
     pub fn suggestions(&self) -> Vec<Expansion> {
+        if let Some((t, _)) = self.code_template() {
+            return vec![Expansion { name: t.name, kind: t.doc, code: true }];
+        }
         let Some(word) = self.typed_word() else { return vec![] };
         let mut out: Vec<Expansion> = EXPANSIONS.iter().copied().filter(|e| self.applies(e)).collect();
         out.sort_by_key(|e| e.name != word);
@@ -674,13 +698,18 @@ impl Editor {
                     base: self.doc.text.clone(),
                     selections: self.selections.clone(),
                     primary: self.primary,
+                    holes: self.holes.clone(),
                     typing,
                 });
             }
         } else {
             self.close_group();
         }
+        self.nodes_kept = false;
         self.exec(action, layout);
+        if !self.nodes_kept {
+            self.on_nodes = false;
+        }
         if std::mem::take(&mut self.source_dirty) {
             self.reparse();
         }
@@ -712,6 +741,8 @@ impl Editor {
             new_anchors: self.doc.text.anchors.clone(),
             before: (g.selections, g.primary),
             after: (self.selections.clone(), self.primary),
+            holes_before: g.holes,
+            holes_after: self.holes.clone(),
         });
         self.redo.clear();
     }
@@ -724,15 +755,16 @@ impl Editor {
             return false;
         };
         let t = &mut self.doc.text;
-        let (from, to, marks, anchors, sels) = if redo {
-            (&c.old, &c.new, &c.new_marks, &c.new_anchors, &c.after)
+        let (from, to, marks, anchors, sels, holes) = if redo {
+            (&c.old, &c.new, &c.new_marks, &c.new_anchors, &c.after, &c.holes_after)
         } else {
-            (&c.new, &c.old, &c.old_marks, &c.old_anchors, &c.before)
+            (&c.new, &c.old, &c.old_marks, &c.old_anchors, &c.before, &c.holes_before)
         };
         t.text.replace_range(c.start..c.start + from.len(), to);
         t.marks = marks.clone();
         t.anchors = anchors.clone();
         (self.selections, self.primary) = sels.clone();
+        self.holes = holes.clone();
         if let Some(src) = &mut self.source {
             src.buffer = self.doc.source();
             src.error = None;
@@ -834,6 +866,7 @@ impl Editor {
                     PromptKind::DefaultTangle => Action::SetDefaultTangle(text),
                     PromptKind::TangleDir => Action::SetTangleDir(text),
                     PromptKind::RunIn => Action::RunIn(text),
+                    PromptKind::Wrap => Action::Wrap(text),
                     PromptKind::Export => Action::Export(text),
                     PromptKind::DeleteDocument if text == "yes" => Action::DeleteDocument,
                     PromptKind::DeleteDocument => {
@@ -966,6 +999,14 @@ impl Editor {
                 self.suggestion = if *action == Action::NextSuggestion { (self.suggestion + 1) % n } else { (self.suggestion + n - 1) % n };
             }
             Action::Unwrap => return self.unwrap(),
+            Action::SelectNode => return self.select_node(),
+            Action::Node(m) => return self.node_motion(*m),
+            Action::DeleteNode => return self.delete_node(),
+            Action::AddSibling => return self.add_sibling(),
+            Action::Raise => return self.raise(),
+            Action::SwapNode(forward) => return self.swap_node(*forward),
+            Action::Wrap(name) => return self.wrap(name),
+            Action::NextHole | Action::PrevHole => return self.goto_hole(*action == Action::NextHole),
             Action::JoinSyllables => return self.join_syllables(),
         }
         true
@@ -1365,6 +1406,8 @@ impl Editor {
         let titles = match kind {
             // What each tag does, shown and matched with it.
             PromptKind::Tag => self.tag_candidates().into_iter().collect(),
+            // What each template makes.
+            PromptKind::Wrap => self.templates_here().iter().map(|t| (t.name.to_string(), t.doc.to_string())).collect(),
             _ => named.into_iter().filter_map(|(n, t)| Some((n, t?))).collect(),
         };
         self.prompt = Some(Prompt { kind, text: String::new(), cursor: 0, matches: vec![], selected: None, names, titles });
@@ -1424,6 +1467,7 @@ impl Editor {
             // No first: chosen until another answer is.
             PromptKind::DeleteDocument => vec!["no".into(), "yes".into()],
             PromptKind::Tag => self.tag_candidates().into_iter().map(|(t, _)| t).collect(),
+            PromptKind::Wrap => self.template_names(),
             PromptKind::Rename | PromptKind::Anchor => vec![],
         }
     }
@@ -1483,8 +1527,18 @@ impl Editor {
                 Some(j) => p.text.replace_range(p.cursor..j, ""),
                 None => return Some(false),
             },
-            // A line has no indentation (Tab completes it, below).
-            Action::Indent | Action::Dedent => return Some(false),
+            // A line has no indentation (Tab completes it, below), nor
+            // structure.
+            Action::Indent
+            | Action::Dedent
+            | Action::SelectNode
+            | Action::Node(_)
+            | Action::DeleteNode
+            | Action::AddSibling
+            | Action::Raise
+            | Action::SwapNode(_)
+            | Action::NextHole
+            | Action::PrevHole => return Some(false),
             // Tab completes the text to the selected match (the first, when
             // none is).
             Action::Expand => {

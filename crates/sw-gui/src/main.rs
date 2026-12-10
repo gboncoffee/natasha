@@ -398,6 +398,12 @@ impl Window {
                 if let Some(syntax) = s.syntax {
                     style.color = rgba(theme::syntax(syntax));
                 }
+                // A hole of a template, to fill: its name, set apart.
+                if s.hole {
+                    style.color = rgba(palette::COMMENT);
+                    style.font.italic = true;
+                    style.background = Some(rgba(palette::CURRENT_LINE));
+                }
                 // A stressed syllable of a verse (code and links keep their colors).
                 if s.stress && !s.code && !s.link {
                     style.color = rgba(palette::YELLOW);
@@ -806,7 +812,9 @@ impl Window {
                     .enumerate()
                     .map(|(i, e)| {
                         let color = if i == selected { palette::FOREGROUND } else { palette::COMMENT };
-                        vec![(format!("\\{}   {}", e.name, e.kind), Look::new(color).mono())]
+                        // A template of code is typed with no backslash.
+                        let slash = if e.code { "" } else { "\\" };
+                        vec![(format!("{slash}{}   {}", e.name, e.kind), Look::new(color).mono())]
                     })
                     .collect();
                 clicked = self.text.list(ui, &rows, Some(selected));

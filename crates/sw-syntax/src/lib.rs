@@ -8,6 +8,19 @@
 //! each of its pieces is, as a [`Highlight`]: what the host draws in a
 //! color of its own. Code in another language inside it (the script of a
 //! page of HTML, a block of code of Markdown) is highlighted in its own.
+//!
+//! Its structure is read too: [`Tree`] says what the nodes of a text are,
+//! by their byte ranges (what is around a piece, what is in it, what is
+//! beside it), for editing code by its structure; [`templates`] are what a
+//! word typed in code expands to, in the languages that have them (see
+//! `langs`).
+
+mod langs;
+mod templates;
+mod tree;
+
+pub use templates::{Expanded, Template, rebase, templates};
+pub use tree::Tree;
 
 use std::cell::RefCell;
 use std::ops::Range;
@@ -283,6 +296,14 @@ impl Lang {
             Yaml => (tree_sitter_yaml::LANGUAGE.into(), s(&[tree_sitter_yaml::HIGHLIGHTS_QUERY]), s(&[]), s(&[])),
         };
         (language, without_spelling(&highlights), injections, locals)
+    }
+
+    /// Its grammar, made once.
+    pub(crate) fn language(self) -> Language {
+        const N: usize = LANGS.len();
+        static LANGUAGES: [OnceLock<Language>; N] = [const { OnceLock::new() }; N];
+        let i = LANGS.iter().position(|r| r.lang == self).expect("every language has a row");
+        LANGUAGES[i].get_or_init(|| self.grammar().0).clone()
     }
 
     /// Its configuration of highlighting, made once (`None`: its queries do

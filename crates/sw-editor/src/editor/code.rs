@@ -80,7 +80,7 @@ impl Editor {
     /// document's, or else that of the extension of the file it is tangled
     /// to), and the file whose `.editorconfig` holds for it (see the
     /// module's documentation; `None`: the document has no directory yet).
-    fn block_lang_and_file(&self, b: &CodeBlock) -> (Option<Lang>, Option<PathBuf>) {
+    pub(super) fn block_lang_and_file(&self, b: &CodeBlock) -> (Option<Lang>, Option<PathBuf>) {
         let meta = &self.doc.meta;
         let path = self.name.as_deref();
         let (lang, _) = tangle::effective(meta, &b.lang, &b.tangle);
@@ -108,7 +108,10 @@ impl Editor {
                     Some(l) => self.code.highlights(l, &b.text),
                     None => Vec::new().into(),
                 };
-                out.insert(b.offset, BlockCode { highlights, look: CodeLook { tab_width: config.tab_width, ruler: config.max_line_length } });
+                let end = b.offset + b.text.len();
+                let holes: Rc<[Range<usize>]> = self.holes_in(b.offset..end).map(|h| h.range.start - b.offset..h.range.end - b.offset).collect();
+                let look = CodeLook { tab_width: config.tab_width, ruler: config.max_line_length };
+                out.insert(b.offset, BlockCode { highlights, holes, look });
             }
         }
         self.code.end_view();
