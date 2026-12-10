@@ -1,6 +1,7 @@
 //! Look of the window: Liberation fonts and the Tomorrow Night Bright palette.
 
-use eframe::egui::{self, CornerRadius, Shadow, Stroke, Theme, Visuals};
+use eframe::egui::{self, Color32, CornerRadius, Shadow, Stroke, Theme, Visuals};
+use sw_editor::Highlight;
 
 /// Tomorrow Night Bright (complete palette, not every color is used yet).
 #[allow(dead_code)]
@@ -44,6 +45,20 @@ pub const MENU_ITEM_HEIGHT: f32 = 20.0;
 
 /// Widest the box of a prompt gets, in points.
 pub const PROMPT_WIDTH: f32 = 560.0;
+
+/// The color of a piece of code, as the palette colors code.
+pub fn syntax(h: Highlight) -> Color32 {
+    match h {
+        Highlight::Comment => COMMENT,
+        Highlight::Keyword => PURPLE,
+        Highlight::String | Highlight::Added => GREEN,
+        Highlight::Constant | Highlight::Attribute => ORANGE,
+        Highlight::Function | Highlight::Heading => BLUE,
+        Highlight::Type => YELLOW,
+        Highlight::Tag | Highlight::Property | Highlight::Builtin | Highlight::Removed => RED,
+        Highlight::Escape | Highlight::Operator | Highlight::Label => AQUA,
+    }
+}
 
 /// Installs the color scheme and the spacing of the window's parts.
 pub fn install(ctx: &egui::Context) {

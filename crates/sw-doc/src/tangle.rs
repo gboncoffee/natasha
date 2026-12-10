@@ -18,12 +18,14 @@
 //! `~/x` is in the home directory (`docs::home`), and `~` is it. A file is made of every
 //! block going to it, of every document that may share it (see
 //! [`neighbours`]): ordered by the documents' files, then as they are in
-//! each document, a blank line between two blocks.
+//! each document, a blank line between two blocks, and written as the
+//! `.editorconfig` files over it say (see [`editorconfig`]).
 
 use std::path::{Path, PathBuf};
 
 use crate::docs;
 use crate::document::Document;
+use crate::editorconfig::{self, Config};
 use crate::files;
 use crate::format::Metadata;
 use crate::semantics;
@@ -84,6 +86,14 @@ pub fn dir(path: Option<&Path>, meta: &Metadata) -> Result<Option<PathBuf>, Stri
     }
 }
 
+/// The file a block of code is tangled to (`None`: it is not, or its file
+/// cannot be found: its document has no file yet), from its own `lang` and
+/// `tangle` and the metadata of its document, whose file is `path`.
+pub fn target(path: Option<&Path>, meta: &Metadata, lang: &str, tangle: &str) -> Option<PathBuf> {
+    let (_, target) = effective(meta, lang, tangle);
+    expand(&target?, dir(path, meta).ok()?.as_deref()).ok()
+}
+
 /// A block of code going to a file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Block {
@@ -130,6 +140,16 @@ pub struct File {
     pub text: String,
     /// Where its blocks are: their documents' files and their lines.
     pub from: Vec<(Option<PathBuf>, usize)>,
+    /// What the `.editorconfig` files over it say of it.
+    pub config: Config,
+}
+
+impl File {
+    /// What it holds once written: its text as its `.editorconfig` says
+    /// (see [`Config::encode`]).
+    pub fn bytes(&self) -> Result<Vec<u8>, String> {
+        self.config.encode(&self.text).map_err(|e| format!("{}: {e}", self.path.display()))
+    }
 }
 
 /// The documents that may share files with the documents at `paths`: those
@@ -189,8 +209,10 @@ pub fn files(docs: &[(Option<PathBuf>, Document)], others: &[(PathBuf, Document)
         .map(|k| {
             let mine: Vec<_> = blocks_of.iter().filter(|(x, ..)| *x == k).collect();
             let texts: Vec<&str> = mine.iter().map(|(_, _, b)| b.text.as_str()).collect();
+            let path = mine[0].2.file.clone();
             File {
-                path: mine[0].2.file.clone(),
+                config: editorconfig::of(&path),
+                path,
                 text: format!("{}\n", texts.join("\n\n")),
                 from: mine.iter().map(|(_, p, b)| (p.map(Path::to_path_buf), b.line)).collect(),
             }
@@ -208,10 +230,11 @@ pub enum Outcome {
 
 /// Writes a file (and its directory), unless it already is as it would be.
 pub fn write(f: &File) -> Result<Outcome, String> {
-    if files::read_text(&f.path).is_ok_and(|t| t == f.text) {
+    let bytes = f.bytes()?;
+    if std::fs::read(&f.path).is_ok_and(|b| b == bytes) {
         return Ok(Outcome::Unchanged);
     }
-    files::write(&f.path, f.text.as_bytes()).map_err(|e| format!("cannot write {}: {e}", f.path.display()))?;
+    files::write(&f.path, &bytes).map_err(|e| format!("cannot write {}: {e}", f.path.display()))?;
     Ok(Outcome::Written)
 }
 

@@ -15,6 +15,7 @@ use crate::action::{Action, Motion, PromptKind};
 use crate::fuzzy::{self, Match};
 use crate::view::{BlockKind, Pos, View, build, revealed_marks};
 
+mod code;
 mod fold;
 mod menu;
 mod shell;
@@ -55,7 +56,7 @@ impl Prompt {
 /// Languages offered for blocks of code (besides those of the document).
 const LANGUAGES: &[&str] = &[
     "sh", "bash", "c", "cpp", "css", "diff", "go", "haskell", "html", "java", "javascript", "json", "lua", "markdown", "python",
-    "ruby", "rust", "sql", "text", "toml", "typescript", "yaml",
+    "ruby", "rust", "sql", "systemverilog", "text", "toml", "typescript", "yaml",
 ];
 
 /// The whole document open as its markup, edited as text.
@@ -270,6 +271,9 @@ pub struct Editor {
     /// Documents to show in windows of their own (the output of a block of
     /// shell run): the host opens them, each with its editor.
     pub windows: Vec<Editor>,
+    /// What was found of the blocks of code (their highlights, their
+    /// `.editorconfig`), kept from one view to the next.
+    code: code::CodeCache,
 }
 
 /// What word motions cross between two places at the same spot.
@@ -319,6 +323,7 @@ impl Editor {
             live: None,
             pending_run: None,
             windows: vec![],
+            code: Default::default(),
         };
         e.saved = e.content();
         // No cursor until one is placed (a click, a key); but an empty
@@ -362,7 +367,8 @@ impl Editor {
                 _ => None,
             })
             .collect();
-        self.view = build(&self.doc.text, self.source.as_ref(), &self.reveal, &cursors);
+        let code = self.code_view();
+        self.view = build(&self.doc.text, self.source.as_ref(), &self.reveal, &cursors, &code);
     }
 
     /// The directory of the document, where the names of its links are
@@ -950,6 +956,8 @@ impl Editor {
                 }
             }
             Action::Expand => return self.expand(),
+            Action::Indent => return self.indent(),
+            Action::Dedent => return self.dedent(),
             Action::NextSuggestion | Action::PrevSuggestion => {
                 let n = self.suggestions().len();
                 if n == 0 {
@@ -1441,7 +1449,7 @@ impl Editor {
             Action::Insert(_) | Action::Paste => "no",
             // Tab does nothing (rather than type spaces, which would answer it).
             Action::Expand => return Some(true),
-            Action::DeleteBackward | Action::DeleteForward => return Some(false),
+            Action::DeleteBackward | Action::DeleteForward | Action::Dedent => return Some(false),
             Action::Move(m) if !matches!(m, Motion::Up | Motion::Down) => return Some(false),
             _ => return None,
         };
@@ -1475,6 +1483,8 @@ impl Editor {
                 Some(j) => p.text.replace_range(p.cursor..j, ""),
                 None => return Some(false),
             },
+            // A line has no indentation (Tab completes it, below).
+            Action::Indent | Action::Dedent => return Some(false),
             // Tab completes the text to the selected match (the first, when
             // none is).
             Action::Expand => {

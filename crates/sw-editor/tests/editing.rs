@@ -650,8 +650,10 @@ fn blocks_of_code_are_verbatim_lines() {
     keys(&mut e, &["Down", "Down", "End"]);
     typing(&mut e, " // *x* \\bold");
     assert!(e.suggestions().is_empty());
+    // Tab indents to the next level: two columns a level, without a
+    // `.editorconfig` saying otherwise.
     keys(&mut e, &["Tab"]);
-    assert_eq!(source(&e), "a\n<pre lang=\"rust\">\nlet x = 1; // *x* \\bold  \n</pre>\nb\n");
+    assert_eq!(source(&e), "a\n<pre lang=\"rust\">\nlet x = 1; // *x* \\bold \n</pre>\nb\n");
     // Enter always goes on in the block, empty lines too.
     let mut e = editor(src);
     keys(&mut e, &["Down", "Down", "End"]);

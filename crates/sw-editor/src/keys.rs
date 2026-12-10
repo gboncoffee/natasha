@@ -54,7 +54,8 @@ pub fn key_event_name(key: &str, ctrl: bool, alt: bool, shift: bool) -> Option<S
 pub const KEYMAP: &[(&str, &str)] = &[
     ("Enter", "start a new paragraph (or answer the question asked, as chosen)"),
     ("Ctrl+Enter", "answer the question asked as typed, not as chosen"),
-    ("Tab", "format as the \\name typed says, or insert two spaces (complete an answer)"),
+    ("Tab", "format as the \\name typed says, or indent (in code, as its .editorconfig says; complete an answer)"),
+    ("Shift+Tab", "in code: dedent the line, or the lines selected"),
     ("Backspace / Delete", "delete (a marker: its formatting)"),
     (". / '", "in a verse: separate two syllables (a space too, once scanned) / stress the syllable (\\. and \\' type them)"),
     ("Arrows, Home, End", "move; with Shift, select; with Ctrl, by words"),
@@ -127,6 +128,8 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
     ("select-all", "Ctrl+A", "select everything"),
     ("select-line", "Ctrl+L", "select the line"),
     ("delete-line", "Ctrl+Shift+K", "delete the line"),
+    ("indent", "Tab", "indent the line of code, or the lines selected (elsewhere, insert two spaces)"),
+    ("dedent", "Shift+Tab", "in code: dedent the line, or the lines selected"),
     ("document-start", "Ctrl+Home", "go to the start of the document"),
     ("document-end", "Ctrl+End", "go to the end of the document"),
     ("previous-paragraph", "PageUp", "go to the start of the paragraph (or of the one before)"),
@@ -174,6 +177,9 @@ pub const MENUS: &[(&str, &[(&str, &str)])] = &[
             ("Select Line", "select-line"),
             ("Delete Line", "delete-line"),
             ("Keep One Cursor", "single-cursor"),
+            ("", ""),
+            ("Indent", "indent"),
+            ("Dedent", "dedent"),
         ],
     ),
     (
@@ -250,6 +256,7 @@ pub fn command(name: &str) -> Option<Action> {
         "toggle-tangle-on-save" => Some(Action::ToggleTangleOnSave),
         "export-html" => Some(Action::Prompt(PromptKind::Export)),
         "toggle-fold" => Some(Action::ToggleFold(None)),
+        "indent" => Some(Action::Indent),
         "unfold-all" => Some(Action::UnfoldAll),
         n => COMMANDS.iter().find(|(c, k, _)| *c == n && !k.is_empty()).and_then(|(_, k, _)| key(k)),
     }
@@ -269,7 +276,8 @@ pub fn binding(name: &str) -> Option<Action> {
     Some(match name {
         "Enter" => either(Submit, Insert("\n".into())),
         "Ctrl+Enter" => SubmitTyped,
-        "Tab" => either(Expand, Insert("  ".into())),
+        "Tab" => either(Expand, Indent),
+        "Shift+Tab" => Dedent,
         "Backspace" => DeleteBackward,
         "Delete" => DeleteForward,
         "Left" => Move(Left),

@@ -7,4 +7,5 @@ license.workspace = true
 
 [dependencies]
 chrono.workspace = true
+ec4rs = "1.2"
 libc = "0.2"

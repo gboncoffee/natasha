@@ -89,6 +89,9 @@ pub struct CodeBlock {
     /// Its first line (from 1), and how many lines it has.
     pub line: usize,
     pub lines: usize,
+    /// Where its first line starts in the text (its text is the text's from
+    /// there on).
+    pub offset: usize,
 }
 
 /// The slug of a title: lowercase letters and digits, words joined by `-`.
@@ -258,6 +261,7 @@ pub fn code_blocks(t: &RichText) -> Vec<CodeBlock> {
                 text: line.to_string(),
                 line: lines.line(m.start),
                 lines: 1,
+                offset: m.start,
             }),
         }
         prev = Some((m.end, m.kind));

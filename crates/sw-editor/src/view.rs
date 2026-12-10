@@ -19,12 +19,16 @@
 //! syllables as such (the stress itself hidden, no place for the cursor
 //! between it and its syllable) and, for each line, its count of syllables
 //! (see `sw_doc::verse`).
+//!
+//! The text of a block of code is highlighted in its language (see
+//! `sw_syntax`): each piece of it says what it is ([`Style::syntax`]).
 
 use sw_doc::folds::{self, Fold};
 use sw_doc::semantics;
 use sw_doc::text::{At, RichText};
 use sw_doc::verse::{self, SEPARATOR, STRESS};
 use sw_doc::{Markup, Name};
+use sw_syntax::Highlight;
 
 use crate::action::Action;
 use crate::editor::SourceView;
@@ -64,6 +68,8 @@ pub struct Style {
     pub stress: bool,
     /// The text of an image (what describes it).
     pub image: bool,
+    /// What a piece of code is, highlighted in its language.
+    pub syntax: Option<Highlight>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -115,7 +121,32 @@ pub struct ViewBlock {
     /// Its line holds others (it is a title, a list item or a block of
     /// code): whether they are folded, and what its button does.
     pub fold: Option<Folding>,
+    /// A block of code: how it is shown, as the `.editorconfig` files over
+    /// its file say.
+    pub code: Option<CodeLook>,
 }
+
+/// How a block of code is shown, as the `.editorconfig` files over its file
+/// say (see `sw_doc::editorconfig`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct CodeLook {
+    /// The columns of a tab.
+    pub tab_width: usize,
+    /// The column a line should not go past (`max_line_length`), shown.
+    pub ruler: Option<usize>,
+}
+
+/// What the editor knows of a block of code beyond its text: what its
+/// pieces are (byte ranges of its text, in order and apart) and how it is
+/// shown.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BlockCode {
+    pub highlights: std::rc::Rc<[(std::ops::Range<usize>, Highlight)]>,
+    pub look: CodeLook,
+}
+
+/// The blocks of code of a text, by where their first lines start.
+pub type Code = std::collections::HashMap<usize, BlockCode>;
 
 /// The button folding a line, or unfolding it.
 #[derive(Clone, Debug, PartialEq)]
@@ -308,14 +339,20 @@ struct Builder<'a> {
     folds: std::collections::HashMap<usize, Fold>,
     /// The fold of the pending pieces' line.
     fold: Option<Folding>,
+    /// The blocks of code, as the editor knows them.
+    code: &'a Code,
+    /// How the pending pieces' block of code is shown.
+    look: Option<CodeLook>,
 }
 
 /// Builds the view of a text. With `source`, the document's markup is
 /// shown instead, as it is being edited. `reveal`: the marks whose markers
-/// show (see [`revealed_marks`]); `cursors`: the offsets of the cursors.
-pub fn build(t: &RichText, source: Option<&SourceView>, reveal: &[usize], cursors: &[usize]) -> View {
+/// show (see [`revealed_marks`]); `cursors`: the offsets of the cursors;
+/// `code`: its blocks of code, highlighted.
+pub fn build(t: &RichText, source: Option<&SourceView>, reveal: &[usize], cursors: &[usize], code: &Code) -> View {
     let folds = folds::all(t).into_iter().map(|f| (f.line, f)).collect();
-    let mut b = Builder { view: View::default(), para: vec![], t, index: TextIndex::new(t), reveal, cursors, images: vec![], folds, fold: None };
+    let mut b =
+        Builder { view: View::default(), para: vec![], t, index: TextIndex::new(t), reveal, cursors, images: vec![], folds, fold: None, code, look: None };
     match source {
         Some(src) => b.source(src),
         None => b.text(),
@@ -389,8 +426,11 @@ impl Builder<'_> {
                         };
                         let scanned = kind.is_verse();
                         let first_line = pos;
+                        let code = self.code.get(&first_line).filter(|_| matches!(kind, Markup::Pre { .. }));
+                        self.look = code.map(|c| c.look);
+                        let highlights = code.map(|c| (first_line, c.highlights.clone()));
                         loop {
-                            self.line(pos, end, &base, scanned);
+                            self.line_with(pos, end, &base, scanned, highlights.as_ref().map(|(o, h)| (*o, &h[..])));
                             if scanned && let Some(n) = verse::count(&t.text[pos..end]) {
                                 self.para.push(Piece::Count(n));
                             }
@@ -470,6 +510,12 @@ impl Builder<'_> {
     /// Bytes `from..to` of a line; `verse`: of a verse, scanned (see the
     /// module's documentation).
     fn line(&mut self, from: usize, to: usize, base: &Style, verse: bool) {
+        self.line_with(from, to, base, verse, None);
+    }
+
+    /// Bytes `from..to` of a line, as [`Builder::line`]; `syntax`: of a
+    /// block of code, where its text starts and what its pieces are.
+    fn line_with(&mut self, from: usize, to: usize, base: &Style, verse: bool, syntax: Option<(usize, &[(std::ops::Range<usize>, Highlight)])>) {
         let t = self.t;
         let verse = verse && verse::is_scanned(&t.text[from..to]);
         let syllables = if verse { verse::syllables(&t.text, from, to) } else { vec![] };
@@ -533,8 +579,21 @@ impl Builder<'_> {
             }
             let mut style = style.clone().expect("computed above");
             // The characters up to where the markup changes (in a verse, a
-            // separator or a stress is a piece of its own).
+            // separator or a stress is a piece of its own; in code, each
+            // piece highlighted).
             let mut end = self.index.next_change(o).min(to);
+            if let Some((start, highlights)) = syntax {
+                let here = o - start;
+                let i = highlights.partition_point(|(r, _)| r.end <= here);
+                match highlights.get(i) {
+                    Some((r, h)) if r.start <= here => {
+                        style.syntax = Some(*h);
+                        end = end.min(start + r.end);
+                    }
+                    Some((r, _)) => end = end.min(start + r.start),
+                    None => {}
+                }
+            }
             if verse {
                 match t.text[o..].chars().next() {
                     Some(c @ (SEPARATOR | STRESS)) => {
@@ -580,7 +639,7 @@ impl Builder<'_> {
         if len > 0 {
             self.view.stops.push(Stop { block, display: len, pos: Pos::Source(src.buffer.len()) });
         }
-        self.view.blocks.push(ViewBlock { kind: BlockKind::Source, runs: vec![Run { text: runs, style }], len, counts: vec![], images: vec![], fold: None });
+        self.view.blocks.push(ViewBlock { kind: BlockKind::Source, runs: vec![Run { text: runs, style }], len, counts: vec![], images: vec![], fold: None, code: None });
         if let Some(e) = &src.error {
             let len = e.chars().count();
             self.view.blocks.push(ViewBlock {
@@ -590,6 +649,7 @@ impl Builder<'_> {
                 counts: vec![],
                 images: vec![],
                 fold: None,
+                code: None,
             });
         }
     }
@@ -600,6 +660,7 @@ impl Builder<'_> {
         let pieces = std::mem::take(&mut self.para);
         let images = std::mem::take(&mut self.images);
         let fold = self.fold.take();
+        let code = self.look.take();
         let block = self.view.blocks.len();
         let mut runs: Vec<Run> = vec![];
         let mut stops = vec![];
@@ -629,7 +690,7 @@ impl Builder<'_> {
         }
         if len > 0 || !stops.is_empty() {
             self.view.stops.extend(stops);
-            self.view.blocks.push(ViewBlock { kind, runs, len, counts, images, fold });
+            self.view.blocks.push(ViewBlock { kind, runs, len, counts, images, fold, code });
         }
     }
 }

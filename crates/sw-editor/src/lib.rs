@@ -13,4 +13,5 @@ pub use action::{Action, Motion, PromptKind};
 pub use fuzzy::Match;
 pub use editor::{Editor, Expansion, Layout, Menu, MenuItem, NoLayout, Prompt, Selection, SourceView};
 pub use sw_doc::{Markup, Name};
-pub use view::{BlockKind, Folding, Pos, Run, Stop, Style, View, ViewBlock};
+pub use sw_syntax::Highlight;
+pub use view::{BlockKind, CodeLook, Folding, Pos, Run, Stop, Style, View, ViewBlock};

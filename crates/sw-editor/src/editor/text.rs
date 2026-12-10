@@ -104,7 +104,7 @@ impl Editor {
     /// deletes from inside it (a link's, an image's) stays, empty, with the
     /// cursors that were in it inside it, so that its text can be typed
     /// again; it goes once no cursor is in it (see `prune_empty_spans`).
-    fn text_delete(&mut self, from: At, to: usize) {
+    pub(super) fn text_delete(&mut self, from: At, to: usize) {
         let t = &self.doc.text;
         let a = from.offset;
         let seq = t.boundaries(a);
@@ -234,7 +234,7 @@ impl Editor {
     }
 
     /// Inserts text at a position, moving the positions after it.
-    fn insert_at(&mut self, p: Pos, t: &str) {
+    pub(super) fn insert_at(&mut self, p: Pos, t: &str) {
         match p {
             Pos::Source(off) => {
                 let Some(src) = self.source.as_mut() else { return };
@@ -329,7 +329,7 @@ impl Editor {
     }
 
     /// Deletes what a selection selects: it is a caret where it started.
-    fn collapse(&mut self, i: usize) {
+    pub(super) fn collapse(&mut self, i: usize) {
         let s = self.selections[i];
         if !s.is_empty() {
             self.delete_selection(s);
@@ -349,9 +349,13 @@ impl Editor {
     /// `'` stresses the syllable (or unstresses it); after a backslash,
     /// either is typed as it is, the backslash taken out (`\.`, `\'`). In
     /// a scanned verse, a space breaks the syllable too, when it has more
-    /// than spaces (see `sw_doc::verse::breaks_at`). Elsewhere, text is
-    /// inserted.
+    /// than spaces (see `sw_doc::verse::breaks_at`). A line break in a block
+    /// of code keeps the indentation of its line (see `newline`).
+    /// Elsewhere, text is inserted.
     pub(super) fn type_text(&mut self, s: &str) {
+        if s == "\n" {
+            return self.newline();
+        }
         if !matches!(s, "." | "'" | " ") {
             return self.insert(s);
         }
@@ -389,6 +393,24 @@ impl Editor {
                     self.edit_text(|t| verse::toggle_stress(t, at.offset));
                 }
             }
+        }
+        self.refresh();
+        self.normalize();
+    }
+
+    /// A line break typed (`Enter`) at every cursor: in a block of code, the
+    /// new line starts with the indentation of the line broken (see
+    /// `Editor::indentation_at`).
+    fn newline(&mut self) {
+        self.suggestion = 0;
+        for i in 0..self.selections.len() {
+            self.collapse(i);
+            let head = self.selections[i].head;
+            let text = match head {
+                Pos::Text(at) => format!("\n{}", self.indentation_at(at)),
+                _ => "\n".into(),
+            };
+            self.insert_at(head, &text);
         }
         self.refresh();
         self.normalize();
@@ -471,6 +493,8 @@ impl Editor {
                         self.delete_selection(Selection { anchor: Pos::Source(off), head: Pos::Source(o) });
                     }
                 }
+                // In an indentation of spaces in code, back to the level before.
+                Pos::Text(at) if backward && self.delete_level(at) => {}
                 Pos::Text(at) => {
                     self.text_delete_at(at, backward);
                 }

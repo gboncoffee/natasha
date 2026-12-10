@@ -186,6 +186,10 @@ fn tabs_reach_tab_stops() {
     assert!((x_after_tab - 4.0 * space).abs() < 0.5, "{x_after_tab} vs {space}");
     // "ab\t" also ends at the first tab stop.
     assert!((l.caret(6).0 - x_after_tab).abs() < 0.5);
+    // Tab stops as far apart as the layout says.
+    let l = TextLayout::with_tab_width(&mut fs, &[Span { text: "\tx\nabc\tx", style: mono }], 1000.0, Align::Left, 8);
+    assert!((l.caret(1).0 - 8.0 * space).abs() < 0.5, "{} vs {space}", l.caret(1).0);
+    assert!((l.caret(7).0 - 8.0 * space).abs() < 0.5);
 }
 
 #[test]

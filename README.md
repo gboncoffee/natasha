@@ -8,7 +8,9 @@ tasks, where its links go (and which lead nowhere), and which documents link
 to it.
 
 Code is only formatting: verbatim text in blocks (in a language, if given) or
-inside the text. Blocks of code can be written to the files they belong to
+inside the text. Blocks of code are edited as code, highlighted in their
+language and indented as the `.editorconfig` of their file says
+([Code](#code)); they can be written to the files they belong to
 ([literate programming](#literate-programming)), and blocks of shell run,
 what they print shown as they print it, in a window of its own
 ([Running blocks of shell](#running-blocks-of-shell)).
@@ -340,7 +342,9 @@ or a verse, of a run of lines after an empty one (a stanza).
   its level or a higher one), a list item the items nested in it, and a
   block of code its lines after the first: they can be **folded**, see
   [Folding](#folding).
-* Code is verbatim: no formatting starts inside it, and `Tab` inserts spaces.
+* Code is verbatim: no formatting starts inside it. In a block of code,
+  `Tab` indents and `Enter` keeps the indentation of the line (see
+  [Code](#code)); in code in the text, `Tab` inserts two spaces.
   `Enter` in a block of code always goes on in the block, empty lines too.
   `Backspace` at the start of a line of code joins it with the line before,
   and at the start of the block makes the line text again.
@@ -403,6 +407,49 @@ or a verse, of a run of lines after an empty one (a stanza).
   deleting and moving apply to all of them. An action undoes as one step,
   and so does typing until the cursor moves; undo brings the cursors back.
 
+### Code
+
+A block of code is edited as code:
+
+* Its text is **highlighted** in its language (`sw_syntax`, by
+  tree-sitter): keywords, strings, comments, numbers, functions, types…
+  each in a color of its own. Its language is the one it names, or the
+  document's (`lang`), or else that of the extension of the file it is
+  tangled to (`Cargo.toml`, with none named, is TOML). Languages:
+  `bash` (`sh`, `zsh`, `dash`, `ksh`), `c`, `cpp`, `css`, `diff`, `go`,
+  `haskell`, `html`, `java`, `javascript`, `json`, `lua`, `markdown`,
+  `python`, `ruby`, `rust`, `sql`, `systemverilog`, `toml`, `typescript`
+  (`tsx`) and `yaml`, by those names or their usual short ones (`rs`,
+  `py`, `js`, `sv`…); code of another language inside it (the script and
+  the style of a page of HTML, the blocks of code of Markdown) is
+  highlighted in its own. Another language (`text`) shows as it is.
+* It is indented as the **`.editorconfig`** files say (`sw_doc::editorconfig`,
+  see [editorconfig.org](https://editorconfig.org)) of **its file**: the
+  one it is tangled to, or, for a block tangled to none, a file of its
+  language in the document's tangle directory (`block.rs` there; see
+  [Literate programming](#literate-programming)), so that its project's
+  `.editorconfig` holds for it. They are read again as they change. Without
+  them (or a document without a directory yet), a level is two spaces and
+  a tab four columns wide.
+  * `indent_style`, `indent_size`: `Tab` inserts a level, a tab or spaces
+    up to the next level; with a selection over several lines, it adds a
+    level at the start of each of them (but the empty ones). `Shift+Tab`
+    (`dedent`) takes one away from the line, or from each line selected (a
+    tab, or as many spaces as a level has). `Backspace` in an indentation
+    of spaces (only spaces before the cursor on its line) deletes back to
+    the level before.
+  * `tab_width`: how wide a tab shows.
+  * `max_line_length`: a line across the block at that column.
+  * `end_of_line`, `trim_trailing_whitespace`, `insert_final_newline`,
+    `charset`: how its file is written when tangled (see
+    [Literate programming](#literate-programming)).
+* `Enter` keeps the indentation of the line: the new line starts with its
+  spaces and tabs (as far as the cursor).
+
+`indent` and `dedent` (Edit, Indent and Dedent) are `Tab` and `Shift+Tab`
+by name. While the markup is open (`Ctrl+E`), nothing is highlighted, and
+`Tab` inserts two spaces.
+
 ### Folding
 
 A line holding others (`sw_doc::folds`) can be folded: a title its
@@ -435,7 +482,8 @@ after what it holds) only unfolds it, what it would join showing first.
 | `Enter` | start a new paragraph (or answer the question asked, as chosen) |
 | `Ctrl+Enter` | answer the question asked as typed, not as chosen |
 | `Alt+X` | run a command by its name (`save`, `toggle-panel`, `code-block`…) |
-| `Tab` | format as the `\name` typed says, or insert two spaces |
+| `Tab` | format as the `\name` typed says, or indent (in a block of code, as its `.editorconfig` says; elsewhere, two spaces) |
+| `Shift+Tab` | in a block of code: dedent the line, or the lines selected |
 | `Backspace` / `Delete` | delete (a marker: its formatting) |
 | arrows, `Home`, `End` | move; with Shift, select; with Ctrl, by words |
 | `Alt+,` / `Alt+.` | in a verse: go to the start of the syllable / of the next one (with Shift, select) |
@@ -514,7 +562,10 @@ fn not_written() {}
   or, without it, in the document's directory; `~/x` is in the home
   directory, and `~` is it.
 * A file is made of its blocks, a blank line between two of them, and
-  written only when that changes what it holds (its directories made).
+  written as the `.editorconfig` files over it say (its line ends,
+  trailing whitespace trimmed, a final newline or none, its charset; see
+  [Code](#code)), only when that changes what it holds (its directories
+  made).
   Files no block goes to any more are left as they are. Only documents
   (`.sw` files) are tangled, and never written to.
 * A project can be several documents: a file is made of the blocks going to
@@ -744,8 +795,9 @@ tagged `hidden` is in neither. Images are images in both, their texts their desc
 
 | Crate | Role |
 |---|---|
-| `sw-doc` | Documents: rich text (`text.rs`: a string with its formatting as ranges, places as offsets and depths among markers, edits that move places along), the markup format (`format.rs`, parsed and printed with round trip), what the text means (`semantics.rs`), what its lines hold and fold (`folds.rs`), the index of the documents known, those of `~/sw` and those linked to (`index.rs`), export to Markdown and HTML (`export.rs`) and of a document and those it links to as a website (`site.rs`), where documents live and how links name places (`docs.rs`), tangling blocks of code into files (`tangle.rs`) and running blocks of shell (`shell.rs`). |
-| `sw-editor` | Editing kernel independent of any GUI: the view (styled blocks plus the places of the cursor), multiple selections kept valid across edits, undo, the editing actions (`action.rs`), the keys and clicks that run them (`keys.rs`), the menu of a right click (`editor/menu.rs`) and the blocks of shell running in the background (`editor/shell.rs`). |
+| `sw-doc` | Documents: rich text (`text.rs`: a string with its formatting as ranges, places as offsets and depths among markers, edits that move places along), the markup format (`format.rs`, parsed and printed with round trip), what the text means (`semantics.rs`), what `.editorconfig` files say of a file (`editorconfig.rs`), what its lines hold and fold (`folds.rs`), the index of the documents known, those of `~/sw` and those linked to (`index.rs`), export to Markdown and HTML (`export.rs`) and of a document and those it links to as a website (`site.rs`), where documents live and how links name places (`docs.rs`), tangling blocks of code into files (`tangle.rs`) and running blocks of shell (`shell.rs`). |
+| `sw-editor` | Editing kernel independent of any GUI: the view (styled blocks plus the places of the cursor), multiple selections kept valid across edits, undo, the editing actions (`action.rs`), the keys and clicks that run them (`keys.rs`), the menu of a right click (`editor/menu.rs`), the blocks of shell running in the background (`editor/shell.rs`) and blocks of code edited as code, highlighted and indented (`editor/code.rs`). |
+| `sw-syntax` | Highlighting of code by tree-sitter: the grammars and queries of the languages known, by their names and the extensions of their files, and what each piece of a text in one of them is (a keyword, a string…), code of other languages inside it too. |
 | `sw-text` | The typographic stack, independent of any GUI: fontconfig (loaded at run time) matches fonts, finds a fallback font for every character the requested one lacks and dictates rendering options; HarfRust shapes; UAX #14 line breaking and grapheme clusters give lines and cursor positions; FreeType hints and rasterizes. |
 | `sw-gui` | The egui windows (the first one, and one for the output of each block of shell run, each a viewport of its own): turns key presses and clicks into key names, draws the view, the selections, the pictures of images and the panel of what the document means (all text laid out by `sw-text`, `text.rs`), and provides layout for vertical motion. |
 | `sw-cli` | `sw render`, `export`, `fmt`, `outline`, `tasks`, `links`, `backlinks`, `tangle` (a library the window's program runs when given arguments, and a program of its own). |

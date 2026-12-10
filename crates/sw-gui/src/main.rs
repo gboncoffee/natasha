@@ -347,7 +347,7 @@ impl Window {
     fn layout_block(&mut self, view: &View, index: usize, width_px: f32, ppp: f32, next: &mut HashMap<u64, Rc<TextLayout>>) -> Rc<TextLayout> {
         let block = &view.blocks[index];
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        (block.kind, width_px.to_bits(), ppp.to_bits()).hash(&mut h);
+        (block.kind, block.code, width_px.to_bits(), ppp.to_bits()).hash(&mut h);
         for run in &block.runs {
             (&run.text, &run.style).hash(&mut h);
         }
@@ -394,6 +394,10 @@ impl Window {
                     style.color = rgba(palette::ORANGE);
                     style.background = Some(rgba(palette::SURFACE));
                 }
+                // A piece of a block of code, as its language says it is.
+                if let Some(syntax) = s.syntax {
+                    style.color = rgba(theme::syntax(syntax));
+                }
                 // A stressed syllable of a verse (code and links keep their colors).
                 if s.stress && !s.code && !s.link {
                     style.color = rgba(palette::YELLOW);
@@ -420,9 +424,19 @@ impl Window {
             spans
         };
         let align = if prose { Align::Justify } else { Align::Left };
-        let layout = Rc::new(TextLayout::aligned(&mut self.text.fonts, &spans, width_px, align));
+        // Tabs as wide as the `.editorconfig` of a block of code says.
+        let tab_width = block.code.map_or(sw_text::TAB_WIDTH, |c| c.tab_width);
+        let layout = Rc::new(TextLayout::with_tab_width(&mut self.text.fonts, &spans, width_px, align, tab_width));
         next.insert(key, layout.clone());
         layout
+    }
+
+    /// How wide a character of monospace text `points` large is, in pixels.
+    fn mono_advance(&mut self, points: f32, ppp: f32) -> f32 {
+        let fonts = &mut self.text.fonts;
+        let size = fonts.px(points, ppp);
+        let face = fonts.primary(FontStyle { family: FamilyId::MONO, bold: false, italic: false });
+        fonts.shape(face, size, &[(' ', 0)]).first().map_or(size / 2.0, |g| g.advance)
     }
 
     /// The picture of the image at `path`, read again when its file
@@ -585,6 +599,13 @@ impl Window {
             }
             if let BlockKind::Pre { lang, tangle, tags } = block.kind {
                 painter.rect_filled(rect, 4.0, palette::SURFACE);
+                // The column its lines should not go past, when it is in it.
+                if let Some(column) = block.code.and_then(|c| c.ruler) {
+                    let x = snap(origin.x + column as f32 * self.mono_advance(block_font(block.kind).0, ppp) / ppp);
+                    if x < rect.max.x - pad {
+                        painter.rect_filled(Rect::from_min_max(pos2(x, rect.min.y), pos2(x + 1.0 / ppp, rect.max.y)), 0.0, palette::CURRENT_LINE);
+                    }
+                }
                 // A block of shell has a button running it, in its top
                 // right corner: its label is on the left of it.
                 let mut label_at = rect.right_top() + Vec2::new(-6.0, 4.0);

@@ -3,6 +3,7 @@
 
 pub mod docs;
 pub mod document;
+pub mod editorconfig;
 pub mod export;
 pub mod files;
 pub mod folds;

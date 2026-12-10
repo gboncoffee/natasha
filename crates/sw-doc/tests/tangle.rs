@@ -5,6 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Once;
 
+use sw_doc::editorconfig::{self, Indent};
 use sw_doc::tangle::{self, Outcome};
 use sw_doc::{Document, files};
 
@@ -113,4 +114,59 @@ fn documents_are_not_tangled_to() {
     // Nothing to tangle: no file.
     let plain = Document::parse("<pre lang=\"rust\">\nx\n</pre>\n").unwrap();
     assert!(tangle::tangle(&[(None, plain)]).unwrap().is_empty());
+}
+
+#[test]
+fn editorconfig_files_say_how_files_are_indented() {
+    let h = home();
+    let dir = h.join("ec");
+    // Not read: above the one saying it is the root.
+    files::write(&h.join(".editorconfig"), b"[*]\nindent_style = tab\n").unwrap();
+    files::write(
+        &dir.join(".editorconfig"),
+        b"root = true\n\n[{*.{c,py},SConstruct}]\nindent_style = space\nindent_size = 4\n\n[*.go]\nindent_style = tab\n\n[{Makefile,*.mk}]\nindent_style = tab\nindent_size = 8\n\n[*.rs]\nmax_line_length = 100\nindent_size = tab\ntab_width = 3\n",
+    )
+    .unwrap();
+    files::write(&dir.join("sub/.editorconfig"), b"[*.py]\nindent_size = 2\n").unwrap();
+    let c = editorconfig::of(&dir.join("src/main.c"));
+    assert_eq!((c.indent, c.indent_size, c.tab_width), (Indent::Spaces, 4, 4));
+    assert_eq!(editorconfig::of(&dir.join("SConstruct")).indent_size, 4);
+    let go = editorconfig::of(&dir.join("main.go"));
+    assert_eq!((go.indent, go.indent_size, go.tab_width), (Indent::Tab, 4, 4));
+    let mk = editorconfig::of(&dir.join("Makefile"));
+    assert_eq!((mk.indent, mk.indent_size, mk.tab_width), (Indent::Tab, 8, 8));
+    let rs = editorconfig::of(&dir.join("x.rs"));
+    assert_eq!((rs.indent, rs.indent_size, rs.tab_width, rs.max_line_length), (Indent::Spaces, 3, 3, Some(100)));
+    // The nearest file says last.
+    assert_eq!(editorconfig::of(&dir.join("sub/a.py")).indent_size, 2);
+    // Nothing said: as without them.
+    assert_eq!(editorconfig::of(&dir.join("notes.txt")), editorconfig::Config::default());
+}
+
+#[test]
+fn files_are_tangled_as_their_editorconfig_says() {
+    let h = home();
+    let dir = h.join("ec-tangle");
+    files::write(
+        &dir.join("out/.editorconfig"),
+        b"root = true\n[*.bat]\nend_of_line = crlf\ntrim_trailing_whitespace = true\n[*.txt]\ninsert_final_newline = false\ncharset = utf-8-bom\n",
+    )
+    .unwrap();
+    let d = doc(
+        &dir.join("a.sw"),
+        "<meta tangle-dir=\"out\"/>\n<pre tangle=\"run.bat\">\necho a   \necho b\n</pre>\n<pre tangle=\"note.txt\">\nnote\n</pre>\n",
+    );
+    let done = tangle::tangle(&[d.clone()]).unwrap();
+    assert!(done.iter().all(|(_, r)| *r == Ok(Outcome::Written)));
+    assert_eq!(std::fs::read(dir.join("out/run.bat")).unwrap(), b"echo a\r\necho b\r\n");
+    assert_eq!(std::fs::read(dir.join("out/note.txt")).unwrap(), "\u{feff}note".as_bytes());
+    // What is written is compared: tangled again, nothing changed.
+    let done = tangle::tangle(&[d]).unwrap();
+    assert!(done.iter().all(|(_, r)| *r == Ok(Outcome::Unchanged)), "{done:?}");
+    // A block's file, as the document says.
+    let (_, doc) = doc(&dir.join("b.sw"), "<meta tangle-dir=\"out\" tangle=\"main.c\" lang=\"c\"/>\n<pre>\nx\n</pre>\n");
+    let meta = &doc.meta;
+    assert_eq!(tangle::target(Some(&dir.join("b.sw")), meta, "", ""), Some(dir.join("out/main.c")));
+    assert_eq!(tangle::target(Some(&dir.join("b.sw")), meta, "sh", ""), None);
+    assert_eq!(tangle::target(None, meta, "", ""), None);
 }

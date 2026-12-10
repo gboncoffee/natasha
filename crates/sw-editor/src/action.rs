@@ -131,6 +131,13 @@ pub enum Action {
     ToggleSource,
     /// Accept the selected suggestion: format the text as `\name` says.
     Expand,
+    /// In a block of code, a level of indentation at every cursor, or one
+    /// more for every line selected (see `sw_doc::editorconfig`); elsewhere,
+    /// two spaces.
+    Indent,
+    /// In a block of code, a level of indentation less for every line of a
+    /// cursor or selected.
+    Dedent,
     NextSuggestion,
     PrevSuggestion,
     /// Remove the innermost formatting around the cursor (a span, an
@@ -238,6 +245,8 @@ impl Action {
                 | Action::Undo
                 | Action::Redo
                 | Action::Expand
+                | Action::Indent
+                | Action::Dedent
                 | Action::Unwrap
                 | Action::JoinSyllables
                 | Action::Cut

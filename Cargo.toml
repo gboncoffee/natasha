@@ -12,4 +12,5 @@ sw-cli = { path = "crates/sw-cli" }
 sw-doc = { path = "crates/sw-doc" }
 sw-editor = { path = "crates/sw-editor" }
 sw-text = { path = "crates/sw-text" }
+sw-syntax = { path = "crates/sw-syntax" }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }

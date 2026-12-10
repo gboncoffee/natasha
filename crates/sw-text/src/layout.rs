@@ -122,7 +122,8 @@ impl Line {
     }
 }
 
-/// Columns between tab stops, in spaces.
+/// Columns between tab stops, in spaces, unless the layout says otherwise
+/// (see [`TextLayout::with_tab_width`]).
 pub const TAB_WIDTH: usize = 4;
 
 /// A run of characters shaped together.
@@ -142,6 +143,12 @@ impl TextLayout {
 
     /// Lays out `spans`, wrapping lines at `max_width` pixels, aligned as `align` says.
     pub fn aligned(fs: &mut FontSystem, spans: &[Span], max_width: f32, align: Align) -> TextLayout {
+        TextLayout::with_tab_width(fs, spans, max_width, align, TAB_WIDTH)
+    }
+
+    /// Lays out `spans`, wrapping lines at `max_width` pixels, aligned as
+    /// `align` says, its tab stops `tab_width` spaces apart.
+    pub fn with_tab_width(fs: &mut FontSystem, spans: &[Span], max_width: f32, align: Align, tab_width: usize) -> TextLayout {
         let default_style = spans.first().map(|s| s.style).unwrap_or(SpanStyle {
             font: FontStyle::default(),
             size: 16.0,
@@ -197,7 +204,7 @@ impl TextLayout {
                         let style = spans[span_of[i]].style;
                         let face = fs.primary(style.font);
                         let space = fs.shape(face, style.size, &[(' ', 0)]).first().map_or(style.size / 2.0, |g| g.advance);
-                        let stop = space * TAB_WIDTH as f32;
+                        let stop = space * tab_width.max(1) as f32;
                         if stop > 0.0 {
                             *pen = line_x + ((*pen - line_x) / stop + 1e-3).floor() * stop + stop;
                         }
