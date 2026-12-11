@@ -104,14 +104,20 @@ impl PromptKind {
 
     /// Whether the best match is chosen as the line is typed: the answer is
     /// one to choose among (a document, a target, a command, a language, a
-    /// tag). Otherwise (a path or a directory, which any text can be), the
-    /// first match is chosen only while nothing is typed (what is offered
-    /// first, the default), and the line as typed answers until a match is
-    /// chosen (`Down`, `Tab`).
+    /// tag). Otherwise (a path, a directory or a new name, which any text
+    /// can be), the first match is chosen only while nothing is typed (what
+    /// is offered first, the default), and the line as typed answers until
+    /// a match is chosen (`Down`, `Tab`).
     pub fn chooses_best(self) -> bool {
         !matches!(
             self,
-            PromptKind::Image | PromptKind::Tangle | PromptKind::DefaultTangle | PromptKind::TangleDir | PromptKind::RunIn | PromptKind::Export
+            PromptKind::Image
+                | PromptKind::Tangle
+                | PromptKind::DefaultTangle
+                | PromptKind::TangleDir
+                | PromptKind::RunIn
+                | PromptKind::Export
+                | PromptKind::Rename
         )
     }
 

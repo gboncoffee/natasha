@@ -121,6 +121,8 @@ fn window_title(editor: &Editor) -> String {
 struct Picture {
     stamp: Option<Stamp>,
     texture: Option<(egui::TextureHandle, Vec2)>,
+    /// Its size in pixels as its file has it (its texture's may be smaller).
+    pixels: [u32; 2],
 }
 
 /// The largest side of a picture's texture, in pixels: larger pictures are
@@ -136,23 +138,26 @@ const IMAGE_SPACE: f32 = 8.0;
 /// Height of the line shown for an image whose file does not read.
 const MISSING_IMAGE_HEIGHT: f32 = 16.0;
 
-/// Reads the picture of an image's file, at most `MAX_TEXTURE` pixels a side.
-fn read_picture(path: &Path) -> Result<egui::ColorImage, String> {
+/// Reads the picture of an image's file, at most `MAX_TEXTURE` pixels a
+/// side, with its size in pixels as the file has it.
+fn read_picture(path: &Path) -> Result<(egui::ColorImage, [u32; 2]), String> {
     let img = image::ImageReader::open(path).map_err(|e| e.to_string())?.with_guessed_format().map_err(|e| e.to_string())?;
     let img = img.decode().map_err(|e| e.to_string())?;
+    let pixels = [img.width(), img.height()];
     let img = if img.width() > MAX_TEXTURE || img.height() > MAX_TEXTURE { img.thumbnail(MAX_TEXTURE, MAX_TEXTURE) } else { img };
     let rgba = img.to_rgba8();
-    Ok(egui::ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], rgba.as_raw()))
+    Ok((egui::ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], rgba.as_raw()), pixels))
 }
 
-/// The size an image shows at, in points, from its size in pixels: as
-/// large as it is, at most `width` wide and `MAX_IMAGE_HEIGHT` tall.
-fn fit(pixels: Vec2, ppp: f32, width: f32) -> Vec2 {
+/// The size a picture shows at, in points, from its size in pixels: as
+/// large as it is, at most `max` (an image of a document: as wide as the
+/// column and `MAX_IMAGE_HEIGHT` tall).
+fn fit(pixels: Vec2, ppp: f32, max: Vec2) -> Vec2 {
     let natural = pixels / ppp;
     if natural.x <= 0.0 || natural.y <= 0.0 {
         return Vec2::ZERO;
     }
-    natural * (width / natural.x).min(MAX_IMAGE_HEIGHT / natural.y).min(1.0)
+    natural * (max.x / natural.x).min(max.y / natural.y).min(1.0)
 }
 
 const MAX_WIDTH: f32 = 760.0;
@@ -450,11 +455,13 @@ impl Window {
     fn picture(&mut self, ctx: &egui::Context, path: &Path) -> Option<(egui::TextureId, Vec2)> {
         let stamp = Stamp::of(path);
         if self.pictures.get(path).is_none_or(|p| p.stamp != stamp) {
-            let texture = read_picture(path).ok().map(|img| {
+            let read = read_picture(path).ok();
+            let pixels = read.as_ref().map_or([0, 0], |(_, p)| *p);
+            let texture = read.map(|(img, _)| {
                 let size = Vec2::new(img.resolution()[0] as f32, img.resolution()[1] as f32);
                 (ctx.load_texture(path.display().to_string(), img, egui::TextureOptions::LINEAR), size)
             });
-            self.pictures.insert(path.to_path_buf(), Picture { stamp, texture });
+            self.pictures.insert(path.to_path_buf(), Picture { stamp, texture, pixels });
         }
         self.pictures[path].texture.as_ref().map(|(t, size)| (t.id(), *size))
     }
@@ -506,7 +513,7 @@ impl Window {
                     let picture = self.picture(ui.ctx(), &path);
                     shown.insert(path);
                     match picture {
-                        Some((id, pixels)) => (Some(id), fit(pixels, ppp, width - 2.0 * pad - indent), src, tags),
+                        Some((id, pixels)) => (Some(id), fit(pixels, ppp, Vec2::new(width - 2.0 * pad - indent, MAX_IMAGE_HEIGHT)), src, tags),
                         None => (None, Vec2::new(0.0, MISSING_IMAGE_HEIGHT), src, tags),
                     }
                 })
@@ -1094,6 +1101,13 @@ impl Window {
         if let Some(url) = self.editor.open_url.take() {
             ctx.open_url(egui::OpenUrl::new_tab(url));
         }
+        // A file that is no document, text nor picture: the system's
+        // program for it opens it, apart from the window.
+        if let Some(path) = self.editor.open_file.take()
+            && let Err(e) = sw_doc::files::open_externally(&path)
+        {
+            self.editor.status = format!("cannot open {} with xdg-open: {e}", docs::short_name(&path));
+        }
     }
 }
 
@@ -1175,6 +1189,16 @@ impl Window {
                 let name = self.editor.short_name();
                 let mark = if self.editor.modified() { " \u{25CF}" } else { "" };
                 label(ui, &format!("{name}{mark}"), palette::FOREGROUND);
+                // A picture: its size; it has nothing else to say.
+                if let Some(path) = self.editor.image() {
+                    if let Some([w, h]) = self.pictures.get(path).filter(|p| p.texture.is_some()).map(|p| p.pixels) {
+                        label(ui, &format!("{w} \u{00D7} {h} pixels"), palette::COMMENT);
+                    }
+                    if !self.editor.status.is_empty() {
+                        label(ui, &self.editor.status, palette::AQUA);
+                    }
+                    return;
+                }
                 let doc = &self.editor.doc;
                 let mut dates = vec![];
                 if let Some(t) = doc.meta("creation") {
@@ -1217,6 +1241,10 @@ impl Window {
         // The document, on the text's background, between the window's parts.
         let frame = egui::Frame::central_panel(ui.style()).fill(palette::BACKGROUND);
         CentralPanel::default().frame(frame).show(ui, |ui| {
+            if let Some(path) = self.editor.image().map(Path::to_path_buf) {
+                self.picture_shown(ui, &path);
+                return;
+            }
             ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
                 ui.add_space(16.0);
                 // A column in the middle of the window.
@@ -1237,6 +1265,43 @@ impl Window {
             // Other documents change on disk: the backlinks follow.
             ctx.request_repaint_after(Duration::from_secs(2));
         }
+    }
+
+    /// A picture opened (see `Editor::image`): in the middle of the room
+    /// the window has, as large as it is, at most as large as the room; a
+    /// line saying so when its file does not read as one. It is not edited:
+    /// a click on it is outside any text (a right click, the menu of the
+    /// document).
+    fn picture_shown(&mut self, ui: &mut egui::Ui, path: &Path) {
+        let ppp = ui.ctx().pixels_per_point();
+        let room = ui.available_rect_before_wrap();
+        let response = ui.interact(room, ui.scope_id().with("picture"), Sense::click());
+        match self.picture(ui.ctx(), path) {
+            Some((id, pixels)) => {
+                let size = fit(pixels, ppp, room.size());
+                let at = Rect::from_center_size(room.center(), size);
+                let at = Rect::from_min_size(pos2((at.min.x * ppp).round() / ppp, (at.min.y * ppp).round() / ppp), size);
+                ui.painter().image(id, at, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+            }
+            None => {
+                let look = Look::new(palette::COMMENT).points(12.0);
+                self.text.paint_at(ui.painter(), room.center(), Align2::CENTER_CENTER, &[("cannot read the picture", look)]);
+            }
+        }
+        // Only this picture is kept.
+        self.pictures.retain(|p, _| p == path);
+        if let Some((name, count)) = click_of(&response, ui.input(|i| i.modifiers)) {
+            let layout = GuiLayout { layouts: &[] };
+            self.editor.pointer_outside(&name, count, &layout);
+            if let Some(menu) = self.editor.menu.take()
+                && let Some(at) = response.interact_pointer_pos()
+            {
+                self.menu = Some((at, menu));
+                self.menus += 1;
+            }
+        }
+        // Its file may change: it is read again.
+        ui.ctx().request_repaint_after(Duration::from_secs(2));
     }
 
     /// The panel of what the document means: its outline, the documents
@@ -1395,10 +1460,13 @@ mod tests {
     fn images_show_as_large_as_they_are_within_the_column() {
         // As large as it is (in points), at most as wide as the column and
         // as tall as allowed, keeping its proportions.
-        assert_eq!(fit(Vec2::new(200.0, 100.0), 2.0, 700.0), Vec2::new(100.0, 50.0));
-        assert_eq!(fit(Vec2::new(1400.0, 700.0), 1.0, 700.0), Vec2::new(700.0, 350.0));
-        assert_eq!(fit(Vec2::new(100.0, MAX_IMAGE_HEIGHT * 2.0), 1.0, 700.0), Vec2::new(50.0, MAX_IMAGE_HEIGHT));
-        assert_eq!(fit(Vec2::ZERO, 1.0, 700.0), Vec2::ZERO);
+        let column = Vec2::new(700.0, MAX_IMAGE_HEIGHT);
+        assert_eq!(fit(Vec2::new(200.0, 100.0), 2.0, column), Vec2::new(100.0, 50.0));
+        assert_eq!(fit(Vec2::new(1400.0, 700.0), 1.0, column), Vec2::new(700.0, 350.0));
+        assert_eq!(fit(Vec2::new(100.0, MAX_IMAGE_HEIGHT * 2.0), 1.0, column), Vec2::new(50.0, MAX_IMAGE_HEIGHT));
+        assert_eq!(fit(Vec2::ZERO, 1.0, column), Vec2::ZERO);
+        // A picture opened: at most the window's room.
+        assert_eq!(fit(Vec2::new(4000.0, 1000.0), 1.0, Vec2::new(800.0, 600.0)), Vec2::new(800.0, 200.0));
     }
 
     #[test]
@@ -1429,11 +1497,15 @@ mod tests {
 
     impl Headless {
         fn new(src: &str) -> Headless {
+            Headless::of(Editor::from_source(src).unwrap())
+        }
+
+        fn of(editor: Editor) -> Headless {
             let ctx = egui::Context::default();
             theme::install(&ctx);
             let fonts = FontSystem::new(theme::SANS, theme::MONO).expect("the window's fonts");
             let index = Index::new(&std::env::temp_dir().join(format!("sw-gui-{}", std::process::id())));
-            let app = Window::new(Editor::from_source(src).unwrap(), fonts, index);
+            let app = Window::new(editor, fonts, index);
             let mut h = Headless { app, ctx, time: 0.0 };
             h.frame(vec![]);
             h
@@ -1479,6 +1551,26 @@ mod tests {
             let y = menu.min.y + 6.0 + theme::MENU_ITEM_HEIGHT * (n as f32 + 0.5);
             self.click(pos2(menu.center().x, y), egui::PointerButton::Primary)
         }
+    }
+
+    #[test]
+    fn pictures_opened_show_in_the_window() {
+        let dir = std::env::temp_dir().join(format!("sw-gui-picture-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("wide.png");
+        image::RgbaImage::from_pixel(3000, 100, image::Rgba([255, 0, 0, 255])).save(&path).unwrap();
+        let mut h = Headless::of(Editor::open_or_new(&path).unwrap());
+        h.frame(vec![]);
+        // Read as large as its file has it (its texture smaller), as wide
+        // as the window at most.
+        let picture = &h.app.pictures[&path];
+        assert_eq!((picture.pixels, picture.texture.as_ref().map(|(_, size)| *size)), ([3000, 100], Some(Vec2::new(2048.0, 68.0))));
+        // Not edited; its menu is that of going elsewhere.
+        h.frame(vec![Event::Text("x".into())]);
+        assert_eq!(h.app.editor.status, "a picture is only shown, not edited");
+        h.right_click(pos2(450.0, 380.0));
+        let labels = h.labels();
+        assert!(labels.contains(&"Open…") && !labels.contains(&"Save"), "{labels:?}");
     }
 
     #[test]

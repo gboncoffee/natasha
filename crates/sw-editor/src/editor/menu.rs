@@ -106,7 +106,9 @@ impl Editor {
         } else {
             self.place_menu()
         };
-        groups.into_iter().filter(|g| !g.is_empty()).collect()
+        // Not what a picture or a file of text refuses.
+        let groups = groups.into_iter().map(|g| g.into_iter().filter(|i| self.refused(&i.action).is_none()).collect::<Vec<_>>());
+        groups.filter(|g| !g.is_empty()).collect()
     }
 
     /// Cutting, copying (with text selected) and pasting, and selecting.

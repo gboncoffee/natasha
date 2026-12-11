@@ -208,7 +208,8 @@ impl Editor {
                 Markup::Quote => before.is_some_and(Markup::in_quote),
                 k => k.is_block() && before == Some(k),
             };
-            if !joins {
+            // A file of text is its block of code: its lines stay code.
+            if !joins && !self.is_text_file() {
                 self.edit_text(|t| t.unwrap_line(li));
                 return true;
             }

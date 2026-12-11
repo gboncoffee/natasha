@@ -2,7 +2,8 @@
 //! their language (see `sw_syntax`), and indented as the `.editorconfig`
 //! files over their file say (see `sw_doc::editorconfig`). Their file is the
 //! one they are tangled to, or, for a block going to none, one of its
-//! language in the document's tangle directory (`block.rs`).
+//! language in the document's tangle directory (`block.rs`); a file of text
+//! is its own block's.
 //!
 //! In a block of code, `Tab` indents (a level at the cursor, or one more
 //! for every line selected), `Shift+Tab` dedents, `Enter` keeps the
@@ -83,6 +84,11 @@ impl Editor {
     pub(super) fn block_lang_and_file(&self, b: &CodeBlock) -> (Option<Lang>, Option<PathBuf>) {
         let meta = &self.doc.meta;
         let path = self.name.as_deref();
+        // A file of text is its block: in the language of its extension,
+        // as the `.editorconfig` files over it say.
+        if self.is_text_file() {
+            return (path.and_then(Lang::from_path), path.map(PathBuf::from));
+        }
         let (lang, _) = tangle::effective(meta, &b.lang, &b.tangle);
         let target = tangle::target(path, meta, &b.lang, &b.tangle);
         let syntax = Lang::from_name(&lang).or_else(|| target.as_deref().and_then(Lang::from_path));

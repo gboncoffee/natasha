@@ -7,9 +7,12 @@
 use std::path::{Path, PathBuf};
 
 use sw_doc::docs::{self, Location, Target};
+use sw_doc::editorconfig::{Charset, EndOfLine};
+use sw_doc::files::Kind;
 use sw_doc::semantics::{self, LineIndex};
 use sw_doc::text::{Anchor, At, Mark, RichText};
-use sw_doc::{Document, files, format, site, tags, tangle};
+use sw_doc::{Document, Markup, Name, files, format, site, tags, tangle};
+use sw_syntax::Lang;
 
 use crate::action::{Action, Motion, PromptKind};
 use crate::fuzzy::{self, Match};
@@ -48,6 +51,21 @@ impl Prompt {
         self.kind.question()
     }
 
+    /// The path being typed, completed a directory at a time (see
+    /// `docs::path_entries`): the whole line, asked for a path or a
+    /// directory; asked for a document, a new name or a target, when it is
+    /// one (`/…`, `~/…`, `./…`, `../…`, before any `#` or `@` of a target).
+    pub fn path_typed(&self) -> Option<&str> {
+        let t = self.text.as_str();
+        let path = ["/", "~", "./", "../"].iter().any(|p| t.starts_with(p));
+        match self.kind {
+            PromptKind::Image | PromptKind::Tangle | PromptKind::DefaultTangle | PromptKind::TangleDir | PromptKind::RunIn | PromptKind::Export => Some(t),
+            PromptKind::Open | PromptKind::Rename if path => Some(t),
+            PromptKind::LinkTo if path && !t.contains(['#', '@']) => Some(t),
+            _ => None,
+        }
+    }
+
     /// The selected match, if any.
     pub fn choice(&self) -> Option<&str> {
         self.selected.and_then(|i| self.matches.get(i)).map(|m| m.text.as_str())
@@ -59,6 +77,30 @@ const LANGUAGES: &[&str] = &[
     "sh", "bash", "c", "cpp", "css", "diff", "go", "haskell", "html", "java", "javascript", "json", "lua", "markdown", "python",
     "ruby", "rust", "sql", "systemverilog", "text", "toml", "typescript", "yaml",
 ];
+
+/// What the file of an editor holds, as it was opened (see `files::Kind`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Opened {
+    /// A document of The Software.
+    Document,
+    /// A file of text: one block of code, which it never leaves.
+    Text(TextFile),
+    /// A picture: shown, not edited.
+    Image,
+}
+
+/// How a file of text was written, to be written so again, and the line of
+/// code each of its lines is (in the language of its extension).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct TextFile {
+    /// Its lines end with `\r\n`.
+    crlf: bool,
+    /// It starts with a byte order mark.
+    bom: bool,
+    /// Its last line ends with a line break.
+    final_newline: bool,
+    line: Markup,
+}
 
 /// The whole document open as its markup, edited as text.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -290,6 +332,12 @@ pub struct Editor {
     nodes_kept: bool,
     /// The holes of the templates expanded, to fill (see `structure`).
     holes: Vec<structure::Hole>,
+    /// What its file holds: a document, text or a picture.
+    opened: Opened,
+    /// A file followed to that is neither a document, text nor a picture:
+    /// the host opens it with the program the system has for it
+    /// (`files::open_externally`).
+    pub open_file: Option<PathBuf>,
 }
 
 /// What word motions cross between two places at the same spot.
@@ -312,6 +360,11 @@ enum MotionKind {
 
 impl Editor {
     pub fn new(doc: Document, name: Option<PathBuf>) -> Editor {
+        Editor::opened_as(doc, name, Opened::Document)
+    }
+
+    /// An editor of what a file holds, opened as it is.
+    fn opened_as(doc: Document, name: Option<PathBuf>, opened: Opened) -> Editor {
         let mut e = Editor {
             doc,
             selections: vec![],
@@ -343,11 +396,19 @@ impl Editor {
             on_nodes: false,
             nodes_kept: false,
             holes: vec![],
+            opened,
+            open_file: None,
         };
         e.saved = e.content();
         // No cursor until one is placed (a click, a key); but an empty
-        // document has nothing to click: it can be typed into at once.
-        if e.doc.text.text.is_empty() && e.doc.text.marks.is_empty() {
+        // document (or file of text) has nothing to click: it can be typed
+        // into at once. A picture has no text.
+        let empty = match opened {
+            Opened::Document => e.doc.text.text.is_empty() && e.doc.text.marks.is_empty(),
+            Opened::Text(_) => e.doc.text.text.is_empty(),
+            Opened::Image => false,
+        };
+        if empty {
             e.selections = vec![Selection::caret(Pos::Text(At::default()))];
         }
         e.refresh();
@@ -359,16 +420,65 @@ impl Editor {
         Ok(Editor::new(Document::parse(src).map_err(|e| e.to_string())?, None))
     }
 
-    /// Opens a document; a file that does not exist yet is a new, empty one.
+    /// Opens a file as what it holds (see `files::Kind`): a document, a
+    /// file of text (one block of code) or a picture. A document or a file
+    /// of text that does not exist yet is a new, empty one. A directory, or
+    /// a file of anything else, is not opened.
     pub fn open_or_new(path: &Path) -> Result<Editor, String> {
-        let doc = if files::exists(path) {
-            Document::open(path)?
-        } else {
-            let mut d = Document::default();
-            d.set_meta("creation", &docs::now());
-            d
-        };
-        Ok(Editor::new(doc, Some(path.to_path_buf())))
+        let name = Some(path.to_path_buf());
+        match files::kind(path) {
+            Kind::Document => {
+                let doc = if files::exists(path) {
+                    Document::open(path)?
+                } else {
+                    let mut d = Document::default();
+                    d.set_meta("creation", &docs::now());
+                    d
+                };
+                Ok(Editor::new(doc, name))
+            }
+            Kind::Text => Editor::open_text(path),
+            Kind::Image if files::exists(path) => Ok(Editor::opened_as(Document::default(), name, Opened::Image)),
+            Kind::Image => Err("no such picture".into()),
+            Kind::Directory => Err("it is a directory".into()),
+            Kind::Other => Err("it is neither text nor a picture".into()),
+        }
+    }
+
+    /// Opens a file of text (a new, empty one when it does not exist): its
+    /// lines are one block of code, in the language of its extension.
+    fn open_text(path: &Path) -> Result<Editor, String> {
+        let mut file = TextFile { crlf: false, bom: false, final_newline: true, line: Markup::Pre { lang: Name::new(""), tangle: Name::new(""), tags: Name::new("") } };
+        let mut text = String::new();
+        if files::exists(path) {
+            text = files::read_text(path)?;
+            file.bom = text.starts_with('\u{FEFF}');
+            if file.bom {
+                text.remove(0);
+            }
+            file.crlf = text.contains("\r\n");
+            if file.crlf {
+                text = text.replace("\r\n", "\n");
+            }
+            file.final_newline = text.ends_with('\n');
+            if file.final_newline {
+                text.pop();
+            }
+        }
+        let lang = Lang::from_path(path).map_or("", Lang::name);
+        file.line = Markup::Pre { lang: Name::new(lang), tangle: Name::new(""), tags: Name::new("") };
+        let doc = Document { meta: Default::default(), text: RichText::code(text, file.line) };
+        Ok(Editor::opened_as(doc, Some(path.to_path_buf()), Opened::Text(file)))
+    }
+
+    /// Whether it edits a file of text (one block of code), not a document.
+    pub fn is_text_file(&self) -> bool {
+        matches!(self.opened, Opened::Text(_))
+    }
+
+    /// The file of the picture it shows, when it shows one (it has no text).
+    pub fn image(&self) -> Option<&Path> {
+        self.name.as_deref().filter(|_| self.opened == Opened::Image)
     }
 
     pub fn view(&self) -> &View {
@@ -388,7 +498,9 @@ impl Editor {
             })
             .collect();
         let code = self.code_view();
-        self.view = build(&self.doc.text, self.source.as_ref(), &self.reveal, &cursors, &code);
+        // A file of text is its block of code: no place is out of it.
+        let gaps = !self.is_text_file();
+        self.view = build(&self.doc.text, self.source.as_ref(), &self.reveal, &cursors, &code, gaps);
     }
 
     /// The directory of the document, where the names of its links are
@@ -528,6 +640,9 @@ impl Editor {
     /// What the document says, to tell whether it changed: its text and its
     /// metadata, but for the times it was created and changed.
     fn content(&self) -> String {
+        if self.opened != Opened::Document {
+            return self.doc.text.text.clone();
+        }
         let meta: format::Metadata = self.doc.meta.iter().filter(|(k, _)| k != "creation" && k != "modification").cloned().collect();
         format!("{}{}", format::print_metadata(&meta), self.doc.body())
     }
@@ -707,6 +822,7 @@ impl Editor {
         }
         self.nodes_kept = false;
         self.exec(action, layout);
+        self.keep_code();
         if !self.nodes_kept {
             self.on_nodes = false;
         }
@@ -798,6 +914,11 @@ impl Editor {
         // A document tagged read_only is not edited, but to untag it.
         if action.changes_document() && self.doc.read_only() && !matches!(action, Action::Tag(t) if t.trim() == tags::READ_ONLY) {
             self.status = format!("the document is read-only (untag it {} to edit it)", tags::READ_ONLY);
+            return false;
+        }
+        // A picture is only shown, and a file of text only its code.
+        if let Some(why) = self.refused(action) {
+            self.status = why.into();
             return false;
         }
         match action {
@@ -1293,9 +1414,24 @@ impl Editor {
 
     // -------------------------------------------------------------- host
 
-    /// Enters another document (a file that does not exist yet is a new,
-    /// empty document); this one is kept as it is until `return()`.
+    /// Enters another document, file of text or picture (a document or a
+    /// file of text that does not exist yet is a new, empty one); this one
+    /// is kept as it is until `return()`. A directory is not entered, and a
+    /// file of anything else is opened by the host, with the program the
+    /// system has for it (see `open_file`).
     fn visit(&mut self, path: &Path) {
+        match files::kind(path) {
+            Kind::Directory => {
+                self.status = format!("{} is a directory", docs::short_name(path));
+                return;
+            }
+            Kind::Other => {
+                self.status = format!("opened {} with xdg-open", docs::short_name(path));
+                self.open_file = Some(path.to_path_buf());
+                return;
+            }
+            _ => {}
+        }
         match Editor::open_or_new(path) {
             Ok(child) => {
                 self.enter(child);
@@ -1339,6 +1475,10 @@ impl Editor {
                 self.visit(path);
                 if self.depth() == depth {
                     return false;
+                }
+                // A picture has no places.
+                if self.image().is_some() {
+                    return true;
                 }
             }
             _ => self.jumps.push((self.selections.clone(), self.primary)),
@@ -1456,8 +1596,8 @@ impl Editor {
                 files.retain(|f| seen.insert(f.clone()));
                 files
             }
-            // The images next to the document.
-            PromptKind::Image => docs::images_in(&self.base_dir()),
+            // The pictures are offered as its path is typed (see `complete`).
+            PromptKind::Image => vec![],
             // The directory it has.
             PromptKind::TangleDir => self.doc.meta(tangle::DIR).map(str::to_string).into_iter().collect(),
             // It has none: the home directory first.
@@ -1474,13 +1614,50 @@ impl Editor {
 
     /// Matches the prompt's text again: the best match is selected, unless
     /// the text typed is the answer (see `PromptKind::chooses_best`).
+    ///
+    /// A path typed (see `Prompt::path_typed`) is completed a directory at
+    /// a time: the entries of the directory it names so far are offered
+    /// (after what its kind offers, if it is only a path), matched by the
+    /// name typed in it.
     fn complete(&mut self) {
         let Some(p) = self.prompt.as_ref() else { return };
-        let candidates = self.candidates(p);
-        let matches = fuzzy::rank(&p.text, candidates.iter().map(|c| (c, p.titles.get(c))));
+        let mut matches = vec![];
+        if p.path_typed().is_none() || !matches!(p.kind, PromptKind::Open | PromptKind::LinkTo) {
+            let candidates = self.candidates(p);
+            matches = fuzzy::rank(&p.text, candidates.iter().map(|c| (c, p.titles.get(c))));
+        }
+        // What is offered first is chosen while nothing is typed.
+        let offered = !matches.is_empty();
+        if let Some(typed) = p.path_typed() {
+            let (base, want) = self.path_base(p.kind);
+            let (dir, names) = docs::path_entries(typed, &base, want);
+            let shift = dir.chars().count();
+            for m in fuzzy::rank(&typed[dir.len()..], names.iter().map(|n| (n, None))) {
+                let text = format!("{dir}{}", m.text);
+                if !matches.iter().any(|x: &Match| x.text == text) {
+                    matches.push(Match { text, positions: m.positions.iter().map(|i| i + shift).collect(), ..m });
+                }
+            }
+        }
         let p = self.prompt.as_mut().unwrap();
-        p.selected = (!matches.is_empty() && (p.kind.chooses_best() || p.text.is_empty())).then_some(0);
+        p.selected = (!matches.is_empty() && (p.kind.chooses_best() || (p.text.is_empty() && offered))).then_some(0);
         p.matches = matches;
+    }
+
+    /// Where the relative paths answered to a prompt are (the document's
+    /// directory; the files tangled to, in its tangle directory), and what
+    /// they can be.
+    fn path_base(&self, kind: PromptKind) -> (PathBuf, docs::Entries) {
+        use docs::Entries;
+        match kind {
+            PromptKind::Tangle | PromptKind::DefaultTangle => {
+                let dir = tangle::dir(self.name.as_deref(), &self.doc.meta).ok().flatten();
+                (dir.unwrap_or_else(|| self.base_dir()), Entries::All)
+            }
+            PromptKind::Image => (self.base_dir(), Entries::Images),
+            PromptKind::TangleDir | PromptKind::RunIn | PromptKind::Export => (self.base_dir(), Entries::Dirs),
+            _ => (self.base_dir(), Entries::All),
+        }
     }
 
     /// What an action does while a question of yes or no is asked (`None`:
@@ -1673,6 +1850,9 @@ impl Editor {
     }
 
     fn save(&mut self) {
+        if let Opened::Text(file) = self.opened {
+            return self.save_text(file);
+        }
         if std::mem::take(&mut self.source_dirty) {
             self.reparse();
         }
@@ -1779,6 +1959,85 @@ impl Editor {
                 self.status = format!("cannot export: {e}");
                 false
             }
+        }
+    }
+
+    /// Writes a file of text as it was written (its line ends, its byte
+    /// order mark, a line break after its last line), unless the
+    /// `.editorconfig` files over it say otherwise (see
+    /// `sw_doc::editorconfig`).
+    fn save_text(&mut self, file: TextFile) {
+        let Some(path) = self.name.clone() else {
+            self.status = "no file to save to".into();
+            return;
+        };
+        let mut config = sw_doc::editorconfig::of(&path);
+        if config.end_of_line.is_none() && file.crlf {
+            config.end_of_line = Some(EndOfLine::CrLf);
+        }
+        if config.charset.is_none() && file.bom {
+            config.charset = Some(Charset::Utf8Bom);
+        }
+        let mut text = self.doc.text.text.clone();
+        if file.final_newline && !text.is_empty() {
+            text.push('\n');
+        }
+        let written = config.encode(&text).and_then(|bytes| files::write(&path, &bytes).map_err(|e| e.to_string()));
+        self.status = match written {
+            Ok(()) => {
+                self.saved = self.content();
+                format!("saved {}", docs::short_name(&path))
+            }
+            Err(e) => format!("cannot save {}: {e}", path.display()),
+        };
+    }
+
+    /// Why an action is not done on what the editor holds when it is not a
+    /// document (`None`: it is done): a picture is only shown, and a file
+    /// of text is only its code: no markup, no metadata, no blocks but its
+    /// own.
+    pub(crate) fn refused(&self, action: &Action) -> Option<&'static str> {
+        use Action::*;
+        let not_a_document = matches!(
+            action,
+            ToggleSource | Rename(_) | DeleteDocument | Tangle | RunBlock(_) | RunIn(_) | Export(_) | ToggleTangleOnSave | Tag(_)
+        ) || matches!(action, Prompt(k) if !matches!(k, PromptKind::Open | PromptKind::Command | PromptKind::Wrap));
+        match self.opened {
+            Opened::Document => None,
+            Opened::Image => {
+                let edits = action.changes_document() || not_a_document || matches!(action, Save | LinkHere | Prompt(PromptKind::Wrap));
+                edits.then_some("a picture is only shown, not edited")
+            }
+            Opened::Text(_) => {
+                let markup = matches!(
+                    action,
+                    SetTangle(_)
+                        | SetDefaultLanguage(_)
+                        | SetDefaultTangle(_)
+                        | SetTangleDir(_)
+                        | MakeLink(_)
+                        | MakeImage(_)
+                        | MakeSpan(_)
+                        | MakeBlock(_)
+                        | AddAnchor(_)
+                        | ToggleCheck(_)
+                        | ToggleFold(_)
+                        | UnfoldAll
+                        | Unwrap
+                );
+                (not_a_document || markup).then_some("a file of text is only its code, with no markup")
+            }
+        }
+    }
+
+    /// Keeps a file of text one block of code, whatever was done: each of
+    /// its lines a line of it, nothing else formatted.
+    fn keep_code(&mut self) {
+        if let Opened::Text(file) = self.opened
+            && !self.doc.text.is_code(file.line)
+        {
+            let text = std::mem::take(&mut self.doc.text.text);
+            self.doc.text = RichText::code(text, file.line);
         }
     }
 }

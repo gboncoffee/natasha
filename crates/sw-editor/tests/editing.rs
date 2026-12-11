@@ -431,12 +431,13 @@ fn blocks_of_code_are_tangled_to_the_file_they_name() {
     assert_eq!(source(&e), "a\n<pre lang=\"rust\" tangle=\"src/x.rs\">\nlet x = 1;\nlet y = 2;\n</pre>\nb\n");
     assert_eq!(e.status, "the block is tangled to src/x.rs");
     assert!(matches!(e.view().blocks[2].kind, BlockKind::Pre { tangle, .. } if &*tangle.get() == "src/x.rs"));
-    // The files offered: those of the document, then none.
+    // The files offered: those of the document, then none (then those of
+    // the directory tangled in).
     keys(&mut e, &["Alt+X"]);
     typing(&mut e, "tangle-to");
     keys(&mut e, &["Enter"]);
     let offered: Vec<String> = e.prompt.as_ref().unwrap().matches.iter().map(|m| m.text.clone()).collect();
-    assert_eq!(offered, ["src/x.rs", "no"]);
+    assert_eq!(offered[..2], ["src/x.rs", "no"]);
     keys(&mut e, &["Escape"]);
     // Lines added to the block go to its file; making a line code keeps it.
     keys(&mut e, &["End", "Enter"]);

@@ -9,7 +9,7 @@ use std::sync::Once;
 use sw_doc::docs::{self, Location};
 use sw_doc::index::{Broken, Index};
 use sw_doc::text::At;
-use sw_editor::{Action, Editor, Motion, NoLayout, Pos, PromptKind};
+use sw_editor::{Action, BlockKind, Editor, Markup, Motion, NoLayout, Pos, PromptKind};
 
 fn home() -> PathBuf {
     static INIT: Once = Once::new();
@@ -331,19 +331,178 @@ fn images_are_offered_from_beside_the_document() {
     keys(&mut e, &["Alt+X"]);
     typing(&mut e, "make-image");
     keys(&mut e, &["Ctrl+Enter"]);
-    let names: Vec<String> = e.prompt.as_ref().unwrap().matches.iter().map(|m| m.text.clone()).collect();
-    for n in ["a.png", "sub/b.JPG"] {
-        assert!(names.contains(&n.to_string()), "{n} in {names:?}");
-    }
-    assert_eq!(names.len(), 2, "{names:?}");
+    let names = |e: &Editor| e.prompt.as_ref().unwrap().matches.iter().map(|m| m.text.clone()).collect::<Vec<_>>();
+    // The pictures and the directories beside it, not what is in them, nor
+    // what is hidden or no picture.
+    assert_eq!(names(&e), ["a.png", "deep/", "sub/"]);
     // A path: what is typed answers until a match is chosen (Tab, Down).
-    typing(&mut e, "b");
+    typing(&mut e, "s");
     assert_eq!(e.prompt.as_ref().unwrap().choice(), None);
+    // Tab goes into a directory: what is in it is offered then.
+    keys(&mut e, &["Tab"]);
+    assert_eq!(e.prompt.as_ref().unwrap().text, "sub/");
+    assert_eq!(names(&e), ["sub/b.JPG"]);
     keys(&mut e, &["Tab", "Enter"]);
     assert_eq!(e.doc.body(), "<img src=\"sub/b.JPG\"/>");
     // Its file is next to the document.
     assert_eq!(docs::image_path("sub/b.JPG", &e.base_dir()), e.base_dir().join("sub/b.JPG"));
     assert_eq!(docs::image_path("~/x.png", &e.base_dir()), home().join("x.png"));
+}
+
+#[test]
+fn paths_complete_one_directory_at_a_time() {
+    let h = home();
+    for f in ["Pictures/cat.png", "Pictures/deep/dog.png", "Public/x.txt", ".secret/y.txt"] {
+        sw_doc::files::write(&h.join(f), b"x").unwrap();
+    }
+    let mut e = first("paths\n");
+    let prompt = |e: &Editor| e.prompt.clone().unwrap();
+    let names = |e: &Editor| prompt(e).matches.iter().map(|m| m.text.clone()).collect::<Vec<_>>();
+    keys(&mut e, &["Ctrl+O"]);
+    typing(&mut e, "~/Pic");
+    // The best match is chosen, the name typed matched in it.
+    assert_eq!(prompt(&e).choice(), Some("~/Pictures/"));
+    assert_eq!(prompt(&e).matches[0].positions, [2, 3, 4]);
+    assert!(!names(&e).iter().any(|n| n.contains(".secret")), "hidden: {:?}", names(&e));
+    // Tab completes it, and what is in it is offered then, not what is
+    // under that.
+    keys(&mut e, &["Tab"]);
+    assert_eq!(prompt(&e).text, "~/Pictures/");
+    assert_eq!(names(&e), ["~/Pictures/cat.png", "~/Pictures/deep/"]);
+    typing(&mut e, "ca");
+    keys(&mut e, &["Tab", "Enter"]);
+    assert!(e.prompt.is_none());
+    assert_eq!(e.image(), Some(&*h.join("Pictures/cat.png")));
+    keys(&mut e, &["Alt+Left"]);
+    // Hidden ones once a dot is typed; a document's name is no path.
+    keys(&mut e, &["Ctrl+O"]);
+    typing(&mut e, "~/.s");
+    assert_eq!(names(&e)[0], "~/.secret/");
+    keys(&mut e, &["Escape", "Ctrl+O"]);
+    typing(&mut e, "Pic");
+    assert!(!names(&e).iter().any(|n| n.contains("Pictures")), "{:?}", names(&e));
+    keys(&mut e, &["Escape"]);
+    // The directory to tangle in, by its directories.
+    keys(&mut e, &["Alt+X"]);
+    typing(&mut e, "tangle-dir");
+    keys(&mut e, &["Enter"]);
+    typing(&mut e, "~/P");
+    // A directory: what is typed answers until a match is chosen.
+    assert_eq!(prompt(&e).choice(), None);
+    let mut dirs = names(&e);
+    dirs.sort();
+    assert_eq!(dirs, ["~/Pictures/", "~/Public/"]);
+    keys(&mut e, &["Escape"]);
+}
+
+#[test]
+fn text_files_are_one_block_of_code() {
+    let h = home();
+    let dir = h.join("project");
+    sw_doc::files::write(&dir.join(".editorconfig"), b"root = true\n[*.rs]\nindent_style = space\nindent_size = 4\n").unwrap();
+    let path = dir.join("main.rs");
+    sw_doc::files::write(&path, b"fn main() {\r\n}\r\n").unwrap();
+    let mut e = first("[main](./project/main.rs)\n");
+    keys(&mut e, &["Ctrl+O"]);
+    typing(&mut e, "./project/main.rs");
+    keys(&mut e, &["Enter"]);
+    assert!(e.is_text_file(), "{}", e.status);
+    assert_eq!((e.depth(), e.short_name().as_str()), (1, "~/project/main.rs"));
+    // One block of code, highlighted, and no place out of it.
+    let one_block = |e: &Editor| {
+        let blocks = &e.view().blocks;
+        blocks.len() == 1
+            && matches!(blocks[0].kind, BlockKind::Pre { .. })
+            && !e.view().stops.iter().any(|s| matches!(s.pos, Pos::Before(_) | Pos::After(_)))
+            && e.doc.text.marks.iter().all(|m| matches!(m.kind, Markup::Pre { .. }))
+            && e.doc.text.anchors.is_empty()
+    };
+    assert!(one_block(&e));
+    assert_eq!(e.view().plain(), "fn main() {\n}");
+    assert!(e.view().blocks[0].runs.iter().any(|r| r.style.syntax.is_some()));
+    assert!(!e.modified());
+    // Nothing takes a line out of it, nor formats it.
+    keys(&mut e, &["Ctrl+Home", "Backspace", "Ctrl+U", "Up", "Left"]);
+    assert!(one_block(&e));
+    assert_eq!(e.cursor(), Some(Pos::Text(At::new(0, 0))));
+    keys(&mut e, &["Ctrl+E"]);
+    assert!(e.source.is_none());
+    assert_eq!(e.status, "a file of text is only its code, with no markup");
+    for a in [Action::AddAnchor("x".into()), Action::MakeBlock("c".into()), Action::Tag("raw".into()), Action::ToggleFold(None)] {
+        e.run(&a, &NoLayout);
+        assert!(one_block(&e) && !e.modified(), "{a:?}");
+    }
+    // Edited as code: indented as its .editorconfig says.
+    keys(&mut e, &["End", "Enter", "Tab"]);
+    typing(&mut e, "let x = 1;");
+    assert_eq!(e.doc.text.text, "fn main() {\n    let x = 1;\n}");
+    assert!(one_block(&e) && e.modified());
+    // Emptied, it is still its block.
+    keys(&mut e, &["Ctrl+A", "Backspace"]);
+    assert!(one_block(&e));
+    keys(&mut e, &["Ctrl+Z"]);
+    assert_eq!(e.doc.text.text, "fn main() {\n    let x = 1;\n}");
+    // Written as it was: its line ends, a line break after its last line.
+    keys(&mut e, &["Ctrl+S"]);
+    assert_eq!(e.status, "saved ~/project/main.rs");
+    assert_eq!(std::fs::read(&path).unwrap(), b"fn main() {\r\n    let x = 1;\r\n}\r\n");
+    assert!(!e.modified());
+    keys(&mut e, &["Alt+Left"]);
+    assert_eq!(e.depth(), 0);
+    // A link to it goes to its line.
+    e.run(&Action::Goto("./project/main.rs@2.5".into()), &NoLayout);
+    assert_eq!((e.is_text_file(), e.cursor()), (true, Some(Pos::Text(At::new(16, 0)))));
+}
+
+#[test]
+fn pictures_are_shown_not_edited() {
+    let h = home();
+    let path = h.join("shown/cat.png");
+    sw_doc::files::write(&path, b"x").unwrap();
+    let mut e = first("pictures\n");
+    e.run(&Action::OpenDocument("./shown/cat.png".into()), &NoLayout);
+    assert_eq!(e.image(), Some(&*path));
+    assert!(e.selections().is_empty());
+    typing(&mut e, "x");
+    keys(&mut e, &["Ctrl+V", "Ctrl+S", "Ctrl+E"]);
+    assert_eq!(e.status, "a picture is only shown, not edited");
+    assert!(e.doc.text.text.is_empty() && e.source.is_none() && !e.modified());
+    assert_eq!(std::fs::read(&path).unwrap(), b"x");
+    // Its menu has what can be done with it: going elsewhere.
+    e.pointer_outside("Right", 1, &NoLayout);
+    let labels: Vec<&str> = e.menu.take().unwrap().into_iter().flatten().map(|i| i.label).collect();
+    assert!(labels.contains(&"Open…") && !labels.contains(&"Save") && !labels.contains(&"Rename…"), "{labels:?}");
+    keys(&mut e, &["Alt+Left"]);
+    assert_eq!(e.depth(), 0);
+    // One that is not there is not opened.
+    e.run(&Action::OpenDocument("./shown/dog.png".into()), &NoLayout);
+    assert_eq!(e.depth(), 0);
+    assert!(e.status.ends_with("no such picture"), "{}", e.status);
+}
+
+#[test]
+fn other_files_are_opened_by_the_system() {
+    let h = home();
+    let dir = h.join("others");
+    let pdf = dir.join("doc.pdf");
+    sw_doc::files::write(&pdf, b"%PDF-1.4\n\x00\x01").unwrap();
+    let mut e = first("<a href=\"./others/doc.pdf\">pdf</a>\n");
+    let canon = |p: PathBuf| std::fs::canonicalize(&p).unwrap_or(p);
+    // Followed to, it is left to xdg-open, the document stays.
+    e.run(&Action::Goto("./others/doc.pdf".into()), &NoLayout);
+    assert_eq!(e.depth(), 0);
+    assert_eq!(e.open_file.take().map(canon), Some(canon(pdf.clone())));
+    assert_eq!(e.status, "opened ~/others/doc.pdf with xdg-open");
+    // A directory is not opened.
+    e.run(&Action::OpenDocument("./others".into()), &NoLayout);
+    assert_eq!((e.depth(), e.open_file.is_none()), (0, true));
+    assert_eq!(e.status, "~/others is a directory");
+    // A file of text not written yet is a new one, written when saved.
+    e.run(&Action::OpenDocument("./others/new.txt".into()), &NoLayout);
+    assert!(e.is_text_file() && e.doc.text.text.is_empty());
+    typing(&mut e, "hi");
+    keys(&mut e, &["Ctrl+S"]);
+    assert_eq!(std::fs::read_to_string(dir.join("new.txt")).unwrap(), "hi\n");
 }
 
 #[test]
@@ -604,8 +763,10 @@ fn documents_are_exported_with_those_they_link_to() {
     typing(&mut e, "export-html");
     keys(&mut e, &["Ctrl+Enter"]);
     assert_eq!(e.prompt.as_ref().map(|p| p.question()), Some("Export to: "));
-    // No directory: none to offer, nor to export to.
-    assert!(e.prompt.as_ref().unwrap().matches.is_empty());
+    // No directory: none chosen (those beside it only offered), nor to
+    // export to.
+    assert_eq!(e.prompt.as_ref().unwrap().choice(), None);
+    assert!(e.prompt.as_ref().unwrap().matches.iter().all(|m| m.text.ends_with('/')));
     keys(&mut e, &["Ctrl+Enter"]);
     assert_eq!(e.status, "no directory to export to");
     keys(&mut e, &["Alt+X"]);

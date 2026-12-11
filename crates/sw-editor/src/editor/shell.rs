@@ -180,7 +180,7 @@ impl Editor {
     /// What the button of the block `block` of the view does: it runs it,
     /// when it is a block of shell.
     pub fn run_button(&self, block: usize) -> Option<Action> {
-        if self.source.is_some() {
+        if self.source.is_some() || self.is_text_file() {
             return None;
         }
         let offset = self.view.stops.iter().filter(|s| s.block == block).find_map(|s| match s.pos {

@@ -134,6 +134,22 @@ impl RichText {
         RichText { text: text.into(), marks: vec![], anchors: vec![] }
     }
 
+    /// A text that is one block: every line of it a line of `kind` (a
+    /// block of code, for a file of text; see `files::Kind::Text`).
+    pub fn code(text: impl Into<String>, kind: Markup) -> RichText {
+        let mut t = RichText::plain(text);
+        t.marks = t.lines().map(|(s, e)| Mark::span(s, e, kind)).collect();
+        t
+    }
+
+    /// Whether it is one block of lines of `kind` (see [`RichText::code`]),
+    /// none folded.
+    pub fn is_code(&self, kind: Markup) -> bool {
+        self.anchors.is_empty()
+            && self.marks.len() == self.lines().count()
+            && self.lines().zip(&self.marks).all(|((s, e), m)| m.kind == kind && m.start == s && m.end == e && !m.folded)
+    }
+
     /// The markers of spans at an offset, in order: the closing markers of
     /// the spans ending there (innermost first), then the opening markers
     /// of those starting there (outermost first); an empty span's two

@@ -128,10 +128,13 @@ fn relative_to(path: &Path, dir: &Path) -> Option<String> {
 
 /// How a document's file is named in links and shown: a name of `~/sw`
 /// (`notes`, `first`), or its path (`~/src/calc/index.sw` in the home
-/// directory).
+/// directory; `~/sw/pics/cat.png`, a file of `~/sw` that is no document).
 pub fn short_name(path: &Path) -> String {
-    if let Some(r) = relative_to(path, &docs_dir()) {
-        return r.strip_suffix(".sw").unwrap_or(&r).to_string();
+    // Another file of ~/sw (a picture, a file of text) is named by its path.
+    if let Some(r) = relative_to(path, &docs_dir())
+        && let Some(name) = r.strip_suffix(".sw")
+    {
+        return name.to_string();
     }
     match relative_to(path, &home()) {
         Some(r) => format!("~/{r}"),
@@ -169,36 +172,55 @@ pub fn image_path(src: &str, base: &Path) -> PathBuf {
     }
 }
 
-/// The images in `dir` and in its subdirectories (not hidden ones, a few
-/// levels deep), by their paths relative to it, the last changed first.
-pub fn images_in(dir: &Path) -> Vec<String> {
-    const DEPTH: usize = 3;
-    const MAX: usize = 500;
-    fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
-        let Ok(rd) = std::fs::read_dir(dir) else { return };
-        for e in rd.flatten() {
-            if out.len() >= MAX {
-                return;
-            }
-            let p = e.path();
-            if e.file_name().to_string_lossy().starts_with('.') {
-                continue;
-            }
-            if p.is_dir() {
-                if depth < DEPTH {
-                    walk(&p, depth + 1, out);
-                }
-            } else if p.extension().and_then(|x| x.to_str()).is_some_and(|x| IMAGE_EXTENSIONS.contains(&x.to_ascii_lowercase().as_str())) {
-                out.push(p);
-            }
-        }
+/// What a path being completed offers (see [`path_entries`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Entries {
+    /// Directories and files.
+    All,
+    Dirs,
+    /// Directories and the files of images.
+    Images,
+}
+
+/// What a path being typed goes on to: the entries of the directory it
+/// names so far (what is before its last `/`: `~/` is the home directory,
+/// a relative path is in `base`), and only them, not those of their
+/// subdirectories. Returns that directory as typed (what the entries go
+/// after) and the names of its entries, of the kind wanted, in alphabetical
+/// order, a directory's with a `/`; hidden ones only when the name typed
+/// starts with `.`. `~` goes on to `~/`.
+pub fn path_entries(typed: &str, base: &Path, want: Entries) -> (String, Vec<String>) {
+    if typed == "~" {
+        return (String::new(), vec!["~/".into()]);
     }
-    let mut paths = vec![];
-    walk(dir, 0, &mut paths);
-    let changed = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
-    let mut paths: Vec<_> = paths.into_iter().map(|p| (changed(&p), p)).collect();
-    paths.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-    paths.into_iter().filter_map(|(_, p)| p.strip_prefix(dir).ok()?.to_str().map(str::to_string)).collect()
+    let (dir, name) = typed.split_at(typed.rfind('/').map_or(0, |i| i + 1));
+    let path = match dir.strip_prefix("~/") {
+        Some(rest) => home().join(rest),
+        None if dir.is_empty() => base.to_path_buf(),
+        None => files::resolve(Some(base), dir),
+    };
+    let hidden = name.starts_with('.');
+    let mut names: Vec<String> = std::fs::read_dir(&path)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let n = e.file_name().into_string().ok()?;
+            if n.starts_with('.') && !hidden {
+                return None;
+            }
+            let is_dir = e.path().is_dir();
+            let image = || Path::new(&n).extension().and_then(|x| x.to_str()).is_some_and(|x| IMAGE_EXTENSIONS.contains(&x.to_ascii_lowercase().as_str()));
+            match want {
+                _ if is_dir => Some(format!("{n}/")),
+                Entries::All => Some(n),
+                Entries::Images if image() => Some(n),
+                _ => None,
+            }
+        })
+        .collect();
+    names.sort_by_cached_key(|n| (n.to_lowercase(), n.clone()));
+    (dir.to_string(), names)
 }
 
 /// Whether a document's file is one of `~/sw` (anonymous or named).
@@ -310,9 +332,37 @@ mod tests {
         assert_eq!(short_name(&home.join("sw/notes.sw")), "notes");
         assert_eq!(short_name(&home.join("sw/first.sw")), "first");
         assert_eq!(short_name(Path::new("/elsewhere/x.sw")), "/elsewhere/x.sw");
+        assert_eq!(short_name(&home.join("sw/pics/cat.png")), "~/sw/pics/cat.png");
+        assert_eq!(doc_path(&short_name(&home.join("sw/a.txt")), None), home.join("sw/a.txt"));
         assert_eq!(short_name(&home.join("src/calc/index.sw")), "~/src/calc/index.sw");
         assert_eq!(doc_path(&short_name(&home.join("src/calc/index.sw")), None), home.join("src/calc/index.sw"));
         assert!(in_docs_dir(&home.join("sw/notes.sw")) && !in_docs_dir(&home.join("first.sw")));
         assert_eq!(first(), home.join("sw/first.sw"));
+    }
+
+    #[test]
+    fn paths_go_on_one_directory_at_a_time() {
+        let base = std::env::temp_dir().join(format!("sw-paths-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        for f in ["Pictures/cat.png", "Pictures/deep/dog.png", "Public/x", "notes.txt", ".hidden", "b.JPG"] {
+            files::write(&base.join(f), b"x").unwrap();
+        }
+        let entries = |typed: &str, want| path_entries(typed, &base, want);
+        let all = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        // The entries of the directory typed, not those under them.
+        assert_eq!(entries("Pic", Entries::All), (String::new(), all(&["b.JPG", "notes.txt", "Pictures/", "Public/"])));
+        assert_eq!(entries("Pictures/", Entries::All), ("Pictures/".into(), all(&["cat.png", "deep/"])));
+        assert_eq!(entries("./Pictures/ca", Entries::All).1, all(&["cat.png", "deep/"]));
+        // Hidden ones once a dot is typed.
+        assert!(entries(".h", Entries::All).1.contains(&".hidden".to_string()));
+        // Only directories, or directories and images.
+        assert_eq!(entries("", Entries::Dirs).1, all(&["Pictures/", "Public/"]));
+        assert_eq!(entries("", Entries::Images).1, all(&["b.JPG", "Pictures/", "Public/"]));
+        // Absolute, and in the home directory.
+        let abs = format!("{}/Pic", base.display());
+        assert_eq!(entries(&abs, Entries::Dirs), (format!("{}/", base.display()), all(&["Pictures/", "Public/"])));
+        assert_eq!(entries("~", Entries::All), (String::new(), all(&["~/"])));
+        assert_eq!(entries("~/", Entries::All).0, "~/");
+        assert!(entries("nowhere/x", Entries::All).1.is_empty());
     }
 }

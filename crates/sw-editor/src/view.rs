@@ -348,16 +348,32 @@ struct Builder<'a> {
     code: &'a Code,
     /// How the pending pieces' block of code is shown.
     look: Option<CodeLook>,
+    /// Blocks of code, verses and quotes have places before and after them.
+    gaps: bool,
 }
 
 /// Builds the view of a text. With `source`, the document's markup is
 /// shown instead, as it is being edited. `reveal`: the marks whose markers
 /// show (see [`revealed_marks`]); `cursors`: the offsets of the cursors;
-/// `code`: its blocks of code, highlighted.
-pub fn build(t: &RichText, source: Option<&SourceView>, reveal: &[usize], cursors: &[usize], code: &Code) -> View {
+/// `code`: its blocks of code, highlighted; `gaps`: blocks of code, verses
+/// and quotes have places before and after them, out of them (not in a file
+/// of text, which is its block of code).
+pub fn build(t: &RichText, source: Option<&SourceView>, reveal: &[usize], cursors: &[usize], code: &Code, gaps: bool) -> View {
     let folds = folds::all(t).into_iter().map(|f| (f.line, f)).collect();
-    let mut b =
-        Builder { view: View::default(), para: vec![], t, index: TextIndex::new(t), reveal, cursors, images: vec![], folds, fold: None, code, look: None };
+    let mut b = Builder {
+        view: View::default(),
+        para: vec![],
+        t,
+        index: TextIndex::new(t),
+        reveal,
+        cursors,
+        images: vec![],
+        folds,
+        fold: None,
+        code,
+        look: None,
+        gaps,
+    };
     match source {
         Some(src) => b.source(src),
         None => b.text(),
@@ -419,8 +435,10 @@ impl Builder<'_> {
                     // The places before and after a block of code, a verse
                     // or a quote are gaps of their own: with no marker,
                     // they would show as the start and the end of its text.
-                    self.para.push(Piece::Stop(Pos::Before(pos)));
-                    self.flush(BlockKind::Gap);
+                    if self.gaps {
+                        self.para.push(Piece::Stop(Pos::Before(pos)));
+                        self.flush(BlockKind::Gap);
+                    }
                     let first = t.marks[li].kind;
                     let mut kind = first;
                     loop {
@@ -468,8 +486,10 @@ impl Builder<'_> {
                             _ => break,
                         }
                     }
-                    self.para.push(Piece::Stop(Pos::After(end)));
-                    self.flush(BlockKind::Gap);
+                    if self.gaps {
+                        self.para.push(Piece::Stop(Pos::After(end)));
+                        self.flush(BlockKind::Gap);
+                    }
                 }
                 Some(li) => {
                     // A place before the line (its marker), outside of it.

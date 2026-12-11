@@ -163,6 +163,27 @@ opened and written. They are named by their paths (`~/src/calc/index.sw`,
   (`notes`; a new one when there is none). A path (`./x`, `/a/b.sw`,
   `~/x.sw`) is opened as a link of the document goes to it: relative to the
   document's directory (`.sw` added when it has no extension).
+* A file that is no document (no `.sw`), opened or followed to by a link,
+  is opened as what it holds (`sw_doc::files::Kind`):
+  * **text** (UTF-8, no NUL byte: `./main.rs`, `~/LICENSE`) is one block
+    of code, in the language of its extension, edited as any (see
+    [Code](#code)), indented as the `.editorconfig` files over it say, and
+    never left: it has no place before or after it, and nothing makes its
+    lines anything else (`Backspace` at its start, `Ctrl+U`, formatting,
+    tags, folding, its markup are refused). It is saved as it was written
+    (its line ends, a byte order mark, a line break after its last line),
+    unless its `.editorconfig` says otherwise. One not written yet
+    (`./notes.txt`) is a new, empty one, written when saved;
+  * a **picture** (PNG, JPEG, GIF, WebP, BMP) is shown in the window, as
+    large as it is, at most as large as the window, and not edited; the
+    status bar says its size;
+  * a directory is not opened;
+  * anything else (a PDF, a video) is opened by the program the system
+    has for it, `xdg-open`, apart from the window: forked twice, it is
+    neither waited for nor kept.
+
+  `Alt+Left` comes back from them as from a document; a file of text or a
+  picture is not renamed, deleted, tangled nor exported.
 * `Ctrl+R` asks for a **name**: `ideas` makes the document `~/sw/ideas.sw`
   (saved there, its old file in `~/sw` removed). A name that is taken is
   refused, and `first` keeps its name. A path names a document anywhere
@@ -192,13 +213,23 @@ matches others).
 A match need not be chosen: `Up` from the first one chooses none (and
 `Down` from the last), and `Enter` then answers with the line as typed.
 Asked for a path or a directory (`Image: `, `Tangle to: `, `Default tangle
-to: `, `Tangle directory: `, `Export to: `), which any text can be, none is
-chosen as the line is typed: what is offered first (the directory it has,
-`~`) is chosen only while nothing is typed, so that typing `~` answers `~`,
-though `~/sw` is offered; `Down` chooses the first match and `Tab`
-completes the line to it. Asked for something to choose among (a document,
-a target, a command, a language, a tag), the best match is chosen as the
-line is typed.
+to: `, `Tangle directory: `, `Export to: `), or a new name, which any text
+can be, none is chosen as the line is typed: what is offered first (the
+directory it has, `~`) is chosen only while nothing is typed, so that
+typing `~` answers `~`, though `~/sw` is offered; `Down` chooses the first
+match and `Tab` completes the line to it. Asked for something to choose
+among (a document, a target, a command, a language, a tag), the best match
+is chosen as the line is typed.
+
+A **path** is completed a directory at a time: asked for one, or, to open,
+rename or link to, as one is typed (`/`, `~`, `./`, `../`), what is
+offered is what the directory typed so far holds, and only that (not what
+its directories hold), matched by the name typed after it: `~/Pic`, then
+`Tab`, is `~/Pictures/`, and what `~/Pictures` holds is offered then. A
+directory ends with `/`; hidden files are offered once a `.` starts the
+name. Asked for a picture, only pictures and directories are offered, and
+for a directory, only directories; a relative path is relative to the
+document's directory (a file tangled to, to its tangle directory).
 
 A question of yes or no (`(y/n)`) has no line to type: `y` answers yes at
 once, and `n`, or anything else typed, no. Its answers are offered as
@@ -270,8 +301,7 @@ a selection, it inserts the target as a link to itself): `Ctrl+K`, then
 
 An image is made as a link is: `make-image` (Format, Make Image…) asks
 `Image: ` for the path of its file, offering the pictures next to the
-document (in its directory and a few levels under it, the last changed
-first), and makes the selected text an image of it, that text describing
+document, a directory at a time (see the paths above), and makes the selected text an image of it, that text describing
 it; without a selection, it inserts the path as the text of an image of it.
 `\image`, then `Tab`, asks the same where it is typed.
 
@@ -425,13 +455,15 @@ A block of code is edited as code:
   (`tsx`) and `yaml`, by those names or their usual short ones (`rs`,
   `py`, `js`, `sv`…); code of another language inside it (the script and
   the style of a page of HTML, the blocks of code of Markdown) is
-  highlighted in its own. Another language (`text`) shows as it is.
+  highlighted in its own. Another language (`text`) shows as it is. A file
+  of text opened is one block of code, in the language of its extension
+  (see [Your documents](#your-documents)).
 * It is indented as the **`.editorconfig`** files say (`sw_doc::editorconfig`,
   see [editorconfig.org](https://editorconfig.org)) of **its file**: the
   one it is tangled to, or, for a block tangled to none, a file of its
   language in the document's tangle directory (`block.rs` there; see
   [Literate programming](#literate-programming)), so that its project's
-  `.editorconfig` holds for it. They are read again as they change. Without
+  `.editorconfig` holds for it; for a file of text opened, the file itself. They are read again as they change. Without
   them (or a document without a directory yet), a level is two spaces and
   a tab four columns wide.
   * `indent_style`, `indent_size`: `Tab` inserts a level, a tab or spaces
@@ -872,11 +904,11 @@ tagged `hidden` is in neither. Images are images in both, their texts their desc
 
 | Crate | Role |
 |---|---|
-| `sw-doc` | Documents: rich text (`text.rs`: a string with its formatting as ranges, places as offsets and depths among markers, edits that move places along), the markup format (`format.rs`, parsed and printed with round trip), what the text means (`semantics.rs`), what `.editorconfig` files say of a file (`editorconfig.rs`), what its lines hold and fold (`folds.rs`), the index of the documents known, those of `~/sw` and those linked to (`index.rs`), export to Markdown and HTML (`export.rs`) and of a document and those it links to as a website (`site.rs`), where documents live and how links name places (`docs.rs`), tangling blocks of code into files (`tangle.rs`) and running blocks of shell (`shell.rs`). |
+| `sw-doc` | Documents: rich text (`text.rs`: a string with its formatting as ranges, places as offsets and depths among markers, edits that move places along), the markup format (`format.rs`, parsed and printed with round trip), what the text means (`semantics.rs`), what `.editorconfig` files say of a file (`editorconfig.rs`), what its lines hold and fold (`folds.rs`), the index of the documents known, those of `~/sw` and those linked to (`index.rs`), export to Markdown and HTML (`export.rs`) and of a document and those it links to as a website (`site.rs`), where documents live, how links name places and what paths typed go on to (`docs.rs`), what a file is and opening the others with the system's programs (`files.rs`), tangling blocks of code into files (`tangle.rs`) and running blocks of shell (`shell.rs`). |
 | `sw-editor` | Editing kernel independent of any GUI: the view (styled blocks plus the places of the cursor), multiple selections kept valid across edits, undo, the editing actions (`action.rs`), the keys and clicks that run them (`keys.rs`), the menu of a right click (`editor/menu.rs`), the blocks of shell running in the background (`editor/shell.rs`) and blocks of code edited as code, highlighted and indented (`editor/code.rs`). |
 | `sw-syntax` | Highlighting of code by tree-sitter: the grammars and queries of the languages known, by their names and the extensions of their files, and what each piece of a text in one of them is (a keyword, a string…), code of other languages inside it too. |
 | `sw-text` | The typographic stack, independent of any GUI: fontconfig (loaded at run time) matches fonts, finds a fallback font for every character the requested one lacks and dictates rendering options; HarfRust shapes; UAX #14 line breaking and grapheme clusters give lines and cursor positions; FreeType hints and rasterizes. |
-| `sw-gui` | The egui windows (the first one, and one for the output of each block of shell run, each a viewport of its own): turns key presses and clicks into key names, draws the view, the selections, the pictures of images and the panel of what the document means (all text laid out by `sw-text`, `text.rs`), and provides layout for vertical motion. |
+| `sw-gui` | The egui windows (the first one, and one for the output of each block of shell run, each a viewport of its own): turns key presses and clicks into key names, draws the view, the selections, the pictures of images and the panel of what the document means (all text laid out by `sw-text`, `text.rs`), shows a picture opened, opens the files of other kinds with `xdg-open`, and provides layout for vertical motion. |
 | `sw-cli` | `sw render`, `export`, `fmt`, `outline`, `tasks`, `links`, `backlinks`, `tangle` (a library the window's program runs when given arguments, and a program of its own). |
 
 ### Text rendering
