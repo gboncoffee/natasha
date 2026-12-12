@@ -23,12 +23,17 @@ pub struct Look {
     pub mono: bool,
     pub color: Color32,
     pub underline: bool,
+    pub bold: bool,
+    pub italic: bool,
+    pub strike: bool,
+    /// The color behind it, if any.
+    pub background: Option<Color32>,
 }
 
 impl Look {
     /// The window's proportional text, in `color`.
     pub const fn new(color: Color32) -> Look {
-        Look { points: theme::UI_POINTS, mono: false, color, underline: false }
+        Look { points: theme::UI_POINTS, mono: false, color, underline: false, bold: false, italic: false, strike: false, background: None }
     }
 
     pub const fn mono(self) -> Look {
@@ -42,12 +47,12 @@ impl Look {
     fn span_style(self, fonts: &FontSystem, ppp: f32) -> SpanStyle {
         let family = if self.mono { FamilyId::MONO } else { FamilyId::SANS };
         SpanStyle {
-            font: FontStyle { family, bold: false, italic: false },
+            font: FontStyle { family, bold: self.bold, italic: self.italic },
             size: fonts.px(self.points, ppp),
             color: self.color.to_srgba_unmultiplied(),
-            background: None,
+            background: self.background.map(|c| c.to_srgba_unmultiplied()),
             underline: self.underline,
-            strike: false,
+            strike: self.strike,
         }
     }
 }
@@ -86,6 +91,7 @@ impl Text {
         (width.to_bits(), ppp.to_bits()).hash(&mut h);
         for (s, look) in spans {
             (s, look.points.to_bits(), look.mono, look.color, look.underline).hash(&mut h);
+            (look.bold, look.italic, look.strike, look.background).hash(&mut h);
         }
         let key = h.finish();
         if let Some(l) = self.shown.get(&key).or_else(|| self.last.get(&key)) {

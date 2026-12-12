@@ -214,6 +214,122 @@ fn find_program(program: &str) -> Option<PathBuf> {
     std::env::split_paths(&std::env::var_os("PATH")?).map(|d| d.join(program)).find(|p| executable(p))
 }
 
+/// A name and its extension, with its dot: `a.txt` is `a` and `.txt`;
+/// `.bashrc` and `a` have none.
+pub fn split_extension(name: &str) -> (&str, &str) {
+    match name.rfind('.') {
+        Some(i) if i > 0 => name.split_at(i),
+        _ => (name, ""),
+    }
+}
+
+/// A path in `dir` for an entry named `name` that no entry has: `name`
+/// itself, or else a copy of it (`a copy.txt`, `a copy 2.txt`…).
+pub fn free_name(dir: &Path, name: &str) -> PathBuf {
+    let taken = |p: &Path| std::fs::symlink_metadata(p).is_ok();
+    let first = dir.join(name);
+    if !taken(&first) {
+        return first;
+    }
+    let (stem, ext) = split_extension(name);
+    let mut n = 1;
+    loop {
+        let p = dir.join(if n == 1 { format!("{stem} copy{ext}") } else { format!("{stem} copy {n}{ext}") });
+        if !taken(&p) {
+            return p;
+        }
+        n += 1;
+    }
+}
+
+/// The last component of a path, as text.
+fn name_of(path: &Path) -> io::Result<String> {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, format!("{} has no name", path.display())))
+}
+
+/// Whether `path` is `dir`, or in it (links followed).
+fn is_within(path: &Path, dir: &Path) -> bool {
+    let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| normalize(p));
+    canon(path).starts_with(canon(dir))
+}
+
+/// Copies the file, link or directory (all it holds) at `src` into the
+/// directory `dir`, under its name, or, when an entry there has it, a name
+/// of a copy (see [`free_name`]). Links are copied as links, and modes are
+/// kept. Fifos, sockets and devices are not copied, nor a directory into
+/// itself. Returns the copy.
+pub fn copy_into(src: &Path, dir: &Path) -> io::Result<PathBuf> {
+    let name = name_of(src)?;
+    if std::fs::symlink_metadata(src)?.is_dir() && is_within(dir, src) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("cannot copy {name} into itself")));
+    }
+    let to = free_name(dir, &name);
+    if let Err(e) = copy_tree(src, &to) {
+        let _ = delete(&to);
+        return Err(e);
+    }
+    Ok(to)
+}
+
+fn copy_tree(src: &Path, to: &Path) -> io::Result<()> {
+    let m = std::fs::symlink_metadata(src)?;
+    let t = m.file_type();
+    if t.is_symlink() {
+        std::os::unix::fs::symlink(std::fs::read_link(src)?, to)
+    } else if t.is_dir() {
+        std::fs::create_dir(to)?;
+        for e in std::fs::read_dir(src)? {
+            let e = e?;
+            copy_tree(&e.path(), &to.join(e.file_name()))?;
+        }
+        // Once filled: it may not be writable.
+        std::fs::set_permissions(to, m.permissions())
+    } else if t.is_file() {
+        std::fs::copy(src, to).map(|_| ())
+    } else {
+        Err(io::Error::new(io::ErrorKind::Unsupported, format!("{} is neither a file, a directory nor a link", src.display())))
+    }
+}
+
+/// Moves the entry at `src` into the directory `dir`, under its name: on
+/// another device, by copying it, then deleting it. Not when an entry
+/// there has its name, nor a directory into itself; into the directory it
+/// is in, it stays. Returns where it went.
+pub fn move_into(src: &Path, dir: &Path) -> io::Result<PathBuf> {
+    let name = name_of(src)?;
+    let same = |a: &Path, b: &Path| std::fs::canonicalize(a).ok().is_some_and(|a| std::fs::canonicalize(b).is_ok_and(|b| a == b));
+    if src.parent().is_some_and(|p| same(p, dir)) {
+        return Ok(src.to_path_buf());
+    }
+    if std::fs::symlink_metadata(src)?.is_dir() && is_within(dir, src) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("cannot move {name} into itself")));
+    }
+    let to = dir.join(&name);
+    if std::fs::symlink_metadata(&to).is_ok() {
+        return Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("{name} already exists there")));
+    }
+    match std::fs::rename(src, &to) {
+        Ok(()) => Ok(to),
+        Err(e) if e.kind() == io::ErrorKind::CrossesDevices => {
+            if let Err(e) = copy_tree(src, &to) {
+                let _ = delete(&to);
+                return Err(e);
+            }
+            delete(src)?;
+            Ok(to)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Deletes the entry at `path` for good: a directory with all it holds (a
+/// link, not what it points to).
+pub fn delete(path: &Path) -> io::Result<()> {
+    if std::fs::symlink_metadata(path)?.is_dir() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -265,5 +381,38 @@ mod tests {
         }
         assert!(done.exists(), "it ran");
         assert_eq!(spawn_detached("no-such-program-of-the-software", &[]).unwrap_err().kind(), io::ErrorKind::NotFound);
+    }
+    #[test]
+    fn entries_are_copied_moved_and_deleted() {
+        let d = dir("ops");
+        std::fs::create_dir_all(d.join("src/deep")).unwrap();
+        std::fs::create_dir_all(d.join("out")).unwrap();
+        std::fs::write(d.join("src/deep/a.txt"), "a").unwrap();
+        std::os::unix::fs::symlink("deep/a.txt", d.join("src/link")).unwrap();
+        std::fs::write(d.join("b.txt"), "b").unwrap();
+        // Copied whole, links as links; again, as a copy.
+        assert_eq!(copy_into(&d.join("src"), &d.join("out")).unwrap(), d.join("out/src"));
+        assert_eq!(std::fs::read_to_string(d.join("out/src/deep/a.txt")).unwrap(), "a");
+        assert_eq!(std::fs::read_link(d.join("out/src/link")).unwrap(), PathBuf::from("deep/a.txt"));
+        assert_eq!(copy_into(&d.join("b.txt"), &d).unwrap(), d.join("b copy.txt"));
+        assert_eq!(copy_into(&d.join("b.txt"), &d).unwrap(), d.join("b copy 2.txt"));
+        assert_eq!(free_name(&d, ".env"), d.join(".env"));
+        std::fs::write(d.join(".env"), "").unwrap();
+        assert_eq!(free_name(&d, ".env"), d.join(".env copy"));
+        // Not into itself.
+        assert!(copy_into(&d.join("src"), &d.join("src/deep")).is_err());
+        assert!(move_into(&d.join("src"), &d.join("src/deep")).is_err());
+        // Moved; not over another; into its own directory, it stays.
+        assert_eq!(move_into(&d.join("b copy.txt"), &d.join("out")).unwrap(), d.join("out/b copy.txt"));
+        assert!(!d.join("b copy.txt").exists());
+        std::fs::write(d.join("b copy.txt"), "again").unwrap();
+        assert_eq!(move_into(&d.join("b copy.txt"), &d.join("out")).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(move_into(&d.join("b.txt"), &d).unwrap(), d.join("b.txt"));
+        // Deleted for good: a link, not what it points to; a directory whole.
+        delete(&d.join("src/link")).unwrap();
+        assert!(d.join("src/deep/a.txt").exists());
+        delete(&d.join("src")).unwrap();
+        assert!(!d.join("src").exists());
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

@@ -96,7 +96,10 @@ impl Editor {
     /// What can be done where the cursors are: with the text selected, at
     /// the main cursor, in the markup, or, without a cursor, with the
     /// document.
-    fn context_menu(&self) -> Menu {
+    pub(super) fn context_menu(&self) -> Menu {
+        if self.listing.is_some() {
+            return self.listing_menu();
+        }
         let groups = if self.source.is_some() {
             vec![self.editing(), vec![run("Close Markup", "toggle-markup")]]
         } else if self.selections.is_empty() {
@@ -138,7 +141,13 @@ impl Editor {
         let blocks = !semantics::code_blocks(&self.doc.text).is_empty();
         let panel = if self.panel { "Hide Outline and Backlinks" } else { "Show Outline and Backlinks" };
         vec![
-            vec![run("New Document", "new-document"), run("Open…", "open-document"), run("Rename…", "rename"), run("Save", "save")],
+            vec![
+                run("New Document", "new-document"),
+                run("Open…", "open-document"),
+                run("Open Directory", "open-directory"),
+                run("Rename…", "rename"),
+                run("Save", "save"),
+            ],
             [run("Tag Document…", "tag")].into_iter().chain(blocks.then(|| run("Tangle", "tangle"))).chain([run("Export HTML…", "export-html")]).collect(),
             [run(panel, "toggle-panel"), run("Edit Markup", "toggle-markup")]
                 .into_iter()
@@ -146,6 +155,41 @@ impl Editor {
                 .collect(),
             (self.depth() > 0 || !self.jumps.is_empty()).then(|| run("Back", "return")).into_iter().collect(),
         ]
+    }
+
+    /// What can be done in a directory listed (see `directory`): with the
+    /// entry of the cursor (those selected), or, clicked on no entry, with
+    /// the directory.
+    fn listing_menu(&self) -> Menu {
+        let Some(l) = self.listing() else { return vec![] };
+        let paste = self.can_paste().then(|| run("Paste", "paste"));
+        let make = [run("New Directory…", "new-directory"), run("New File…", "new-file")];
+        let groups = match l.cursor_row().map(|i| &l.rows[i]) {
+            Some(r) if !r.up => {
+                let several = l.selected_count() > 1;
+                let mut open = vec![run("Open", "open-entry"), run("Open in New Window", "open-in-window"), run("Open with System", "open-with-system")];
+                if let Some(shown) = r.expanded {
+                    open.push(run(if shown { "Hide Contents" } else { "Show Contents" }, "toggle-entry"));
+                }
+                let mut edit = vec![run("Cut", "cut"), run("Copy", "copy")];
+                edit.extend(paste);
+                edit.push(run(if several { "Copy Paths" } else { "Copy Path" }, "copy-path"));
+                let rename = (!several).then(|| run("Rename…", "rename"));
+                let remove = rename.into_iter().chain([run("Move to Trash", "move-to-trash"), run("Delete…", "delete-for-good")]).collect();
+                vec![open, edit, remove, make.to_vec()]
+            }
+            // `..`, or no entry.
+            up => {
+                let hidden = if l.hidden { "Hide Hidden Entries" } else { "Show Hidden Entries" };
+                vec![
+                    up.into_iter().flat_map(|_| [run("Open", "open-entry"), run("Open in New Window", "open-in-window")]).chain(paste).chain(make).collect(),
+                    vec![run(hidden, "toggle-hidden"), run("Parent Directory", "open-directory"), run("Select All", "select-all")],
+                    vec![run("New Document", "new-document"), run("Open…", "open-document")],
+                    (self.depth() > 0).then(|| run("Back", "return")).into_iter().collect(),
+                ]
+            }
+        };
+        groups.into_iter().filter(|g: &Vec<MenuItem>| !g.is_empty()).collect()
     }
 
     /// What can be done at the main cursor (no text selected): with what it

@@ -79,6 +79,15 @@ pub enum PromptKind {
     DeleteDocument,
     /// The template of code to wrap the selection in (`Wrap in: `).
     Wrap,
+    /// The name of a directory to make, in a directory listed (`New
+    /// directory: `).
+    NewDirectory,
+    /// The name of a file to make and open, in a directory listed (`New
+    /// file: `).
+    NewFile,
+    /// Whether to delete the entries selected of a directory listed for
+    /// good, rather than move them to the trash, a question of yes or no.
+    DeleteFiles,
 }
 
 impl PromptKind {
@@ -99,6 +108,9 @@ impl PromptKind {
             PromptKind::Export => "Export to: ",
             PromptKind::DeleteDocument => "Delete the document? (y/n) ",
             PromptKind::Wrap => "Wrap in: ",
+            PromptKind::NewDirectory => "New directory: ",
+            PromptKind::NewFile => "New file: ",
+            PromptKind::DeleteFiles => "Delete for good? (y/n) ",
         }
     }
 
@@ -107,7 +119,8 @@ impl PromptKind {
     /// tag). Otherwise (a path, a directory or a new name, which any text
     /// can be), the first match is chosen only while nothing is typed (what
     /// is offered first, the default), and the line as typed answers until
-    /// a match is chosen (`Down`, `Tab`).
+    /// a match is chosen (`Down`, `Tab`): so too, asked for a document or
+    /// a target, once a path is typed (see `Prompt::chooses_best`).
     pub fn chooses_best(self) -> bool {
         !matches!(
             self,
@@ -118,6 +131,8 @@ impl PromptKind {
                 | PromptKind::RunIn
                 | PromptKind::Export
                 | PromptKind::Rename
+                | PromptKind::NewDirectory
+                | PromptKind::NewFile
         )
     }
 
@@ -125,7 +140,7 @@ impl PromptKind {
     /// its answers are `no` (chosen at first) and `yes`; `y` answers yes at
     /// once, and `n` or anything else typed, no.
     pub fn is_yes_no(self) -> bool {
-        matches!(self, PromptKind::DeleteDocument)
+        matches!(self, PromptKind::DeleteDocument | PromptKind::DeleteFiles)
     }
 }
 
@@ -276,6 +291,39 @@ pub enum Action {
     /// directory (empty: the document's `export-dir`), which becomes its
     /// `export-dir`.
     Export(String),
+    /// List the directory of the document (selecting it); in a directory
+    /// listed, the one holding it (selecting the one left).
+    OpenDirectory,
+    /// Copy the path of the document's file; in a directory listed, those
+    /// of the entries selected, one a line.
+    CopyPath,
+    /// In a directory listed (see `editor::directory`), open the entry of
+    /// the cursor as `Ctrl+O` would: a document, a file of text, a
+    /// picture, the listing of a directory, or, anything else, with the
+    /// program the system has for it.
+    OpenEntry,
+    /// In a directory listed, open the entry of the cursor as `Ctrl+O`
+    /// would, but in a window of its own (see `Editor::windows`); the
+    /// directory stays in this one.
+    OpenInWindow,
+    /// In a directory listed, show the entries of a directory under it, or
+    /// hide them: that of a line, or of the cursor's when `None`.
+    ToggleEntry(Option<usize>),
+    /// In a directory listed, open the entry of the cursor with the program
+    /// the system has for it (`xdg-open`).
+    OpenWithSystem,
+    /// In a directory listed, show the hidden entries, or hide them.
+    ToggleHidden,
+    /// In a directory listed, make a directory of a name where pasting
+    /// would put it.
+    NewDirectory(String),
+    /// In a directory listed, make an empty file of a name where pasting
+    /// would put it, and open it.
+    NewFile(String),
+    /// In a directory listed, move the entries selected to the trash.
+    Trash,
+    /// In a directory listed, delete the entries selected for good.
+    DeleteFiles,
 }
 
 impl Action {
@@ -344,7 +392,18 @@ impl Action {
             | Action::Prompt(_)
             | Action::Cancel
             | Action::Save
-            | Action::Quit => false,
+            | Action::Quit
+            | Action::OpenDirectory
+            | Action::CopyPath
+            | Action::OpenEntry
+            | Action::OpenInWindow
+            | Action::ToggleEntry(_)
+            | Action::OpenWithSystem
+            | Action::ToggleHidden
+            | Action::NewDirectory(_)
+            | Action::NewFile(_)
+            | Action::Trash
+            | Action::DeleteFiles => false,
             Action::Either(a, b) => a.edits() || b.edits(),
             Action::Seq(xs) => xs.iter().any(Action::edits),
             _ => true,

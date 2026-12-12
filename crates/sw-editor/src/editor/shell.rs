@@ -121,15 +121,24 @@ impl Editor {
     /// or one it was visited from: the host polls (see [`Editor::poll`])
     /// until none is.
     pub fn running(&self) -> bool {
-        self.live.is_some() || self.parent.as_ref().is_some_and(|p| p.running())
+        self.live.is_some() || self.job_running() || self.parent.as_ref().is_some_and(|p| p.running())
+    }
+
+    /// Writes what the blocks of shell running printed to their documents
+    /// (this one, those it was visited from), and how they ended; and, in
+    /// a directory listed, says how what is done with its entries went,
+    /// and shows what it holds now (see `directory`). Returns whether
+    /// anything changed.
+    pub fn poll(&mut self) -> bool {
+        let listed = self.poll_directory();
+        self.poll_shell() || listed
     }
 
     /// Writes what the blocks of shell running printed to their documents
     /// (this one, those it was visited from), and how they ended. Not while
-    /// the markup of the document is open: it waits. Returns whether
-    /// anything changed.
-    pub fn poll(&mut self) -> bool {
-        let mut changed = self.parent.as_mut().is_some_and(|p| p.poll());
+    /// the markup of the document is open: it waits.
+    fn poll_shell(&mut self) -> bool {
+        let mut changed = self.parent.as_mut().is_some_and(|p| p.poll_shell());
         if self.source.is_some() {
             return changed;
         }

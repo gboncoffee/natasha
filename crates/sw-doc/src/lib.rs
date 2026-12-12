@@ -9,12 +9,15 @@ pub mod files;
 pub mod folds;
 pub mod format;
 pub mod index;
+pub mod listing;
+pub mod lscolors;
 pub mod markup;
 pub mod semantics;
 pub mod shell;
 pub mod site;
 pub mod tags;
 pub mod tangle;
+pub mod trash;
 pub mod text;
 pub mod verse;
 

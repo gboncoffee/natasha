@@ -19,12 +19,14 @@ use crate::fuzzy::{self, Match};
 use crate::view::{BlockKind, Pos, View, build, revealed_marks};
 
 mod code;
+mod directory;
 mod fold;
 mod menu;
 mod shell;
 mod structure;
 mod text;
 
+pub use directory::{Listing, Row};
 pub use menu::{Menu, MenuItem};
 
 /// A line of text asked for (`prompt`), with what it can
@@ -38,7 +40,7 @@ pub struct Prompt {
     /// What the text could be, as typed so far (fuzzily), best first.
     pub matches: Vec<Match>,
     /// Index of the selected match, the answer (`None`: the text as typed
-    /// is; see `PromptKind::chooses_best`).
+    /// is; see `Prompt::chooses_best`).
     pub selected: Option<usize>,
     /// The names of the documents (but this one), the last changed first.
     names: Vec<String>,
@@ -66,6 +68,14 @@ impl Prompt {
         }
     }
 
+    /// Whether the best match is chosen as the line is typed (see
+    /// `PromptKind::chooses_best`): not once a path is typed (see
+    /// `path_typed`), which any text can be (a directory to list, as
+    /// typed: `~/src/`).
+    pub fn chooses_best(&self) -> bool {
+        self.kind.chooses_best() && self.path_typed().is_none()
+    }
+
     /// The selected match, if any.
     pub fn choice(&self) -> Option<&str> {
         self.selected.and_then(|i| self.matches.get(i)).map(|m| m.text.as_str())
@@ -87,6 +97,8 @@ enum Opened {
     Text(TextFile),
     /// A picture: shown, not edited.
     Image,
+    /// A directory: listed (see `directory`).
+    Directory,
 }
 
 /// How a file of text was written, to be written so again, and the line of
@@ -319,8 +331,9 @@ pub struct Editor {
     /// The block of shell to run once the tangle directory asked for is
     /// answered (an offset of a line of it).
     pending_run: Option<usize>,
-    /// Documents to show in windows of their own (the output of a block of
-    /// shell run): the host opens them, each with its editor.
+    /// Documents to show in windows of their own (an entry of a directory
+    /// opened in one, the output of a block of shell run): the host opens
+    /// them, each with its editor.
     pub windows: Vec<Editor>,
     /// What was found of the blocks of code (their highlights, their
     /// `.editorconfig`), kept from one view to the next.
@@ -338,6 +351,12 @@ pub struct Editor {
     /// the host opens it with the program the system has for it
     /// (`files::open_externally`).
     pub open_file: Option<PathBuf>,
+    /// The directory listed, when it is one.
+    listing: Option<Box<Listing>>,
+    /// Hidden entries show in directories listed.
+    show_hidden: bool,
+    /// Entries being copied, moved or deleted, apart from the window.
+    job: Option<directory::Job>,
 }
 
 /// What word motions cross between two places at the same spot.
@@ -398,6 +417,9 @@ impl Editor {
             holes: vec![],
             opened,
             open_file: None,
+            listing: None,
+            show_hidden: false,
+            job: None,
         };
         e.saved = e.content();
         // No cursor until one is placed (a click, a key); but an empty
@@ -406,7 +428,7 @@ impl Editor {
         let empty = match opened {
             Opened::Document => e.doc.text.text.is_empty() && e.doc.text.marks.is_empty(),
             Opened::Text(_) => e.doc.text.text.is_empty(),
-            Opened::Image => false,
+            Opened::Image | Opened::Directory => false,
         };
         if empty {
             e.selections = vec![Selection::caret(Pos::Text(At::default()))];
@@ -421,9 +443,9 @@ impl Editor {
     }
 
     /// Opens a file as what it holds (see `files::Kind`): a document, a
-    /// file of text (one block of code) or a picture. A document or a file
-    /// of text that does not exist yet is a new, empty one. A directory, or
-    /// a file of anything else, is not opened.
+    /// file of text (one block of code), a picture or a directory (listed).
+    /// A document or a file of text that does not exist yet is a new,
+    /// empty one. A file of anything else is not opened.
     pub fn open_or_new(path: &Path) -> Result<Editor, String> {
         let name = Some(path.to_path_buf());
         match files::kind(path) {
@@ -440,7 +462,7 @@ impl Editor {
             Kind::Text => Editor::open_text(path),
             Kind::Image if files::exists(path) => Ok(Editor::opened_as(Document::default(), name, Opened::Image)),
             Kind::Image => Err("no such picture".into()),
-            Kind::Directory => Err("it is a directory".into()),
+            Kind::Directory => Ok(Editor::open_directory_at(path)),
             Kind::Other => Err("it is neither text nor a picture".into()),
         }
     }
@@ -506,6 +528,9 @@ impl Editor {
     /// The directory of the document, where the names of its links are
     /// found (`~/sw`, for a document without a file).
     pub fn base_dir(&self) -> PathBuf {
+        if let Some(l) = &self.listing {
+            return l.dir.clone();
+        }
         self.name.as_deref().and_then(files::dir_of).unwrap_or_else(docs::docs_dir)
     }
 
@@ -613,9 +638,10 @@ impl Editor {
         self.view.locate(p)
     }
 
-    /// The document's name, as links name it.
+    /// The document's name, as links name it (a directory's, with a `/`).
     pub fn short_name(&self) -> String {
-        self.name.as_deref().map_or("(no file)".into(), docs::short_name)
+        let name = self.name.as_deref().map_or("(no file)".into(), docs::short_name);
+        if self.listing.is_some() && !name.ends_with('/') { format!("{name}/") } else { name }
     }
 
     /// How many documents were visited to reach this one.
@@ -911,6 +937,10 @@ impl Editor {
         {
             return applied;
         }
+        // In a directory listed, keys go through its entries.
+        if let Some(applied) = self.directory_action(action, layout) {
+            return applied;
+        }
         // A document tagged read_only is not edited, but to untag it.
         if action.changes_document() && self.doc.read_only() && !matches!(action, Action::Tag(t) if t.trim() == tags::READ_ONLY) {
             self.status = format!("the document is read-only (untag it {} to edit it)", tags::READ_ONLY);
@@ -992,17 +1022,27 @@ impl Editor {
                     PromptKind::DeleteDocument if text == "yes" => Action::DeleteDocument,
                     PromptKind::DeleteDocument => {
                         self.status = "not deleted".into();
-                        return false;
+                        return true;
+                    }
+                    PromptKind::NewDirectory => Action::NewDirectory(text),
+                    PromptKind::NewFile => Action::NewFile(text),
+                    PromptKind::DeleteFiles if text == "yes" => Action::DeleteFiles,
+                    PromptKind::DeleteFiles => {
+                        self.status = "not deleted".into();
+                        return true;
                     }
                     PromptKind::Command => match crate::keys::command(&text) {
                         Some(a) => a,
                         None => {
                             self.status = format!("no command {}", text.trim());
-                            return false;
+                            return true;
                         }
                     },
                 };
-                return self.exec(&a, layout);
+                // The line asked for is answered, whatever comes of it: the
+                // key answering it does nothing else.
+                self.exec(&a, layout);
+                return true;
             }
             Action::Cancel => return self.prompt.take().is_some(),
             Action::NewDocument => self.visit(&docs::anonymous_name()),
@@ -1129,6 +1169,19 @@ impl Editor {
             Action::Wrap(name) => return self.wrap(name),
             Action::NextHole | Action::PrevHole => return self.goto_hole(*action == Action::NextHole),
             Action::JoinSyllables => return self.join_syllables(),
+            Action::OpenDirectory => return self.open_directory(layout),
+            Action::CopyPath => return self.copy_path(),
+            // Only in a directory listed, which takes them first (see
+            // `directory_action`).
+            Action::OpenEntry
+            | Action::OpenInWindow
+            | Action::ToggleEntry(_)
+            | Action::OpenWithSystem
+            | Action::ToggleHidden
+            | Action::NewDirectory(_)
+            | Action::NewFile(_)
+            | Action::Trash
+            | Action::DeleteFiles => return false,
         }
         true
     }
@@ -1414,17 +1467,13 @@ impl Editor {
 
     // -------------------------------------------------------------- host
 
-    /// Enters another document, file of text or picture (a document or a
-    /// file of text that does not exist yet is a new, empty one); this one
-    /// is kept as it is until `return()`. A directory is not entered, and a
-    /// file of anything else is opened by the host, with the program the
-    /// system has for it (see `open_file`).
+    /// Enters another document, file of text, picture or directory
+    /// (listed; a document or a file of text that does not exist yet is a
+    /// new, empty one); this one is kept as it is until `return()`. A file
+    /// of anything else is opened by the host, with the program the system
+    /// has for it (see `open_file`).
     fn visit(&mut self, path: &Path) {
         match files::kind(path) {
-            Kind::Directory => {
-                self.status = format!("{} is a directory", docs::short_name(path));
-                return;
-            }
             Kind::Other => {
                 self.status = format!("opened {} with xdg-open", docs::short_name(path));
                 self.open_file = Some(path.to_path_buf());
@@ -1446,18 +1495,19 @@ impl Editor {
     fn enter(&mut self, child: Editor) {
         // The edits of the action that visits stay with this document.
         self.close_group();
-        let clipboard = self.clipboard.clone();
+        let carried = self.carried();
         let parent = std::mem::replace(self, child);
         self.parent = Some(Box::new(parent));
-        self.clipboard = clipboard;
+        self.carry(carried);
     }
 
     /// Replaces this editor by another one (the document it was visited
-    /// from, another one), which goes on with the clipboard.
+    /// from, another one), which goes on with the clipboard (and what else
+    /// goes on: see `directory::Carried`).
     fn replace_by(&mut self, next: Editor) {
-        let clipboard = std::mem::take(&mut self.clipboard);
+        let carried = self.carried();
         *self = next;
-        self.clipboard = clipboard;
+        self.carry(carried);
     }
 
     /// Whether `path` names the document being edited.
@@ -1476,8 +1526,8 @@ impl Editor {
                 if self.depth() == depth {
                     return false;
                 }
-                // A picture has no places.
-                if self.image().is_some() {
+                // A picture, a directory have no places.
+                if self.image().is_some() || self.listing.is_some() {
                     return true;
                 }
             }
@@ -1550,7 +1600,12 @@ impl Editor {
             PromptKind::Wrap => self.templates_here().iter().map(|t| (t.name.to_string(), t.doc.to_string())).collect(),
             _ => named.into_iter().filter_map(|(n, t)| Some((n, t?))).collect(),
         };
-        self.prompt = Some(Prompt { kind, text: String::new(), cursor: 0, matches: vec![], selected: None, names, titles });
+        // Renaming an entry of a directory starts from its name.
+        let (text, cursor) = match kind {
+            PromptKind::Rename => self.rename_start().unwrap_or_default(),
+            _ => Default::default(),
+        };
+        self.prompt = Some(Prompt { kind, text, cursor, matches: vec![], selected: None, names, titles });
         self.complete();
     }
 
@@ -1605,15 +1660,15 @@ impl Editor {
             // The directory it was exported to.
             PromptKind::Export => self.doc.meta(site::DIR).map(str::to_string).into_iter().collect(),
             // No first: chosen until another answer is.
-            PromptKind::DeleteDocument => vec!["no".into(), "yes".into()],
+            PromptKind::DeleteDocument | PromptKind::DeleteFiles => vec!["no".into(), "yes".into()],
             PromptKind::Tag => self.tag_candidates().into_iter().map(|(t, _)| t).collect(),
             PromptKind::Wrap => self.template_names(),
-            PromptKind::Rename | PromptKind::Anchor => vec![],
+            PromptKind::Rename | PromptKind::Anchor | PromptKind::NewDirectory | PromptKind::NewFile => vec![],
         }
     }
 
     /// Matches the prompt's text again: the best match is selected, unless
-    /// the text typed is the answer (see `PromptKind::chooses_best`).
+    /// the text typed is the answer (see `Prompt::chooses_best`).
     ///
     /// A path typed (see `Prompt::path_typed`) is completed a directory at
     /// a time: the entries of the directory it names so far are offered
@@ -1640,7 +1695,7 @@ impl Editor {
             }
         }
         let p = self.prompt.as_mut().unwrap();
-        p.selected = (!matches.is_empty() && (p.kind.chooses_best() || (p.text.is_empty() && offered))).then_some(0);
+        p.selected = (!matches.is_empty() && (p.chooses_best() || (p.text.is_empty() && offered))).then_some(0);
         p.matches = matches;
     }
 
@@ -1993,17 +2048,32 @@ impl Editor {
     }
 
     /// Why an action is not done on what the editor holds when it is not a
-    /// document (`None`: it is done): a picture is only shown, and a file
-    /// of text is only its code: no markup, no metadata, no blocks but its
-    /// own.
+    /// document (`None`: it is done): a picture is only shown, a file of
+    /// text is only its code (no markup, no metadata, no blocks but its
+    /// own), and a directory is not edited (what it takes is taken first:
+    /// see `directory_action`). What is done in a directory listed is done
+    /// nowhere else.
     pub(crate) fn refused(&self, action: &Action) -> Option<&'static str> {
         use Action::*;
+        let listing_only = matches!(action, OpenEntry | OpenInWindow | ToggleEntry(_) | OpenWithSystem | ToggleHidden | NewDirectory(_) | NewFile(_) | Trash | DeleteFiles)
+            || matches!(action, Prompt(PromptKind::NewDirectory | PromptKind::NewFile | PromptKind::DeleteFiles));
+        if listing_only && self.opened != Opened::Directory {
+            return Some("only in a directory listed");
+        }
         let not_a_document = matches!(
             action,
             ToggleSource | Rename(_) | DeleteDocument | Tangle | RunBlock(_) | RunIn(_) | Export(_) | ToggleTangleOnSave | Tag(_)
         ) || matches!(action, Prompt(k) if !matches!(k, PromptKind::Open | PromptKind::Command | PromptKind::Wrap));
         match self.opened {
             Opened::Document => None,
+            Opened::Directory => {
+                let asks = matches!(
+                    action,
+                    Prompt(PromptKind::Open | PromptKind::Command | PromptKind::Rename | PromptKind::NewDirectory | PromptKind::NewFile | PromptKind::DeleteFiles)
+                );
+                let edits = action.changes_document() || not_a_document || matches!(action, Save | LinkHere | Prompt(_));
+                (edits && !asks).then_some("a directory is not edited, its entries are")
+            }
             Opened::Image => {
                 let edits = action.changes_document() || not_a_document || matches!(action, Save | LinkHere | Prompt(PromptKind::Wrap));
                 edits.then_some("a picture is only shown, not edited")

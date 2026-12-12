@@ -1320,7 +1320,7 @@ fn right_clicks_outside_the_text_or_in_its_markup() {
     assert_eq!(
         menu(&e),
         [
-            vec!["New Document", "Open…", "Rename…", "Save"],
+            vec!["New Document", "Open…", "Open Directory", "Rename…", "Save"],
             vec!["Tag Document…", "Tangle", "Export HTML…"],
             vec!["Show Outline and Backlinks", "Edit Markup"],
         ]

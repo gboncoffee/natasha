@@ -60,6 +60,34 @@ pub fn syntax(h: Highlight) -> Color32 {
     }
 }
 
+/// The 16 colors of a terminal, as the palette has them: black, red,
+/// green, yellow, blue, magenta, cyan and white, then their bright ones.
+const ANSI: [Color32; 16] = [
+    BACKGROUND, RED, GREEN, YELLOW, BLUE, PURPLE, AQUA, FOREGROUND,
+    COMMENT, RED, GREEN, YELLOW, BLUE, PURPLE, AQUA, Color32::WHITE,
+];
+
+/// A color of a terminal (as `ls --color` gives the names of files): its
+/// 16 colors as the palette has them, the others of xterm's 256 as xterm
+/// has them (a cube of 6 × 6 × 6, then grays).
+pub fn term(c: sw_doc::lscolors::Color) -> Color32 {
+    use sw_doc::lscolors::Color::*;
+    match c {
+        Ansi(n) | Indexed(n) if n < 16 => ANSI[n as usize],
+        Ansi(_) => FOREGROUND,
+        Indexed(n) if n < 232 => {
+            let level = |k: u8| if k == 0 { 0 } else { 55 + 40 * k };
+            let n = n - 16;
+            Color32::from_rgb(level(n / 36), level(n / 6 % 6), level(n % 6))
+        }
+        Indexed(n) => {
+            let gray = 8 + 10 * (n - 232);
+            Color32::from_rgb(gray, gray, gray)
+        }
+        Rgb(r, g, b) => Color32::from_rgb(r, g, b),
+    }
+}
+
 /// Installs the color scheme and the spacing of the window's parts.
 pub fn install(ctx: &egui::Context) {
     ctx.set_theme(Theme::Dark);

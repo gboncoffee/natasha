@@ -19,6 +19,7 @@ use eframe::egui::{self, Align2, CentralPanel, Color32, Event, Panel, Rect, Scro
 use sw_editor::keys::key_event_name;
 use sw_doc::files::Stamp;
 use sw_doc::index::Index;
+use sw_doc::lscolors::{Colors, Sgr};
 use sw_doc::{docs, semantics, tangle};
 use sw_editor::{Action, BlockKind, Editor, Layout, Markup, Pos, View};
 use sw_text::{Align, FamilyId, FontStyle, FontSystem, Span, SpanStyle, TextLayout};
@@ -108,6 +109,12 @@ struct Window {
     /// How far the wheel turned over the prompt's box, in matches, not yet
     /// a whole one.
     wheel: f32,
+    /// The colors of the names of files, as `ls --color` gives them.
+    colors: Colors,
+    /// The line of the cursor of the directory listed, as last shown, and
+    /// where its lines are to scroll to, so that it shows once it moved.
+    listing_row: Option<usize>,
+    listing_scroll: Option<f32>,
 }
 
 /// The window's title: the program's name and the document's.
@@ -191,6 +198,31 @@ fn run_triangle(center: egui::Pos2, color: Color32) -> Shape {
     let h = RUN_TRIANGLE / 2.0;
     let points = vec![center + Vec2::new(-h * 0.8, -h), center + Vec2::new(h, 0.0), center + Vec2::new(-h * 0.8, h)];
     Shape::convex_polygon(points, color, Stroke::NONE)
+}
+
+/// Height of a line of a directory listed, and how far the entries of a
+/// directory opened in it are set in.
+const ROW_HEIGHT: f32 = 22.0;
+const DEPTH_INDENT: f32 = 16.0;
+
+/// Widest a directory listed shows.
+const LISTING_WIDTH: f32 = 1000.0;
+
+/// Size of the names of entries, and of what is said of them on their
+/// right (in columns, this far apart).
+const NAME_POINTS: f32 = 12.0;
+const INFO_POINTS: f32 = 10.5;
+const COLUMN_GAP: f32 = 18.0;
+
+/// The look of the name of a file as `ls --color` colors it (`reverse`:
+/// its colors swapped).
+fn ls_look(sgr: Sgr) -> Look {
+    let mut fg = sgr.fg.map_or(palette::FOREGROUND, theme::term);
+    let mut bg = sgr.bg.map(theme::term);
+    if sgr.reverse {
+        (fg, bg) = (bg.unwrap_or(palette::BACKGROUND), Some(fg));
+    }
+    Look { background: bg, bold: sgr.bold, italic: sgr.italic, underline: sgr.underline, strike: sgr.strike, ..Look::new(fg).points(NAME_POINTS) }
 }
 
 /// How many matches of the line asked for show at once.
@@ -1079,6 +1111,9 @@ impl Window {
             menu: None,
             menus: 0,
             wheel: 0.0,
+            colors: Colors::from_env(),
+            listing_row: None,
+            listing_scroll: None,
         }
     }
 
@@ -1111,8 +1146,9 @@ impl Window {
     }
 }
 
-/// The program's windows: the first one, and one for the output of each
-/// block of shell run (see `sw_doc::shell`), each a viewport of its own.
+/// The program's windows: the first one, and one for each document opened
+/// in a window of its own (an entry of a directory clicked, the output of
+/// a block of shell run: see `Editor::windows`), each a viewport of its own.
 struct App {
     main: Window,
     others: Vec<(egui::ViewportId, Window)>,
@@ -1120,8 +1156,8 @@ struct App {
     opened: u64,
 }
 
-/// The size a window of the output of a block of shell opens at.
-const OUTPUT_WINDOW: [f32; 2] = [820.0, 600.0];
+/// The size a window of its own opens at.
+const OTHER_WINDOW: [f32; 2] = [820.0, 600.0];
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -1141,7 +1177,7 @@ impl App {
         self.main.frame(ui);
         let mut opened: Vec<Editor> = self.main.editor.windows.drain(..).collect();
         for (id, w) in &mut self.others {
-            let builder = egui::ViewportBuilder::default().with_title(&w.title).with_inner_size(OUTPUT_WINDOW);
+            let builder = egui::ViewportBuilder::default().with_title(&w.title).with_inner_size(OTHER_WINDOW);
             let closed = ctx.show_viewport_immediate(*id, builder, |ui, _| {
                 w.frame(ui);
                 ui.ctx().input(|i| i.viewport().close_requested())
@@ -1152,8 +1188,8 @@ impl App {
             }
             opened.extend(w.editor.windows.drain(..));
         }
-        // Closed, its document goes, and the block of shell writing to it
-        // ends.
+        // Closed, its document goes (unsaved changes too, as back from it),
+        // and a block of shell writing to it ends.
         self.others.retain(|(_, w)| !w.editor.quit);
         for editor in opened {
             match FontSystem::new(theme::SANS, theme::MONO) {
@@ -1161,12 +1197,13 @@ impl App {
                     self.opened += 1;
                     // Read once its panel shows.
                     let index = Index::docs_unread(None);
-                    self.others.push((egui::ViewportId::from_hash_of(("output", self.opened)), Window::new(editor, fonts, index)));
+                    self.others.push((egui::ViewportId::from_hash_of(("window", self.opened)), Window::new(editor, fonts, index)));
                 }
                 Err(e) => self.main.editor.status = format!("cannot open a window: {e}"),
             }
         }
-        // Blocks of shell running: what they print shows as they print it.
+        // Blocks of shell running, entries being copied: what they do shows
+        // as they do it.
         if self.main.editor.running() || self.others.iter().any(|(_, w)| w.editor.running()) {
             ctx.request_repaint_after_for(Duration::from_millis(100), egui::ViewportId::ROOT);
         }
@@ -1193,6 +1230,29 @@ impl Window {
                 if let Some(path) = self.editor.image() {
                     if let Some([w, h]) = self.pictures.get(path).filter(|p| p.texture.is_some()).map(|p| p.pixels) {
                         label(ui, &format!("{w} \u{00D7} {h} pixels"), palette::COMMENT);
+                    }
+                    if !self.editor.status.is_empty() {
+                        label(ui, &self.editor.status, palette::AQUA);
+                    }
+                    return;
+                }
+                // A directory: how many entries it shows, and are selected.
+                if let Some(l) = self.editor.listing() {
+                    let count = l.count();
+                    let mut said = vec![if count == 1 { "1 entry".to_string() } else { format!("{count} entries") }];
+                    if l.selected_count() > 0 {
+                        said.push(format!("{} selected", l.selected_count()));
+                    }
+                    if l.hidden {
+                        said.push("hidden entries shown".into());
+                    }
+                    label(ui, &said.join(" · "), palette::COMMENT);
+                    let depth = self.editor.depth();
+                    if depth > 0 {
+                        label(ui, &format!("(visited, {depth} to return to)"), palette::COMMENT);
+                    }
+                    if let Some(e) = &l.error {
+                        label(ui, e, palette::RED);
                     }
                     if !self.editor.status.is_empty() {
                         label(ui, &self.editor.status, palette::AQUA);
@@ -1243,6 +1303,10 @@ impl Window {
         CentralPanel::default().frame(frame).show(ui, |ui| {
             if let Some(path) = self.editor.image().map(Path::to_path_buf) {
                 self.picture_shown(ui, &path);
+                return;
+            }
+            if self.editor.listing().is_some() {
+                self.listing_shown(ui);
                 return;
             }
             ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
@@ -1301,6 +1365,127 @@ impl Window {
             }
         }
         // Its file may change: it is read again.
+        ui.ctx().request_repaint_after(Duration::from_secs(2));
+    }
+
+    /// A directory listed (see `Editor::listing`): its lines one under the
+    /// other, in a column in the middle of the window. On each, set in as
+    /// deep as it is, the button showing the entries of a directory under
+    /// it; its name, colored as `ls --color` colors it, with what `ls -F`
+    /// puts after it (a link: where it points, as `ls -l` writes it); and,
+    /// on the right, its permissions, its size and when it changed, each
+    /// in a column. A click on a line opens its entry (see
+    /// `Editor::pointer_row`), one on its button shows its entries or hides
+    /// them, one on no line is outside of them.
+    fn listing_shown(&mut self, ui: &mut egui::Ui) {
+        let ppp = ui.ctx().pixels_per_point();
+        let modifiers = ui.input(|i| i.modifiers);
+        let advance = self.mono_advance(INFO_POINTS, ppp) / ppp;
+        let room = ui.max_rect();
+        // Clicks on no line (the lines are over it).
+        let outside = ui.interact(room, ui.scope_id().with("listing-outside"), Sense::click());
+        let Some(listing) = self.editor.listing() else { return };
+        let n = listing.rows.len();
+        let cursor = listing.cursor_row();
+        // Each column as wide as its widest text.
+        let infos: Vec<[String; 3]> = listing.rows.iter().map(|r| [r.entry.permissions(), r.entry.size_text(), r.entry.modified_text()]).collect();
+        let widths: [f32; 3] = std::array::from_fn(|k| infos.iter().map(|i| i[k].chars().count()).max().unwrap_or(0) as f32 * advance);
+        let info_width: f32 = widths.iter().sum::<f32>() + 2.0 * COLUMN_GAP;
+        let note = match &listing.error {
+            Some(e) => Some((e.clone(), palette::RED)),
+            None if listing.count() == 0 => Some(("empty directory".to_string(), palette::COMMENT)),
+            None => None,
+        };
+        let (mut clicked, mut toggled) = (None, None);
+        let (text, colors) = (&mut self.text, &self.colors);
+        let mut area = ScrollArea::vertical().auto_shrink([false; 2]).id_salt("listing");
+        if let Some(y) = self.listing_scroll.take() {
+            area = area.vertical_scroll_offset(y);
+        }
+        let shown = area.show_rows(ui, ROW_HEIGHT, n, |ui, range| {
+            for i in range {
+                let row = &listing.rows[i];
+                let (rect, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_HEIGHT), Sense::click());
+                let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+                let line = Rect::from_center_size(rect.center(), Vec2::new(rect.width().min(LISTING_WIDTH), ROW_HEIGHT));
+                let painter = ui.painter();
+                if row.selected {
+                    painter.rect_filled(line, 3.0, palette::SELECTION);
+                } else if response.hovered() {
+                    painter.rect_filled(line, 3.0, palette::CURRENT_LINE);
+                }
+                if cursor == Some(i) {
+                    painter.rect_stroke(line, 3.0, Stroke::new(1.0, palette::COMMENT), egui::StrokeKind::Inside);
+                }
+                let x = line.min.x + 6.0 + row.depth as f32 * DEPTH_INDENT;
+                // The button of a directory.
+                if let Some(open) = row.expanded {
+                    let button = Rect::from_center_size(pos2(x + FOLD_BUTTON / 2.0, line.center().y), Vec2::splat(FOLD_BUTTON));
+                    let r = ui.interact(button, ui.scope_id().with(("toggle", i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                    let color = if r.hovered() { palette::FOREGROUND } else { palette::COMMENT };
+                    ui.painter().add(fold_triangle(button.center(), !open, color));
+                    if r.clicked() {
+                        toggled = Some(i);
+                    }
+                }
+                // What is said of it, each column's text on its right.
+                let look = Look::new(palette::COMMENT).mono().points(INFO_POINTS);
+                let mut right = line.max.x - 8.0;
+                for k in (0..3).rev() {
+                    text.paint_at(ui.painter(), pos2(right, line.center().y), Align2::RIGHT_CENTER, &[(&infos[i][k], look)]);
+                    right -= widths[k] + COLUMN_GAP;
+                }
+                // Its name, cut before them.
+                let name_x = x + FOLD_BUTTON + 4.0;
+                let end = (line.max.x - 8.0 - info_width - COLUMN_GAP).max(name_x);
+                let clip = Rect::from_min_max(pos2(name_x, line.min.y), pos2(end, line.max.y));
+                let plain = Look::new(palette::FOREGROUND).points(NAME_POINTS);
+                let e = &row.entry;
+                let mut spans: Vec<(&str, Look)> = vec![(&e.name, ls_look(colors.name(e))), (e.suffix(), plain)];
+                if let Some(link) = &e.link {
+                    spans.extend([(" -> ", plain), (link.target.as_str(), ls_look(colors.target(e))), (e.target_suffix(), plain)]);
+                }
+                text.paint_at(&ui.painter().with_clip_rect(clip), pos2(name_x, line.center().y), Align2::LEFT_CENTER, &spans);
+                if let Some((name, count)) = click_of(&response, modifiers) {
+                    clicked = Some((name, count, i, response.interact_pointer_pos()));
+                }
+            }
+        });
+        if let Some((note, color)) = note {
+            let at = pos2(room.center().x, room.min.y + n as f32 * ROW_HEIGHT + 24.0);
+            self.text.paint_at(ui.painter(), at, Align2::CENTER_TOP, &[(&note, Look::new(color).points(NAME_POINTS))]);
+        }
+        // Once the cursor moved, its line shows.
+        if cursor != self.listing_row {
+            if let Some(c) = cursor {
+                let (top, height, at) = (c as f32 * ROW_HEIGHT, shown.inner_rect.height(), shown.state.clamped_offset().y);
+                if top < at {
+                    self.listing_scroll = Some(top);
+                } else if top + ROW_HEIGHT > at + height {
+                    self.listing_scroll = Some(top + ROW_HEIGHT - height);
+                }
+                ui.ctx().request_repaint();
+            }
+            self.listing_row = cursor;
+        }
+        let layout = GuiLayout { layouts: &[] };
+        let mut menu_at = None;
+        if let Some(i) = toggled {
+            self.editor.pointer_toggle(i, &layout);
+        } else if let Some((name, count, i, at)) = clicked {
+            menu_at = at;
+            self.editor.pointer_row(&name, count, i, &layout);
+        } else if let Some((name, count)) = click_of(&outside, modifiers) {
+            menu_at = outside.interact_pointer_pos();
+            self.editor.pointer_outside(&name, count, &layout);
+        }
+        if let Some(menu) = self.editor.menu.take()
+            && let Some(at) = menu_at.or_else(|| ui.ctx().pointer_latest_pos())
+        {
+            self.menu = Some((at, menu));
+            self.menus += 1;
+        }
+        // What it holds changes: it is read again (see `Editor::poll`).
         ui.ctx().request_repaint_after(Duration::from_secs(2));
     }
 
@@ -1571,6 +1756,68 @@ mod tests {
         h.right_click(pos2(450.0, 380.0));
         let labels = h.labels();
         assert!(labels.contains(&"Open…") && !labels.contains(&"Save"), "{labels:?}");
+    }
+
+    #[test]
+    fn names_take_the_colors_of_ls() {
+        use sw_doc::lscolors::Color;
+        assert_eq!(theme::term(Color::Ansi(4)), palette::BLUE);
+        assert_eq!(theme::term(Color::Ansi(8)), palette::COMMENT);
+        assert_eq!(theme::term(Color::Indexed(196)), Color32::from_rgb(255, 0, 0));
+        assert_eq!(theme::term(Color::Indexed(232)), Color32::from_rgb(8, 8, 8));
+        assert_eq!(theme::term(Color::Rgb(1, 2, 3)), Color32::from_rgb(1, 2, 3));
+        let dir = ls_look(Sgr::parse("01;34"));
+        assert_eq!((dir.color, dir.bold, dir.background), (palette::BLUE, true, None));
+        let open = ls_look(Sgr::parse("30;42"));
+        assert_eq!((open.color, open.background), (palette::BACKGROUND, Some(palette::GREEN)));
+        let reversed = ls_look(Sgr::parse("07;31"));
+        assert_eq!((reversed.color, reversed.background), (palette::BACKGROUND, Some(palette::RED)));
+    }
+
+    #[test]
+    fn directories_listed_show_their_entries_and_open_them() {
+        use egui::PointerButton::Primary;
+        let dir = std::env::temp_dir().join(format!("sw-gui-listing-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("sub/inner.txt"), "inner").unwrap();
+        std::fs::write(dir.join("notes.txt"), "hello").unwrap();
+        let mut h = Headless::of(Editor::open_or_new(&dir).unwrap());
+        h.frame(vec![]);
+        let cursor = |h: &Headless| {
+            let l = h.app.editor.listing()?;
+            l.cursor_row().map(|i| l.rows[i].entry.name.clone())
+        };
+        let rows = |h: &Headless| h.app.editor.listing().unwrap().rows.iter().map(|r| format!("{}{}", " ".repeat(r.depth), r.entry.name)).collect::<Vec<_>>();
+        // Where each line is: a right click on it puts the cursor there.
+        let mut at: HashMap<String, Vec<f32>> = HashMap::new();
+        for k in 0..60 {
+            let y = 20.0 + 3.0 * k as f32;
+            h.right_click(pos2(450.0, y));
+            h.app.menu = None;
+            if let Some(name) = cursor(&h) {
+                at.entry(name).or_default().push(y);
+            }
+        }
+        let middle = |name: &str| at.get(name).map(|ys| (ys[0] + ys[ys.len() - 1]) / 2.0).unwrap_or_else(|| panic!("no line {name}: {at:?}"));
+        let (sub, notes) = (middle("sub"), middle("notes.txt"));
+        assert!(middle("..") < sub && sub < notes);
+        assert!((notes - sub - ROW_HEIGHT).abs() < 4.0, "{at:?}");
+        // On the left of its name, its button shows its entries under it.
+        let button = (0..12).map(|k| pos2(16.0 + 2.0 * k as f32, sub)).find(|&p| {
+            h.click(p, Primary);
+            rows(&h).len() == 4 || h.app.editor.listing().is_some_and(|l| l.dir != dir)
+        });
+        assert!(button.is_some() && h.app.editor.listing().unwrap().dir == dir, "no button showing its entries");
+        assert_eq!(rows(&h), ["..", "sub", " inner.txt", "notes.txt"]);
+        // A click on a line opens its entry as Ctrl+O would, in a window of
+        // its own; the directory stays in this one.
+        h.click(pos2(450.0, notes + ROW_HEIGHT), Primary);
+        assert_eq!(h.app.editor.windows.len(), 1, "{}", h.app.editor.status);
+        let window = &h.app.editor.windows[0];
+        assert!(window.is_text_file() && window.doc.text.text == "hello");
+        assert_eq!(h.app.editor.listing().map(|l| l.dir.clone()), Some(dir.clone()));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

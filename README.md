@@ -177,13 +177,15 @@ opened and written. They are named by their paths (`~/src/calc/index.sw`,
   * a **picture** (PNG, JPEG, GIF, WebP, BMP) is shown in the window, as
     large as it is, at most as large as the window, and not edited; the
     status bar says its size;
-  * a directory is not opened;
+  * a **directory** is listed, an entry a line, as a file manager lists
+    it (see [Directories](#directories));
   * anything else (a PDF, a video) is opened by the program the system
     has for it, `xdg-open`, apart from the window: forked twice, it is
     neither waited for nor kept.
 
-  `Alt+Left` comes back from them as from a document; a file of text or a
-  picture is not renamed, deleted, tangled nor exported.
+  `Alt+Left` comes back from them as from a document; a file of text, a
+  picture or a directory is not renamed, deleted, tangled nor exported as
+  a document is.
 * `Ctrl+R` asks for a **name**: `ideas` makes the document `~/sw/ideas.sw`
   (saved there, its old file in `~/sw` removed). A name that is taken is
   refused, and `first` keeps its name. A path names a document anywhere
@@ -219,7 +221,8 @@ directory it has, `~`) is chosen only while nothing is typed, so that
 typing `~` answers `~`, though `~/sw` is offered; `Down` chooses the first
 match and `Tab` completes the line to it. Asked for something to choose
 among (a document, a target, a command, a language, a tag), the best match
-is chosen as the line is typed.
+is chosen as the line is typed, but for a path (`/`, `~`, `./`, `../`),
+which answers as typed too: `Ctrl+O`, `~/src/`, `Enter` lists `~/src`.
 
 A **path** is completed a directory at a time: asked for one, or, to open,
 rename or link to, as one is typed (`/`, `~`, `./`, `../`), what is
@@ -304,6 +307,74 @@ An image is made as a link is: `make-image` (Format, Make Image…) asks
 document, a directory at a time (see the paths above), and makes the selected text an image of it, that text describing
 it; without a selection, it inserts the path as the text of an image of it.
 `\image`, then `Tab`, asks the same where it is typed.
+
+### Directories
+
+A directory opened (`Ctrl+O ~/src/`, a link to `./src`; `Ctrl+D`, the
+directory of the document, its file selected) is **listed**, as a file
+manager lists it, an entry a line: directories first, then the rest, each
+in the order of their names (capitals or not), and, first of all, `..`, the
+directory holding it. Hidden entries (`.git`, `.env`) show once asked for:
+`Ctrl+H` (View, Hidden Files), and so in the directories listed next, until
+asked again.
+
+On the left of a line is the name of its entry, as `ls -lF --color` writes
+it: colored as `$LS_COLORS` says (without it, as GNU's `dircolors` does by
+default), followed by what tells what it is (`/` a directory, `*` a file
+anyone can run, `|` a fifo, `=` a socket) and, a symbolic link, by where it
+points (`lib -> ../lib/`, what it points to colored as what it is). On the
+right, in columns: its permissions, in octal and as `ls -l` writes them
+(`0755 drwxr-xr-x`), its size as `ls -h` writes it (`4.0K`; a directory's,
+how many entries it has) and when it changed (`2026-12-11 14:30`). The
+listing is read again every two seconds, and once something is done in it.
+
+The button on the left of a directory's name shows its entries under it,
+set in (a tree, as in the side bar of an IDE), or hides them; so do `Tab`,
+and `Right` and `Left` (`Right` again goes to its first entry, `Left` on an
+entry to the directory holding it).
+
+* `Up` and `Down` go through the entries (`Home` and `End` to the first and
+  the last, `PageUp` and `PageDown` ten at a time), selecting the one the
+  cursor is on; with `Shift`, every one from where the selection started.
+  `Ctrl+A` selects them all and `Escape` keeps the cursor's. A letter goes
+  to the next entry starting with it.
+* `Enter` **opens** the entry of the cursor as `Ctrl+O` would: a
+  document, a file of text, a picture, the listing of a directory, or,
+  anything else, with `xdg-open`; `Alt+Left` comes back to the listing, as
+  it was. A click on an entry, or `Ctrl+Enter` (Directory, Open in New
+  Window), opens it so in a **window of its own**, the listing staying in
+  this one (`..` too: the directory holding it, listed in another window;
+  hidden entries shown there as here); `Alt+Left` from its first document
+  closes it, unsaved changes dropped. `Backspace` lists the directory
+  holding it (back to its listing, as it was, when it was visited from
+  it). `Ctrl`+click selects an entry too (or no longer), `Shift`+click
+  every one up to it, and a right click shows the menu of what can be done
+  with it (on no entry, with the directory).
+* `Ctrl+C` copies the entries selected and `Ctrl+X` cuts them; `Ctrl+V`
+  pastes them where they go: in the directory of the cursor, beside its
+  file, or, without a cursor, in the directory listed (its entries shown).
+  Copied, they are copied there whole (links as links; a name taken, as
+  `a copy.txt`), and can be pasted again; cut, they are moved there, once.
+  Their paths go to the clipboard too, and they are pasted, in any window,
+  while it still has them. Copying, moving and deleting run apart from the window, one at
+  a time; the status bar says how it went, and what was made is selected.
+* `Delete` moves the entries selected to the **trash**, freedesktop.org's,
+  where the desktop's file managers find them and put them back
+  (`~/.local/share/Trash`, or that of the device they are on);
+  `Shift+Delete` asks `Delete for good? (y/n)` and, answered yes, deletes
+  them for good.
+* `Ctrl+R` (or `F2`) renames the entry of the cursor, starting from its
+  name (the cursor before its extension); a name taken is refused.
+  `Ctrl+Shift+N` asks for the name of a new directory and `new-file`
+  (Directory, New File…) for that of a new file, made empty and opened;
+  both where pasting would put them.
+* `open-with-system` (Directory, Open with System) opens any entry with
+  `xdg-open`, and `copy-path` copies the paths of the entries selected (in
+  a document, that of its file).
+
+A directory is not edited: what edits a document (saving, undoing,
+formatting, tangling) is refused in it, and what is done in it is done
+nowhere else.
 
 ## Editing
 
@@ -612,7 +683,11 @@ after what it holds) only unfolds it, what it would join showing first.
 | `Ctrl+C` / `Ctrl+X` / `Ctrl+V` | copy / cut / paste |
 | `Ctrl+T` | start a new document |
 | `Ctrl+O` | open a document by name |
-| `Ctrl+R` | rename the document |
+| `Ctrl+R` / `F2` | rename the document (in a directory: the entry of the cursor) |
+| `Ctrl+D` | list the directory of the document (in a directory: the one holding it) |
+| `Ctrl+H` / `Ctrl+Shift+N` | in a directory: show or hide the hidden entries / make a new directory |
+| `Ctrl+Enter` | in a directory: open the entry in a new window (as a click does) |
+| `Delete` / `Shift+Delete` | in a directory: move the entries selected to the trash / delete them for good, once confirmed |
 | `Ctrl+Shift+L` | copy a link to the cursor's place |
 | `Ctrl+K` | make the selection a link |
 | `Ctrl+Space` | check or uncheck the checklist item |
@@ -628,8 +703,10 @@ a click beside the end of a line is at its end, one between two blocks on
 the nearest (it follows no link), one below the text at its end (after a
 block, when it ends with one), and one beside the column of the text leaves
 no cursor. A right click shows the menu of what it is on (see
-[Your documents](#your-documents)). Documents open without a cursor (an
-empty one can be typed into at once); a motion starts one.
+[Your documents](#your-documents)). In a directory listed, keys and clicks
+go through its entries (see [Directories](#directories)). Documents open
+without a cursor (an empty one can be typed into at once); a motion starts
+one.
 
 The keymap is `sw_editor::keys::binding`; key names are those of
 `sw_editor::keys::key_event_name` (a typed character is named by itself;
@@ -904,11 +981,11 @@ tagged `hidden` is in neither. Images are images in both, their texts their desc
 
 | Crate | Role |
 |---|---|
-| `sw-doc` | Documents: rich text (`text.rs`: a string with its formatting as ranges, places as offsets and depths among markers, edits that move places along), the markup format (`format.rs`, parsed and printed with round trip), what the text means (`semantics.rs`), what `.editorconfig` files say of a file (`editorconfig.rs`), what its lines hold and fold (`folds.rs`), the index of the documents known, those of `~/sw` and those linked to (`index.rs`), export to Markdown and HTML (`export.rs`) and of a document and those it links to as a website (`site.rs`), where documents live, how links name places and what paths typed go on to (`docs.rs`), what a file is and opening the others with the system's programs (`files.rs`), tangling blocks of code into files (`tangle.rs`) and running blocks of shell (`shell.rs`). |
-| `sw-editor` | Editing kernel independent of any GUI: the view (styled blocks plus the places of the cursor), multiple selections kept valid across edits, undo, the editing actions (`action.rs`), the keys and clicks that run them (`keys.rs`), the menu of a right click (`editor/menu.rs`), the blocks of shell running in the background (`editor/shell.rs`) and blocks of code edited as code, highlighted and indented (`editor/code.rs`). |
+| `sw-doc` | Documents: rich text (`text.rs`: a string with its formatting as ranges, places as offsets and depths among markers, edits that move places along), the markup format (`format.rs`, parsed and printed with round trip), what the text means (`semantics.rs`), what `.editorconfig` files say of a file (`editorconfig.rs`), what its lines hold and fold (`folds.rs`), the index of the documents known, those of `~/sw` and those linked to (`index.rs`), export to Markdown and HTML (`export.rs`) and of a document and those it links to as a website (`site.rs`), where documents live, how links name places and what paths typed go on to (`docs.rs`), what a file is, copying, moving and deleting files and opening the others with the system's programs (`files.rs`), directories as `ls -lF` lists them (`listing.rs`) with the colors of `ls --color` (`lscolors.rs`), the trash of freedesktop.org (`trash.rs`), tangling blocks of code into files (`tangle.rs`) and running blocks of shell (`shell.rs`). |
+| `sw-editor` | Editing kernel independent of any GUI: the view (styled blocks plus the places of the cursor), multiple selections kept valid across edits, undo, the editing actions (`action.rs`), the keys and clicks that run them (`keys.rs`), the menu of a right click (`editor/menu.rs`), the blocks of shell running in the background (`editor/shell.rs`), blocks of code edited as code, highlighted and indented (`editor/code.rs`), and directories listed, gone through and whose entries are copied, moved, renamed and deleted (`editor/directory.rs`). |
 | `sw-syntax` | Highlighting of code by tree-sitter: the grammars and queries of the languages known, by their names and the extensions of their files, and what each piece of a text in one of them is (a keyword, a string…), code of other languages inside it too. |
 | `sw-text` | The typographic stack, independent of any GUI: fontconfig (loaded at run time) matches fonts, finds a fallback font for every character the requested one lacks and dictates rendering options; HarfRust shapes; UAX #14 line breaking and grapheme clusters give lines and cursor positions; FreeType hints and rasterizes. |
-| `sw-gui` | The egui windows (the first one, and one for the output of each block of shell run, each a viewport of its own): turns key presses and clicks into key names, draws the view, the selections, the pictures of images and the panel of what the document means (all text laid out by `sw-text`, `text.rs`), shows a picture opened, opens the files of other kinds with `xdg-open`, and provides layout for vertical motion. |
+| `sw-gui` | The egui windows (the first one, and one for each document opened in a window of its own, an entry of a directory clicked or the output of a block of shell run, each a viewport of its own): turns key presses and clicks into key names, draws the view, the selections, the pictures of images and the panel of what the document means (all text laid out by `sw-text`, `text.rs`), shows a picture opened and a directory listed (its names in the colors of `ls`), opens the files of other kinds with `xdg-open`, and provides layout for vertical motion. |
 | `sw-cli` | `sw render`, `export`, `fmt`, `outline`, `tasks`, `links`, `backlinks`, `tangle` (a library the window's program runs when given arguments, and a program of its own). |
 
 ### Text rendering

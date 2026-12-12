@@ -87,9 +87,10 @@ fn documents_linked_to_from_first_are_known() {
         e.key(k, &NoLayout);
     }
     assert_eq!(e.name.as_deref(), Some(&*h.join("desk/other.sw")));
-    // Opened by the name offered, from anywhere.
+    // Opened by the name offered, from anywhere: a path typed, completed
+    // to it.
     let mut e = Editor::open_or_new(&h.join("sw/notes.sw")).unwrap();
-    for k in ["Ctrl+O", "~", "/", "p", "r", "o", "j", "/", "i", "n", "d", "Enter"] {
+    for k in ["Ctrl+O", "~", "/", "p", "r", "o", "j", "/", "i", "n", "d", "Tab", "Enter"] {
         e.key(k, &NoLayout);
     }
     assert_eq!(e.short_name(), "~/proj/index.sw");

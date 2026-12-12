@@ -360,8 +360,10 @@ fn paths_complete_one_directory_at_a_time() {
     let names = |e: &Editor| prompt(e).matches.iter().map(|m| m.text.clone()).collect::<Vec<_>>();
     keys(&mut e, &["Ctrl+O"]);
     typing(&mut e, "~/Pic");
-    // The best match is chosen, the name typed matched in it.
-    assert_eq!(prompt(&e).choice(), Some("~/Pictures/"));
+    // A path typed answers until a match is chosen; the best first, the
+    // name typed matched in it.
+    assert_eq!(prompt(&e).choice(), None);
+    assert_eq!(prompt(&e).matches[0].text, "~/Pictures/");
     assert_eq!(prompt(&e).matches[0].positions, [2, 3, 4]);
     assert!(!names(&e).iter().any(|n| n.contains(".secret")), "hidden: {:?}", names(&e));
     // Tab completes it, and what is in it is offered then, not what is
@@ -369,7 +371,12 @@ fn paths_complete_one_directory_at_a_time() {
     keys(&mut e, &["Tab"]);
     assert_eq!(prompt(&e).text, "~/Pictures/");
     assert_eq!(names(&e), ["~/Pictures/cat.png", "~/Pictures/deep/"]);
-    typing(&mut e, "ca");
+    // Enter then lists the directory typed.
+    assert_eq!(prompt(&e).choice(), None);
+    keys(&mut e, &["Enter"]);
+    assert_eq!(e.listing().map(|l| l.dir.clone()), Some(h.join("Pictures")));
+    keys(&mut e, &["Alt+Left", "Ctrl+O"]);
+    typing(&mut e, "~/Pictures/ca");
     keys(&mut e, &["Tab", "Enter"]);
     assert!(e.prompt.is_none());
     assert_eq!(e.image(), Some(&*h.join("Pictures/cat.png")));
@@ -493,10 +500,11 @@ fn other_files_are_opened_by_the_system() {
     assert_eq!(e.depth(), 0);
     assert_eq!(e.open_file.take().map(canon), Some(canon(pdf.clone())));
     assert_eq!(e.status, "opened ~/others/doc.pdf with xdg-open");
-    // A directory is not opened.
+    // A directory is listed (see `directories.rs`).
     e.run(&Action::OpenDocument("./others".into()), &NoLayout);
-    assert_eq!((e.depth(), e.open_file.is_none()), (0, true));
-    assert_eq!(e.status, "~/others is a directory");
+    assert_eq!((e.depth(), e.open_file.is_none()), (1, true));
+    assert_eq!(e.listing().unwrap().rows.iter().map(|r| r.entry.name.as_str()).collect::<Vec<_>>(), ["..", "doc.pdf"]);
+    keys(&mut e, &["Alt+Left"]);
     // A file of text not written yet is a new one, written when saved.
     e.run(&Action::OpenDocument("./others/new.txt".into()), &NoLayout);
     assert!(e.is_text_file() && e.doc.text.text.is_empty());
@@ -508,6 +516,7 @@ fn other_files_are_opened_by_the_system() {
 #[test]
 fn commands_are_run_by_name() {
     let mut e = first("x\n");
+    let body = e.doc.body();
     keys(&mut e, &["Alt+X"]);
     assert_eq!(e.prompt.as_ref().map(|p| p.question()), Some("Command: "));
     typing(&mut e, "tgpnl");
@@ -516,7 +525,7 @@ fn commands_are_run_by_name() {
     assert!(e.panel && e.prompt.is_none());
     // A command that asks for more asks it next.
     keys(&mut e, &["Alt+X"]);
-    typing(&mut e, "open");
+    typing(&mut e, "open-doc");
     keys(&mut e, &["Enter"]);
     assert_eq!(e.prompt.as_ref().map(|p| p.question()), Some("Open: "));
     keys(&mut e, &["Escape"]);
@@ -525,6 +534,8 @@ fn commands_are_run_by_name() {
     typing(&mut e, "zzz");
     keys(&mut e, &["Enter"]);
     assert_eq!(e.status, "no command zzz");
+    // Answered, Enter does nothing else (no line break).
+    assert_eq!(e.doc.body(), body);
 }
 
 #[test]
