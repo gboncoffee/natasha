@@ -1,0 +1,16 @@
+[Desktop Entry]
+Type=Application
+Name=The Software
+GenericName=Text Editor
+Comment=An editor of hypertext documents that understands what they say
+Keywords=editor;hypertext;notes;wiki;outline;tasks;markup;literate programming;
+# install.sh writes where `sw` was installed in Exec and TryExec.
+Exec=sw
+TryExec=sw
+Icon=sw
+Terminal=false
+Categories=Utility;TextEditor;
+# The window's Wayland app_id and X11 WM_CLASS (crates/sw-gui/src/desktop.rs),
+# so the desktop shows this entry's icon and groups its windows under it.
+StartupWMClass=sw
+StartupNotify=false

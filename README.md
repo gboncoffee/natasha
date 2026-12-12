@@ -16,7 +16,7 @@ what they print shown as they print it, in a window of its own
 ([Running blocks of shell](#running-blocks-of-shell)).
 
 ```bash
-./install.sh                                     # build and install it as ~/usr/bin/sw
+./install.sh                                     # build and install it in ~/usr: sw, its menu entry, its icon
 cargo run -p sw-gui                              # the editor, at ~/sw/first.sw
 cargo run -p sw-cli -- render examples/tour.sw   # the document as Markdown
 cargo run -p sw-cli -- outline examples/tour.sw  # what it means: its titles
@@ -955,9 +955,12 @@ Projects/
 ## Command line
 
 `sw` without arguments opens the window; with them, it runs a command
-(`install.sh` installs the window's program, `sw-gui`, as `sw`, in
-`~/usr/bin` or the directory given to it; `sw-cli` builds the commands
-alone, also as `sw`):
+(`install.sh` installs the window's program, `sw-gui`, as `sw`, in the
+`bin` of `~/usr` or of the prefix given to it, with its menu entry,
+[`data/sw.desktop`](data/sw.desktop), in `share/applications` and its icon
+in `share/icons/hicolor`, where the desktop finds them if it looks there
+(that `share` in `XDG_DATA_DIRS`, or its directories linked from
+`~/.local/share`); `sw-cli` builds the commands alone, also as `sw`):
 
 ```
 sw                             open the window, at ~/sw/first.sw

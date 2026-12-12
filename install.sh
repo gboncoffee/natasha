@@ -1,14 +1,52 @@
 #!/usr/bin/env bash
-# Builds The Software and installs it as `sw` in ~/usr/bin (or in the
-# directory given): without arguments it opens the window, with them it runs
-# a command (`sw export site index my-site`, see `sw help`).
+# Builds The Software and installs it under a prefix, ~/usr or the directory
+# given, where the desktop's standards put things: the program as `sw` in
+# <prefix>/bin (without arguments it opens the window, with them it runs a
+# command: `sw export site index my-site`, see `sw help`), its menu entry in
+# <prefix>/share/applications and its icon in <prefix>/share/icons/hicolor.
 set -euo pipefail
 
 cd "$(dirname "$0")"
-bindir="${1:-$HOME/usr/bin}"
+prefix="${1:-$HOME/usr}"
+bindir="$prefix/bin"
+datadir="$prefix/share"
 
 cargo build --release -p sw-gui
 mkdir -p "$bindir"
 # A new file, not the running one rewritten.
 install -m 755 target/release/sw-gui "$bindir/sw"
 echo "installed $bindir/sw"
+
+# The menu entry runs the program where it was installed, which may not be
+# in the desktop's PATH.
+mkdir -p "$datadir/applications"
+sed -e "s|^Exec=sw\$|Exec=\"$bindir/sw\"|" -e "s|^TryExec=sw\$|TryExec=$bindir/sw|" \
+    data/sw.desktop > "$datadir/applications/sw.desktop.new"
+chmod 644 "$datadir/applications/sw.desktop.new"
+mv "$datadir/applications/sw.desktop.new" "$datadir/applications/sw.desktop"
+echo "installed $datadir/applications/sw.desktop"
+
+for icon in data/icons/hicolor/*/apps/sw.png; do
+    install -D -m 644 "$icon" "$datadir/${icon#data/}"
+done
+# The theme's directory changed, so caches of it are stale (as the icon
+# theme specification has it); the one GTK keeps is rebuilt if there is one.
+touch "$datadir/icons/hicolor"
+if [[ -f "$datadir/icons/hicolor/icon-theme.cache" ]] && command -v gtk-update-icon-cache >/dev/null; then
+    gtk-update-icon-cache -q -t "$datadir/icons/hicolor" || true
+fi
+echo "installed $datadir/icons/hicolor/*/apps/sw.png"
+
+# The desktop looks for menu entries and icons in XDG_DATA_HOME and in the
+# directories of XDG_DATA_DIRS, nowhere else: in one of them, or in a
+# directory linked from one (~/.local/share/applications -> ~/usr/share/...).
+looked_in() {
+    local dir dirs
+    IFS=: read -ra dirs <<< "${XDG_DATA_HOME:-$HOME/.local/share}:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+    for dir in "${dirs[@]}"; do
+        [[ -n $dir && "$dir/$1" -ef "$datadir/$1" ]] && return 0
+    done
+    return 1
+}
+looked_in applications || echo "warning: the desktop does not look in $datadir/applications, so it will not find the menu entry" >&2
+looked_in icons || echo "warning: the desktop does not look in $datadir/icons, so it will not find the icon" >&2

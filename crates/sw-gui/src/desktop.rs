@@ -77,7 +77,9 @@ impl Program {
         let ctx = egui::Context::default();
         theme::install(&ctx);
         let size = if self.gpu.is_none() { FIRST_WINDOW } else { OTHER_WINDOW };
-        let builder = ViewportBuilder::default().with_title(window_title(&editor)).with_inner_size(size).with_app_id("The Software");
+        // The app_id names the menu entry (data/sw.desktop), so the desktop
+        // shows its icon and groups the windows under it.
+        let builder = ViewportBuilder::default().with_title(window_title(&editor)).with_inner_size(size).with_app_id("sw");
         let window = Arc::new(egui_winit::create_window(&ctx, event_loop, &builder).map_err(|e| e.to_string())?);
         let gpu = match self.gpu.take() {
             Some(gpu) => gpu,
