@@ -401,8 +401,8 @@ impl Editor {
             ToggleEntry(row) => self.toggle_entry(*row),
             OpenEntry => self.open_entry(layout),
             // `Ctrl+Enter`, nothing asked.
-            OpenInWindow => self.open_in_window(),
-            SubmitTyped if self.prompt.is_none() => self.open_in_window(),
+            OpenInWindow => self.open_in_window(layout),
+            SubmitTyped if self.prompt.is_none() => self.open_in_window(layout),
             DeleteBackward => self.open_directory(layout),
             DeleteForward | Trash => self.trash(),
             DeleteFiles => self.delete_files(),
@@ -551,29 +551,21 @@ impl Editor {
     /// its own (`..`: the directory holding the one listed), hidden entries
     /// shown there as here; this one stays. A file of anything else is
     /// opened with the program the system has for it.
-    fn open_in_window(&mut self) -> bool {
+    fn open_in_window(&mut self, layout: &dyn Layout) -> bool {
         let Some(l) = self.listing.as_ref() else { return false };
         let Some(path) = l.cursor_row().map(|i| l.rows[i].entry.path.clone()) else {
             self.status = "no entry to open".into();
             return false;
         };
-        if files::kind(&path) == files::Kind::Other {
-            return self.open_with_system();
-        }
-        match Editor::open_or_new(&path) {
-            Ok(mut window) => {
-                window.show_hidden = self.show_hidden;
-                if let Some(l) = window.listing.as_mut() {
-                    l.reload(self.show_hidden);
-                }
-                self.windows.push(window);
-                self.status = format!("opened {} in a new window", docs::short_name(&path));
-                true
-            }
-            Err(e) => {
-                self.status = format!("cannot open {}: {e}", docs::short_name(&path));
-                false
-            }
+        self.open_window(&path, &Location::Start, layout)
+    }
+
+    /// Shows the hidden entries of the directories listed (`hidden`), or
+    /// hides them.
+    pub(super) fn hidden_as(&mut self, hidden: bool) {
+        self.show_hidden = hidden;
+        if let Some(l) = self.listing.as_mut() {
+            l.reload(hidden);
         }
     }
 

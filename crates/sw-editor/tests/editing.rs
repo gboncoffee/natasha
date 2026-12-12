@@ -1203,7 +1203,7 @@ fn right_clicks_offer_what_can_be_done_with_what_is_clicked() {
     // On a link, even on its first character: where it goes.
     let mut e = editor(src);
     assert!(e.pointer("Right", 1, 0, at(&e, 0, "link"), &NoLayout));
-    assert_eq!(menu(&e)[0], ["Follow Link", "Copy Link Target"]);
+    assert_eq!(menu(&e)[0], ["Follow Link", "Follow Link in New Window", "Copy Link Target"]);
     assert_eq!(menu(&e)[2], ["Remove Link", "Add Anchor…"]);
     choose(&mut e, "Copy Link Target");
     assert_eq!((e.clipboard.as_str(), e.copied), ("notes#x", true));

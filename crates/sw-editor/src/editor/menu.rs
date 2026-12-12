@@ -211,8 +211,13 @@ impl Editor {
             })
         });
         if let Some(target) = link {
-            let label = if docs::is_url(&target) { "Open in Browser" } else { "Follow Link" };
-            thing.push(item(label, Action::Goto(target.clone())));
+            let url = docs::is_url(&target);
+            thing.push(item(if url { "Open in Browser" } else { "Follow Link" }, Action::Goto(target.clone())));
+            // To another file, in a window of its own too.
+            let elsewhere = docs::resolve_target(&target, Some(&self.base_dir())).ok().and_then(|(doc, _)| doc).is_some_and(|d| !self.is_this(&d));
+            if !url && elsewhere {
+                thing.push(item("Follow Link in New Window", Action::GotoInWindow(target.clone())));
+            }
             thing.push(item("Copy Link Target", Action::CopyText(target)));
         }
         match self.tagged() {

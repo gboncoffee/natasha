@@ -282,8 +282,12 @@ and a few that have no key (`code-block`, `anchor`, `make-bold`, `make-italic`,
 
 ### Links
 
-A link goes to a place of a document. Clicking its text follows it;
-`Alt+Left` goes back to where the cursor was. Targets:
+A link goes to a place of a document. Clicking its text follows it: to
+another document (or file), in a **window of its own**, at that place, this
+one staying in its window (`Alt+Left` from it closes it); to a place of
+this one, here, `Alt+Left` going back to where the cursor was. Its menu
+(a right click) follows it here too (Follow Link), or in a new window.
+Targets:
 
 | Target | Place |
 |---|---|
@@ -697,16 +701,16 @@ after what it holds) only unfolds it, what it would join showing first.
 | `Alt+Left` | go back where the last link was followed from |
 
 Every typed character inserts itself. A click places the cursor (on a link,
-follows it), a double click selects the word and a triple click the line;
-`Shift`+click selects up to it, `Alt`+click adds a cursor, dragging selects,
-a click beside the end of a line is at its end, one between two blocks on
-the nearest (it follows no link), one below the text at its end (after a
-block, when it ends with one), and one beside the column of the text leaves
-no cursor. A right click shows the menu of what it is on (see
-[Your documents](#your-documents)). In a directory listed, keys and clicks
-go through its entries (see [Directories](#directories)). Documents open
-without a cursor (an empty one can be typed into at once); a motion starts
-one.
+follows it: to another document, in a new window), a double click selects
+the word and a triple click the line; `Shift`+click selects up to it,
+`Alt`+click adds a cursor, dragging selects, a click beside the end of a
+line is at its end, one between two blocks on the nearest (it follows no
+link), one below the text at its end (after a block, when it ends with one),
+and one beside the column of the text leaves no cursor. A right click shows
+the menu of what it is on (see [Your documents](#your-documents)). In a
+directory listed, keys and clicks go through its entries (see
+[Directories](#directories)). Documents open without a cursor (an empty one
+can be typed into at once); a motion starts one.
 
 The keymap is `sw_editor::keys::binding`; key names are those of
 `sw_editor::keys::key_event_name` (a typed character is named by itself;

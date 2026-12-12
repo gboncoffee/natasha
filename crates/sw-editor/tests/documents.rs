@@ -125,19 +125,27 @@ fn anonymous_documents_are_named_by_prompt() {
 fn links_go_to_anchors_titles_and_lines() {
     write_doc("target", "<h1>Target</h1>\nSome text here.\n<pre>\nlet x = 1;\n</pre>\nMore <a id=\"spot\"></a>text.\n<h2>Next steps</h2>\n");
     let mut e = first("Go <a href=\"target#spot\">there</a>, <a href=\"target#next-steps\">on</a> or <a href=\"target@2.6\">to a word</a>.\n");
-    // A link shows as its text, and clicking it follows it.
+    // A link shows as its text, and clicking it follows it, in a window of
+    // its own; this document stays in this one.
     assert!(e.view().plain().starts_with("Go there, on or to a word."), "{}", e.view().plain());
     assert!(e.pointer("Left", 1, 0, 4, &NoLayout));
-    assert_eq!(e.short_name(), "target");
-    let spot = e.doc.text.text.find("text.").unwrap();
-    assert_eq!(e.cursor(), Some(Pos::Text(At::new(spot, 0))));
-    keys(&mut e, &["Alt+Left"]);
-    assert_eq!(e.depth(), 0);
+    assert_eq!((e.depth(), e.status.as_str()), (0, "opened target in a new window"));
+    let w = e.windows.pop().expect("a new window");
+    assert_eq!((w.short_name(), w.depth()), ("target".to_string(), 0));
+    let spot = w.doc.text.text.find("text.").unwrap();
+    assert_eq!(w.cursor(), Some(Pos::Text(At::new(spot, 0))));
     // A title is a place by its slug.
     assert!(e.pointer("Left", 1, 0, 11, &NoLayout));
-    let next = e.doc.text.text.find("Next steps").unwrap();
-    assert_eq!(e.cursor(), Some(Pos::Text(At::new(next, 0))));
+    let w = e.windows.pop().expect("a new window");
+    let next = w.doc.text.text.find("Next steps").unwrap();
+    assert_eq!(w.cursor(), Some(Pos::Text(At::new(next, 0))));
+    // Followed from the menu, here.
+    e.run(&Action::Goto("target#spot".into()), &NoLayout);
+    assert_eq!((e.depth(), e.cursor()), (1, Some(Pos::Text(At::new(spot, 0)))));
     keys(&mut e, &["Alt+Left"]);
+    // A link to a place of this document is gone to here, clicked or not.
+    e.run(&Action::GotoInWindow("@1.4".into()), &NoLayout);
+    assert_eq!((e.depth(), e.windows.len(), e.cursor()), (0, 0, Some(Pos::Text(At::new(3, 0)))));
     // A line and a character of it.
     e.run(&Action::Goto("target@2.6".into()), &NoLayout);
     let word = e.doc.text.text.find("text here").unwrap();

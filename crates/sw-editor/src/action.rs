@@ -217,6 +217,10 @@ pub enum Action {
     Paste,
     /// Follow a link to a target (`notes#ideas`).
     Goto(String),
+    /// Follow a link to a target in a window of its own (see
+    /// `Editor::windows`), as clicking it does; a place of this document
+    /// is gone to here, and a URL is opened by the host, as by `Goto`.
+    GotoInWindow(String),
     /// Go back to where the last link was followed from (or quit).
     Return,
     /// Start an anonymous document and enter it.
@@ -395,6 +399,7 @@ impl Action {
             | Action::Quit
             | Action::OpenDirectory
             | Action::CopyPath
+            | Action::GotoInWindow(_)
             | Action::OpenEntry
             | Action::OpenInWindow
             | Action::ToggleEntry(_)

@@ -989,6 +989,17 @@ impl Editor {
                 self.open_url = Some(url);
                 return true;
             }
+            // Clicked: to another file, in a window of its own.
+            Action::GotoInWindow(target) => {
+                let elsewhere = match docs::resolve_target(target, Some(&self.base_dir())) {
+                    Ok((Some(path), loc)) if !docs::is_url(target) && !self.is_this(&path) => Some((path, loc)),
+                    _ => None,
+                };
+                return match elsewhere {
+                    Some((path, loc)) => self.open_window(&path, &loc, layout),
+                    None => self.exec(&Action::Goto(target.clone()), layout),
+                };
+            }
             Action::Goto(target) => match docs::resolve_target(target, Some(&self.base_dir())) {
                 Ok((doc, loc)) => return self.goto(doc.as_deref(), &loc, layout),
                 Err(e) => {
@@ -1488,6 +1499,36 @@ impl Editor {
             }
             Err(e) => self.status = format!("cannot visit {}: {e}", path.display()),
         }
+    }
+
+    /// Opens a file in a window of its own (see `windows`), as `visit`
+    /// enters it here, at a place of it (as `goto` goes there); hidden
+    /// entries of a directory shown there as here. A file of anything else
+    /// is opened by the host, with the program the system has for it.
+    fn open_window(&mut self, path: &Path, loc: &Location, layout: &dyn Layout) -> bool {
+        if files::kind(path) == Kind::Other {
+            self.status = format!("opened {} with xdg-open", docs::short_name(path));
+            self.open_file = Some(path.to_path_buf());
+            return true;
+        }
+        let mut window = match Editor::open_or_new(path) {
+            Ok(w) => w,
+            Err(e) => {
+                self.status = format!("cannot open {}: {e}", path.display());
+                return false;
+            }
+        };
+        window.hidden_as(self.show_hidden);
+        // A picture, a directory have no places.
+        if window.image().is_none() && window.listing.is_none() {
+            match window.place_of(loc) {
+                Some(p) => window.motion(Motion::To(p), MotionKind::Move, layout),
+                None => window.status = format!("no place {} in {}", Target { doc: None, loc: loc.clone() }, window.short_name()),
+            }
+        }
+        self.windows.push(window);
+        self.status = format!("opened {} in a new window", docs::short_name(path));
+        true
     }
 
     /// Enters the document of another editor; this one is kept as it is

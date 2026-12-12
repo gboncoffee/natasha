@@ -57,7 +57,8 @@ pub struct Style {
     pub underline: bool,
     /// Code: monospace.
     pub code: bool,
-    /// A link's text (clicking it follows it, as a button).
+    /// A link's text (clicking it follows it, in a window of its own, as a
+    /// button).
     pub link: bool,
     /// A marker of markup (`*`, `/`, `# `, `- `…), shown while the cursor
     /// is on its text.
@@ -595,7 +596,7 @@ impl Builder<'_> {
                         Markup::Link(target) => {
                             s.link = true;
                             s.underline = true;
-                            s.button = Some(self.action(Action::Goto(target.get().to_string())));
+                            s.button = Some(self.action(Action::GotoInWindow(target.get().to_string())));
                         }
                         Markup::Image(..) => s.image = true,
                         _ => {}
