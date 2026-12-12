@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
-use eframe::egui::{self, Align2, Atom, Color32, CursorIcon, Painter, Pos2, Rect, Response, Sense, Shape, Ui, Vec2, pos2, vec2};
+use egui::{self, Align2, Atom, Color32, CursorIcon, Painter, Pos2, Rect, Response, Sense, Shape, Ui, Vec2, pos2, vec2};
 use sw_text::{FamilyId, FontStyle, FontSystem, Span, SpanStyle, TextLayout};
 
 use crate::atlas::Atlas;

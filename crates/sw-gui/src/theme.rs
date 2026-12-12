@@ -1,12 +1,12 @@
 //! Look of the window: Liberation fonts and the Tomorrow Night Bright palette.
 
-use eframe::egui::{self, Color32, CornerRadius, Shadow, Stroke, Theme, Visuals};
+use egui::{self, Color32, CornerRadius, Shadow, Stroke, Theme, Visuals};
 use sw_editor::Highlight;
 
 /// Tomorrow Night Bright (complete palette, not every color is used yet).
 #[allow(dead_code)]
 pub mod palette {
-    use eframe::egui::Color32;
+    use egui::Color32;
 
     pub const BACKGROUND: Color32 = Color32::from_rgb(0x00, 0x00, 0x00);
     pub const CURRENT_LINE: Color32 = Color32::from_rgb(0x2a, 0x2a, 0x2a);

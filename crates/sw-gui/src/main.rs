@@ -6,6 +6,7 @@
 //! documents that link to it, its links that lead nowhere, its tasks.
 
 mod atlas;
+mod desktop;
 mod text;
 mod theme;
 
@@ -15,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Align2, CentralPanel, Color32, Event, Panel, Rect, ScrollArea, Sense, Shape, Stroke, Vec2, pos2};
+use egui::{self, Align2, CentralPanel, Color32, Event, Panel, Rect, ScrollArea, Sense, Shape, Stroke, Vec2, pos2};
 use sw_editor::keys::key_event_name;
 use sw_doc::files::Stamp;
 use sw_doc::index::Index;
@@ -1118,7 +1119,9 @@ impl Window {
     }
 
     /// A frame of the window: what blocks of shell printed shows, then
-    /// the window, which follows the document shown.
+    /// the window, which follows the document shown. The documents to open
+    /// in windows of their own are left in `Editor::windows`, for the
+    /// desktop (see `desktop`).
     fn frame(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         // What blocks of shell running printed (not under the menu of a
@@ -1143,69 +1146,10 @@ impl Window {
         {
             self.editor.status = format!("cannot open {} with xdg-open: {e}", docs::short_name(&path));
         }
-    }
-}
-
-/// The program's windows: the first one, and one for each document opened
-/// in a window of its own (an entry of a directory clicked, the output of
-/// a block of shell run: see `Editor::windows`), each a viewport of its own.
-struct App {
-    main: Window,
-    others: Vec<(egui::ViewportId, Window)>,
-    /// How many windows were opened: each one's viewport is a new one.
-    opened: u64,
-}
-
-/// The size a window of its own opens at.
-const OTHER_WINDOW: [f32; 2] = [820.0, 600.0];
-
-impl eframe::App for App {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        self.frame(ui);
-        if self.main.editor.quit {
-            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
-        }
-    }
-}
-
-impl App {
-    /// A frame of every window: the first one, then the others, each in
-    /// its viewport; those closed (or quit) go, and the documents opened in
-    /// windows of their own (see `Editor::windows`) come.
-    fn frame(&mut self, ui: &mut egui::Ui) {
-        let ctx = ui.ctx().clone();
-        self.main.frame(ui);
-        let mut opened: Vec<Editor> = self.main.editor.windows.drain(..).collect();
-        for (id, w) in &mut self.others {
-            let builder = egui::ViewportBuilder::default().with_title(&w.title).with_inner_size(OTHER_WINDOW);
-            let closed = ctx.show_viewport_immediate(*id, builder, |ui, _| {
-                w.frame(ui);
-                ui.ctx().input(|i| i.viewport().close_requested())
-            });
-            // Closed, or quit (`Ctrl+Q`, back from its first document).
-            if closed {
-                w.editor.quit = true;
-            }
-            opened.extend(w.editor.windows.drain(..));
-        }
-        // Closed, its document goes (unsaved changes too, as back from it),
-        // and a block of shell writing to it ends.
-        self.others.retain(|(_, w)| !w.editor.quit);
-        for editor in opened {
-            match FontSystem::new(theme::SANS, theme::MONO) {
-                Ok(fonts) => {
-                    self.opened += 1;
-                    // Read once its panel shows.
-                    let index = Index::docs_unread(None);
-                    self.others.push((egui::ViewportId::from_hash_of(("window", self.opened)), Window::new(editor, fonts, index)));
-                }
-                Err(e) => self.main.editor.status = format!("cannot open a window: {e}"),
-            }
-        }
-        // Blocks of shell running, entries being copied: what they do shows
-        // as they do it.
-        if self.main.editor.running() || self.others.iter().any(|(_, w)| w.editor.running()) {
-            ctx.request_repaint_after_for(Duration::from_millis(100), egui::ViewportId::ROOT);
+        // Blocks of shell running, entries being copied: what they do
+        // shows as they do it.
+        if self.editor.running() {
+            ctx.request_repaint_after(Duration::from_millis(100));
         }
     }
 }
@@ -1609,31 +1553,13 @@ fn main() -> std::process::ExitCode {
 }
 
 /// Opens the window, at ~/sw/first.sw (in $SW_HOME instead of $HOME, when
-/// set); the other documents are reached from it by links.
-fn window() -> eframe::Result {
+/// set); the other documents are reached from it by links. The program
+/// runs until its last window is closed (see `desktop`).
+fn window() -> Result<(), String> {
     let path = docs::first();
     let index = Index::docs(Some(&path));
-    let editor = match Editor::open_or_new(&path) {
-        Ok(e) => e,
-        Err(e) => {
-            eprintln!("{e}");
-            std::process::exit(1);
-        }
-    };
-    let title = window_title(&editor);
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([900.0, 760.0]).with_title(&title),
-        ..Default::default()
-    };
-    eframe::run_native(
-        "The Software",
-        options,
-        Box::new(|cc| {
-            theme::install(&cc.egui_ctx);
-            let fonts = FontSystem::new(theme::SANS, theme::MONO)?;
-            Ok(Box::new(App { main: Window::new(editor, fonts, index), others: vec![], opened: 0 }))
-        }),
-    )
+    let editor = Editor::open_or_new(&path)?;
+    desktop::run(editor, index)
 }
 
 #[cfg(test)]
@@ -1981,42 +1907,50 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("sw-gui-windows-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let src = format!("<meta tangle-dir=\"{}\"/>\n<pre lang=\"sh\">\necho one; sleep 0.3; echo two\n</pre>", dir.display());
-        let ctx = egui::Context::default();
-        theme::install(&ctx);
-        let window = |editor| Window::new(editor, FontSystem::new(theme::SANS, theme::MONO).unwrap(), Index::new(&dir));
-        let mut editor = Editor::from_source(&src).unwrap();
-        editor.name = Some(dir.join("doc.sw"));
-        let mut app = App { main: window(editor), others: vec![], opened: 0 };
+        // Each window with a context of its own, as on the desktop (see `desktop`).
+        let window = |editor| {
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            (Window::new(editor, FontSystem::new(theme::SANS, theme::MONO).unwrap(), Index::new(&dir)), ctx)
+        };
         let mut time = 0.0;
-        let mut frame = |app: &mut App| {
+        let mut frame = |(w, ctx): &mut (Window, egui::Context)| {
             time += 0.1;
             let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), Vec2::new(900.0, 760.0))), time: Some(time), ..Default::default() };
-            let mut out = ctx.run_ui(input, |ui| app.frame(ui));
+            let mut out = ctx.run_ui(input, |ui| w.frame(ui));
             out.textures_delta.clear();
+            out.viewport_output.get(&egui::ViewportId::ROOT).map(|v| v.repaint_delay)
         };
-        let at = app.main.editor.doc.text.text.find("echo").unwrap();
-        app.main.editor.run(&Action::RunBlock(Some(at)), &sw_editor::NoLayout);
-        frame(&mut app);
-        assert_eq!(app.others.len(), 1);
-        let shown = |app: &App| app.others[0].1.editor.doc.body();
-        assert!(app.others[0].1.title.starts_with("The Software \u{2014} shell/"), "{}", app.others[0].1.title);
-        // What it prints shows as it prints it.
+        let mut editor = Editor::from_source(&src).unwrap();
+        editor.name = Some(dir.join("doc.sw"));
+        let mut main = window(editor);
+        let at = main.0.editor.doc.text.text.find("echo").unwrap();
+        main.0.editor.run(&Action::RunBlock(Some(at)), &sw_editor::NoLayout);
+        frame(&mut main);
+        // What the desktop opens in a window of its own.
+        let opened: Vec<Editor> = main.0.editor.windows.drain(..).collect();
+        assert_eq!(opened.len(), 1);
+        let mut output = window(opened.into_iter().next().unwrap());
+        assert!(output.0.title.starts_with("The Software \u{2014} shell/"), "{}", output.0.title);
+        let shown = |w: &(Window, egui::Context)| w.0.editor.doc.body();
+        // What it prints shows as it prints it: its window is drawn again
+        // and again while it runs.
         let start = Instant::now();
         let mut one_alone = false;
-        while app.others[0].1.editor.running() {
+        while output.0.editor.running() {
             assert!(start.elapsed() < Duration::from_secs(10), "it never ended");
-            frame(&mut app);
-            one_alone |= shown(&app).contains("one") && !shown(&app).contains("two");
+            let again = frame(&mut output);
+            if output.0.editor.running() {
+                assert!(again.is_some_and(|d| d <= Duration::from_millis(100)), "{again:?}");
+            }
+            one_alone |= shown(&output).contains("one") && !shown(&output).contains("two");
             std::thread::sleep(Duration::from_millis(20));
         }
         assert!(one_alone, "its first line never showed alone");
-        assert!(shown(&app).ends_with("<pre>\none\ntwo\n</pre>\nexit status 0"), "{}", shown(&app));
+        assert!(shown(&output).ends_with("<pre>\none\ntwo\n</pre>\nexit status 0"), "{}", shown(&output));
         // The first window stays on its document.
-        assert_eq!(app.main.editor.short_name(), dir.join("doc.sw").display().to_string());
-        // Quit, it goes.
-        app.others[0].1.editor.quit = true;
-        frame(&mut app);
-        assert!(app.others.is_empty());
+        frame(&mut main);
+        assert_eq!(main.0.editor.short_name(), dir.join("doc.sw").display().to_string());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

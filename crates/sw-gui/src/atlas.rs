@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use eframe::egui::{self, Color32, ColorImage, Mesh, Pos2, Rect, TextureHandle, TextureOptions, pos2, vec2};
+use egui::{self, Color32, ColorImage, Mesh, Pos2, Rect, TextureHandle, TextureOptions, pos2, vec2};
 use sw_text::{FaceId, FontSystem, SUBPIXEL_STEPS, TextLayout};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]

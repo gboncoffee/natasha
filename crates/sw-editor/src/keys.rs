@@ -69,7 +69,7 @@ pub const KEYMAP: &[(&str, &str)] = &[
     ("Alt+Up / Alt+Down", "add a cursor above / below"),
     ("Escape", "keep one cursor (or drop the question asked)"),
     ("Ctrl+Z / Ctrl+Y", "undo / redo"),
-    ("Ctrl+S / Ctrl+Q", "save / quit"),
+    ("Ctrl+S / Ctrl+Q", "save / close the window (the program ends with the last one)"),
     ("Ctrl+E", "open the document as its markup, or close it"),
     ("Ctrl+N / Ctrl+P", "choose the next / previous suggestion (Up / Down for answers)"),
     ("Ctrl+U", "remove the formatting around the cursor (in code: replace what is around the node with it)"),
@@ -103,7 +103,7 @@ pub const KEYMAP: &[(&str, &str)] = &[
 /// what they do.
 pub const COMMANDS: &[(&str, &str, &str)] = &[
     ("save", "Ctrl+S", "save the document"),
-    ("quit", "Ctrl+Q", "quit"),
+    ("quit", "Ctrl+Q", "close the window (the program ends with the last one)"),
     ("undo", "Ctrl+Z", "undo"),
     ("redo", "Ctrl+Y", "redo"),
     ("new-document", "Ctrl+T", "start a new document"),
@@ -197,7 +197,7 @@ pub const MENUS: &[(&str, &[(&str, &str)])] = &[
             ("", ""),
             ("Export HTML…", "export-html"),
             ("", ""),
-            ("Quit", "quit"),
+            ("Close Window", "quit"),
         ],
     ),
     (

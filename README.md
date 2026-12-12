@@ -147,6 +147,12 @@ saved); the others are reached from it by [links](#links) (`$SW_HOME` stands
 for the home directory when set). The window's title names the document
 shown.
 
+Other windows open on documents too (a link clicked, an entry of a
+directory clicked, the output of a block of shell run), each a window like
+the first: none is above the others. Closing one (or `Ctrl+Q` in it, or
+`Alt+Left` from its first document) closes it alone, its unsaved changes
+dropped; the program ends with its last window.
+
 Documents elsewhere are known by being linked to: those `first` links to
 (`<a href="~/src/calc/index.sw">`) are offered with those of `~/sw` and what
 they say counts with what those say; and, while one of them is edited, so
@@ -677,7 +683,7 @@ after what it holds) only unfolds it, what it would join showing first.
 | `Alt+Up` / `Alt+Down` | add a cursor above / below |
 | `Escape` | keep one cursor (or drop the question asked) |
 | `Ctrl+Z` / `Ctrl+Y` | undo / redo |
-| `Ctrl+S` / `Ctrl+Q` | save / quit |
+| `Ctrl+S` / `Ctrl+Q` | save / close the window (the program ends with the last one) |
 | `Ctrl+E` | open the document as its markup, or close it |
 | `Ctrl+N` / `Ctrl+P` | choose the next / previous suggestion |
 | `Ctrl+U` | remove the formatting around the cursor (in code: replace what is around the node with it) |
@@ -989,7 +995,7 @@ tagged `hidden` is in neither. Images are images in both, their texts their desc
 | `sw-editor` | Editing kernel independent of any GUI: the view (styled blocks plus the places of the cursor), multiple selections kept valid across edits, undo, the editing actions (`action.rs`), the keys and clicks that run them (`keys.rs`), the menu of a right click (`editor/menu.rs`), the blocks of shell running in the background (`editor/shell.rs`), blocks of code edited as code, highlighted and indented (`editor/code.rs`), and directories listed, gone through and whose entries are copied, moved, renamed and deleted (`editor/directory.rs`). |
 | `sw-syntax` | Highlighting of code by tree-sitter: the grammars and queries of the languages known, by their names and the extensions of their files, and what each piece of a text in one of them is (a keyword, a string…), code of other languages inside it too. |
 | `sw-text` | The typographic stack, independent of any GUI: fontconfig (loaded at run time) matches fonts, finds a fallback font for every character the requested one lacks and dictates rendering options; HarfRust shapes; UAX #14 line breaking and grapheme clusters give lines and cursor positions; FreeType hints and rasterizes. |
-| `sw-gui` | The egui windows (the first one, and one for each document opened in a window of its own, an entry of a directory clicked or the output of a block of shell run, each a viewport of its own): turns key presses and clicks into key names, draws the view, the selections, the pictures of images and the panel of what the document means (all text laid out by `sw-text`, `text.rs`), shows a picture opened and a directory listed (its names in the colors of `ls`), opens the files of other kinds with `xdg-open`, and provides layout for vertical motion. |
+| `sw-gui` | The windows (the first one, and one for each document opened in a window of its own, an entry of a directory clicked or the output of a block of shell run), each a window of winit drawn by wgpu, its egui fed by egui-winit, none above the others, the program ending with the last one (`desktop.rs`): turns key presses and clicks into key names, draws the view, the selections, the pictures of images and the panel of what the document means (all text laid out by `sw-text`, `text.rs`), shows a picture opened and a directory listed (its names in the colors of `ls`), opens the files of other kinds with `xdg-open`, and provides layout for vertical motion. |
 | `sw-cli` | `sw render`, `export`, `fmt`, `outline`, `tasks`, `links`, `backlinks`, `tangle` (a library the window's program runs when given arguments, and a program of its own). |
 
 ### Text rendering
