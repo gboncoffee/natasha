@@ -1039,7 +1039,7 @@ Run with `CASEMENT_CONTROL` naming a socket, Natasha is driven from there
 (see casement's README): what each window shows, as text (its blocks, the
 lines of a directory, its buttons, menus and status bar), screenshots,
 clicks on what shows a text, keys and typing (`casement-ctl` comes with
-casement: `cargo install --git ssh://git@github.com/gboncoffee/casement.git casement-ctl`).
+casement: `cargo install --git https://github.com/gboncoffee/casement.git casement-ctl`).
 
 ```bash
 CASEMENT_CONTROL=$XDG_RUNTIME_DIR/natasha.sock natasha &
