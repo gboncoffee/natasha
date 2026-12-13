@@ -290,6 +290,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "casement"
+version = "0.1.0"
+source = "git+ssh://git@github.com/gboncoffee/casement.git?branch=master#dedcbb68abceef1e6ed3bfbd1ac2be0f452af111"
+dependencies = [
+ "casement-text",
+ "egui",
+ "egui-wgpu",
+ "egui-winit",
+ "image",
+ "pollster",
+ "winit",
+]
+
+[[package]]
+name = "casement-text"
+version = "0.1.0"
+source = "git+ssh://git@github.com/gboncoffee/casement.git?branch=master#dedcbb68abceef1e6ed3bfbd1ac2be0f452af111"
+dependencies = [
+ "freetype-rs",
+ "harfrust 0.16.2",
+ "unicode-linebreak",
+ "unicode-segmentation",
+ "yeslogic-fontconfig-sys",
+]
+
+[[package]]
 name = "cc"
 version = "1.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1477,16 +1503,10 @@ dependencies = [
 name = "natasha-gui"
 version = "0.1.0"
 dependencies = [
- "egui",
- "egui-wgpu",
- "egui-winit",
- "image",
+ "casement",
  "natasha-cli",
  "natasha-doc",
  "natasha-editor",
- "natasha-text",
- "pollster",
- "winit",
 ]
 
 [[package]]
@@ -1516,17 +1536,6 @@ dependencies = [
  "tree-sitter-toml-ng",
  "tree-sitter-typescript",
  "tree-sitter-yaml",
-]
-
-[[package]]
-name = "natasha-text"
-version = "0.1.0"
-dependencies = [
- "freetype-rs",
- "harfrust 0.16.2",
- "unicode-linebreak",
- "unicode-segmentation",
- "yeslogic-fontconfig-sys",
 ]
 
 [[package]]

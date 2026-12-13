@@ -1,0 +1,4 @@
+# casement is a dependency of git, in a private repository: the system's git
+# fetches it, with the SSH keys of whoever builds.
+[net]
+git-fetch-with-cli = true

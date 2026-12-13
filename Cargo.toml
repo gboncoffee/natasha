@@ -11,6 +11,6 @@ license = "MIT"
 natasha-cli = { path = "crates/natasha-cli" }
 natasha-doc = { path = "crates/natasha-doc" }
 natasha-editor = { path = "crates/natasha-editor" }
-natasha-text = { path = "crates/natasha-text" }
 natasha-syntax = { path = "crates/natasha-syntax" }
+casement = { git = "ssh://git@github.com/gboncoffee/casement.git", branch = "master" }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }

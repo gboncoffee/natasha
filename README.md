@@ -997,36 +997,38 @@ tagged `hidden` is in neither. Images are images in both, their texts their desc
 | `natasha-doc` | Documents: rich text (`text.rs`: a string with its formatting as ranges, places as offsets and depths among markers, edits that move places along), the markup format (`format.rs`, parsed and printed with round trip), what the text means (`semantics.rs`), what `.editorconfig` files say of a file (`editorconfig.rs`), what its lines hold and fold (`folds.rs`), the index of the documents known, those of `~/nat` and those linked to (`index.rs`), export to Markdown and HTML (`export.rs`) and of a document and those it links to as a website (`site.rs`), where documents live, how links name places and what paths typed go on to (`docs.rs`), what a file is, copying, moving and deleting files and opening the others with the system's programs (`files.rs`), directories as `ls -lF` lists them (`listing.rs`) with the colors of `ls --color` (`lscolors.rs`), the trash of freedesktop.org (`trash.rs`), tangling blocks of code into files (`tangle.rs`) and running blocks of shell (`shell.rs`). |
 | `natasha-editor` | Editing kernel independent of any GUI: the view (styled blocks plus the places of the cursor), multiple selections kept valid across edits, undo, the editing actions (`action.rs`), the keys and clicks that run them (`keys.rs`), the menu of a right click (`editor/menu.rs`), the blocks of shell running in the background (`editor/shell.rs`), blocks of code edited as code, highlighted and indented (`editor/code.rs`), and directories listed, gone through and whose entries are copied, moved, renamed and deleted (`editor/directory.rs`). |
 | `natasha-syntax` | Highlighting of code by tree-sitter: the grammars and queries of the languages known, by their names and the extensions of their files, and what each piece of a text in one of them is (a keyword, a string…), code of other languages inside it too. |
-| `natasha-text` | The typographic stack, independent of any GUI: fontconfig (loaded at run time) matches fonts, finds a fallback font for every character the requested one lacks and dictates rendering options; HarfRust shapes; UAX #14 line breaking and grapheme clusters give lines and cursor positions; FreeType hints and rasterizes. |
-| `natasha-gui` | The windows (the first one, and one for each document opened in a window of its own, an entry of a directory clicked or the output of a block of shell run), each a window of winit drawn by wgpu, its egui fed by egui-winit, none above the others, the program ending with the last one (`desktop.rs`): turns key presses and clicks into key names, draws the view, the selections, the pictures of images and the panel of what the document means (all text laid out by `natasha-text`, `text.rs`), shows a picture opened and a directory listed (its names in the colors of `ls`), opens the files of other kinds with `xdg-open`, and provides layout for vertical motion. |
+| `natasha-gui` | What the windows show, drawn with [casement](https://github.com/gboncoffee/casement) (the first window, and one for each document opened in a window of its own, an entry of a directory clicked or the output of a block of shell run, each an `App` of casement's): turns key presses and clicks into key names, draws the view, the selections, the pictures of images and the panel of what the document means, shows a picture opened and a directory listed (its names in the colors of `ls`), opens the files of other kinds with `xdg-open`, provides layout for vertical motion, and records in casement's scene what it draws (blocks, lines of a directory, buttons), for agents to read and drive. |
 | `natasha-cli` | `natasha render`, `export`, `fmt`, `outline`, `tasks`, `links`, `backlinks`, `tangle` (a library the window's program runs when given arguments, and a program of its own). |
+
+The windows, their text, menus and pictures are
+[casement](https://github.com/gboncoffee/casement)'s, a GUI library vibecoded
+by an agent for agents to use, taken out of Natasha (a dependency of git,
+fetched with the system's git, see [`.cargo/config.toml`](.cargo/config.toml)).
 
 ### Text rendering
 
-No text goes through egui's text engine, whose own rasterizer, hinting,
-contrast curve and whole pixel glyph positions make small text look unlike
-the desktop's. The document's text and the window's own (menus, status bar,
-prompt, suggestions, panel, labels of blocks of code) go through `natasha-text`,
-the same pipeline Qt and Pango use on the desktop, so they look like the rest
-of it; egui only lays out the widgets, as large as `natasha-text` measures their
-text:
+No text goes through egui's text engine: the document's text and the
+window's own (menus, status bar, prompt, suggestions, panel, labels of blocks
+of code) are set by casement's typographic stack, the desktop's own pipeline
+(fontconfig, HarfRust, FreeType), so they look like the rest of the desktop
+(see casement's README). Sizes are in points, converted with the desktop's
+font resolution: 12 for the document's paragraphs, 10 for the window's text.
+Justified lines (all but the last of a paragraph, a title or a list item)
+stretch the spaces between their words to fill the column, not those of
+monospace text nor those of the markers shown (after a bullet, a number, a
+box), which do not break the line either.
 
-- Sizes are in points, converted with the desktop's font resolution
-  (`Xft.dpi`): 12 for the document's paragraphs, 10 for the window's text.
-- Fonts come from fontconfig: the requested family and style (Liberation Sans
-  and Liberation Mono), and, for each grapheme the font lacks, the font
-  fontconfig picks for that character (what `fc-match "Liberation
-  Sans:charset=…"` answers), then any font of its sorted list that covers it.
-- Hinting, antialiasing and synthetic oblique/bold are those fontconfig
-  configures for each font (`hintstyle`, `antialias`, `matrix`, `embolden`).
-- Glyphs are positioned at quarter pixels horizontally, on whole pixels
-  vertically, and drawn 1:1 from a texture atlas.
-- Justified lines (all but the last of a paragraph, a title or a list item)
-  stretch the spaces between their words to fill the column, not those of
-  monospace text nor those of the markers shown (after a bullet, a number,
-  a box), which do not break the line either.
+### Driven by agents
 
-Not supported yet: color emoji (color fonts are skipped in favor of outline
-ones such as Noto Emoji), LCD subpixel rendering (`rgba` other than `none` is
-drawn in grayscale) and bidirectional text.
+Run with `CASEMENT_CONTROL` naming a socket, Natasha is driven from there
+(see casement's README): what each window shows, as text (its blocks, the
+lines of a directory, its buttons, menus and status bar), screenshots,
+clicks on what shows a text, keys and typing (`casement-ctl` comes with
+casement: `cargo install --git ssh://git@github.com/gboncoffee/casement.git casement-ctl`).
+
+```bash
+CASEMENT_CONTROL=$XDG_RUNTIME_DIR/natasha.sock natasha &
+casement-ctl --socket $XDG_RUNTIME_DIR/natasha.sock snapshot
+casement-ctl --socket $XDG_RUNTIME_DIR/natasha.sock click "block:A title"
+```
 

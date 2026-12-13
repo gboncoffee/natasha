@@ -4,27 +4,28 @@
 //! hands them to the editor. It draws the editor's view, provides layout for
 //! vertical motion, and shows what the document means: its outline, the
 //! documents that link to it, its links that lead nowhere, its tasks.
+//!
+//! Windows, text, menus and pictures are casement's; what each window shows
+//! is recorded in casement's scene as it is drawn (blocks of the document,
+//! lines of a directory, buttons), so an agent can read the window and
+//! drive it (`CASEMENT_CONTROL`, see `casement::control`).
 
-mod atlas;
-mod desktop;
-mod text;
 mod theme;
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use egui::{self, Align2, CentralPanel, Color32, Event, Panel, Rect, ScrollArea, Sense, Shape, Stroke, Vec2, pos2};
-use natasha_editor::keys::key_event_name;
-use natasha_doc::files::Stamp;
+use casement::egui::{self, Align2, CentralPanel, Color32, Event, Panel, Rect, ScrollArea, Sense, Shape, Stroke, Vec2, pos2};
+use casement::typography::{Align, FamilyId, FontStyle, Span, SpanStyle, TextLayout};
+use casement::{App, Item, Look, Options, Pictures, Role, Text, fit, scene};
 use natasha_doc::index::Index;
 use natasha_doc::lscolors::{Colors, Sgr};
 use natasha_doc::{docs, semantics, tangle};
+use natasha_editor::keys::key_event_name;
 use natasha_editor::{Action, BlockKind, Editor, Layout, Markup, Pos, View};
-use natasha_text::{Align, FamilyId, FontStyle, FontSystem, Span, SpanStyle, TextLayout};
-use text::{Look, Text};
 use theme::palette;
 
 /// Vertical motion and line bounds from the laid out blocks.
@@ -98,8 +99,9 @@ struct Window {
     /// The documents of `~/nat`, for backlinks; and when they were last read.
     index: Index,
     indexed: Instant,
-    /// The pictures of the document's images, by their files.
-    pictures: HashMap<PathBuf, Picture>,
+    /// The pictures of the document's images (or the picture opened), by
+    /// their files.
+    pictures: Pictures,
     /// The window's title, as last set.
     title: String,
     /// The menu of the last right click, while it shows: where, and what it
@@ -123,20 +125,6 @@ fn window_title(editor: &Editor) -> String {
     format!("Natasha \u{2014} {}", editor.short_name())
 }
 
-/// The picture of an image, as read from its file when it was as `stamp`
-/// says: a texture and its size in pixels (`None`: the file does not read
-/// as one).
-struct Picture {
-    stamp: Option<Stamp>,
-    texture: Option<(egui::TextureHandle, Vec2)>,
-    /// Its size in pixels as its file has it (its texture's may be smaller).
-    pixels: [u32; 2],
-}
-
-/// The largest side of a picture's texture, in pixels: larger pictures are
-/// scaled down.
-const MAX_TEXTURE: u32 = 2048;
-
 /// The tallest an image shows, in points.
 const MAX_IMAGE_HEIGHT: f32 = 480.0;
 
@@ -145,28 +133,6 @@ const IMAGE_SPACE: f32 = 8.0;
 
 /// Height of the line shown for an image whose file does not read.
 const MISSING_IMAGE_HEIGHT: f32 = 16.0;
-
-/// Reads the picture of an image's file, at most `MAX_TEXTURE` pixels a
-/// side, with its size in pixels as the file has it.
-fn read_picture(path: &Path) -> Result<(egui::ColorImage, [u32; 2]), String> {
-    let img = image::ImageReader::open(path).map_err(|e| e.to_string())?.with_guessed_format().map_err(|e| e.to_string())?;
-    let img = img.decode().map_err(|e| e.to_string())?;
-    let pixels = [img.width(), img.height()];
-    let img = if img.width() > MAX_TEXTURE || img.height() > MAX_TEXTURE { img.thumbnail(MAX_TEXTURE, MAX_TEXTURE) } else { img };
-    let rgba = img.to_rgba8();
-    Ok((egui::ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], rgba.as_raw()), pixels))
-}
-
-/// The size a picture shows at, in points, from its size in pixels: as
-/// large as it is, at most `max` (an image of a document: as wide as the
-/// column and `MAX_IMAGE_HEIGHT` tall).
-fn fit(pixels: Vec2, ppp: f32, max: Vec2) -> Vec2 {
-    let natural = pixels / ppp;
-    if natural.x <= 0.0 || natural.y <= 0.0 {
-        return Vec2::ZERO;
-    }
-    natural * (max.x / natural.x).min(max.y / natural.y).min(1.0)
-}
 
 const MAX_WIDTH: f32 = 760.0;
 
@@ -288,34 +254,16 @@ fn placeholder(kind: BlockKind, text: &str) -> Option<&'static str> {
 
 /// Name (like a key: `"Shift+Left"`) and click count of a click on a widget.
 fn click_of(response: &egui::Response, modifiers: egui::Modifiers) -> Option<(String, u32)> {
-    for (button, name) in [
-        (egui::PointerButton::Primary, "Left"),
-        (egui::PointerButton::Secondary, "Right"),
-        (egui::PointerButton::Middle, "Middle"),
-    ] {
-        if response.clicked_by(button) {
-            let count = if response.triple_clicked_by(button) {
-                3
-            } else if response.double_clicked_by(button) {
-                2
-            } else {
-                1
-            };
-            let ctrl = modifiers.ctrl || modifiers.mac_cmd;
-            return key_event_name(name, ctrl, modifiers.alt, modifiers.shift).map(|n| (n, count));
-        }
-    }
-    None
+    let (button, count) = casement::click(response)?;
+    let ctrl = modifiers.ctrl || modifiers.mac_cmd;
+    key_event_name(button, ctrl, modifiers.alt, modifiers.shift).map(|n| (n, count))
 }
 
-/// An item of a menu, with its key (if any): whether it was clicked.
-fn menu_item(text: &mut Text, ui: &mut egui::Ui, label: &str, key: Option<&str>) -> bool {
-    let ctx = ui.ctx().clone();
-    let mut button = egui::Button::new(text.atom(&ctx, label, Look::new(palette::FOREGROUND)));
-    if let Some(key) = key {
-        button = button.shortcut_text(text.atom(&ctx, key, Look::new(palette::COMMENT)));
-    }
-    ui.add(button).clicked()
+/// What names a block's buttons in the scene: the first line of its text,
+/// without the markers shown while the cursor is on it (`#1 `, a bullet).
+fn block_name(block: &natasha_editor::ViewBlock) -> String {
+    let text: String = block.runs.iter().filter(|r| !r.style.marker).map(|r| r.text.as_str()).collect();
+    text.lines().next().unwrap_or("").trim().to_string()
 }
 
 fn rgba(c: Color32) -> [u8; 4] {
@@ -469,7 +417,7 @@ impl Window {
         };
         let align = if prose { Align::Justify } else { Align::Left };
         // Tabs as wide as the `.editorconfig` of a block of code says.
-        let tab_width = block.code.map_or(natasha_text::TAB_WIDTH, |c| c.tab_width);
+        let tab_width = block.code.map_or(casement::typography::TAB_WIDTH, |c| c.tab_width);
         let layout = Rc::new(TextLayout::with_tab_width(&mut self.text.fonts, &spans, width_px, align, tab_width));
         next.insert(key, layout.clone());
         layout
@@ -481,22 +429,6 @@ impl Window {
         let size = fonts.px(points, ppp);
         let face = fonts.primary(FontStyle { family: FamilyId::MONO, bold: false, italic: false });
         fonts.shape(face, size, &[(' ', 0)]).first().map_or(size / 2.0, |g| g.advance)
-    }
-
-    /// The picture of the image at `path`, read again when its file
-    /// changes: its texture and its size in pixels (`None`: it does not read).
-    fn picture(&mut self, ctx: &egui::Context, path: &Path) -> Option<(egui::TextureId, Vec2)> {
-        let stamp = Stamp::of(path);
-        if self.pictures.get(path).is_none_or(|p| p.stamp != stamp) {
-            let read = read_picture(path).ok();
-            let pixels = read.as_ref().map_or([0, 0], |(_, p)| *p);
-            let texture = read.map(|(img, _)| {
-                let size = Vec2::new(img.resolution()[0] as f32, img.resolution()[1] as f32);
-                (ctx.load_texture(path.display().to_string(), img, egui::TextureOptions::LINEAR), size)
-            });
-            self.pictures.insert(path.to_path_buf(), Picture { stamp, texture, pixels });
-        }
-        self.pictures[path].texture.as_ref().map(|(t, size)| (t.id(), *size))
     }
 
     fn document(&mut self, ui: &mut egui::Ui) {
@@ -543,7 +475,7 @@ impl Window {
                 .iter()
                 .map(|&(src, tags)| {
                     let path = docs::image_path(&src.get(), &base);
-                    let picture = self.picture(ui.ctx(), &path);
+                    let picture = self.pictures.show(ui.ctx(), &path);
                     shown.insert(path);
                     match picture {
                         Some((id, pixels)) => (Some(id), fit(pixels, ppp, Vec2::new(width - 2.0 * pad - indent, MAX_IMAGE_HEIGHT)), src, tags),
@@ -576,11 +508,12 @@ impl Window {
             // The button folding its line (or unfolding it), on its left (of
             // the bullet, number or box of a list item), on its first row:
             // shown while folded, or while the pointer is on the line.
+            let block_text = block.text();
             if let Some(fold) = &block.fold {
                 let (_, top, h) = layout.caret(0);
                 let x = match block.kind {
                     BlockKind::Line(m, _) if m.is_list() => {
-                        let lead = block.text().chars().take_while(|c| c.is_whitespace()).count();
+                        let lead = block_text.chars().take_while(|c| c.is_whitespace()).count();
                         origin.x + layout.caret(lead).0 / ppp
                     }
                     _ => rect.min.x,
@@ -591,6 +524,8 @@ impl Window {
                     let response = ui.interact(button, ui.scope_id().with(("fold", i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
                     let color = if response.hovered() { palette::FOREGROUND } else { palette::COMMENT };
                     ui.painter().add(fold_triangle(button.center(), fold.folded, color));
+                    let name = format!("{} {}", if fold.folded { "unfold" } else { "fold" }, block_name(block));
+                    scene::record(ui.painter(), Role::Button, &name, button);
                     if response.clicked() {
                         fold_clicked = Some(fold.toggle.clone());
                     }
@@ -621,6 +556,10 @@ impl Window {
                 _ => 16.0,
             };
             let painter = ui.painter();
+            // The block, in the scene, by its text (a gap has none).
+            if !gap {
+                scene::record(painter, Role::Block, &block_text, rect);
+            }
             if quoted {
                 // The bar on the left of a quote, across the space to the
                 // next block of it.
@@ -660,6 +599,7 @@ impl Window {
                     let response = ui.interact(button, ui.scope_id().with(("run", i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
                     let color = if response.hovered() { palette::FOREGROUND } else { palette::COMMENT };
                     painter.add(run_triangle(button.center(), color));
+                    scene::record(painter, Role::Button, &format!("run {}", block_name(block)), button);
                     if response.clicked() {
                         run_clicked = Some(action);
                     }
@@ -682,6 +622,7 @@ impl Window {
             if ui.is_rect_visible(rect) {
                 // The images.
                 for ((id, _, src, tags), r) in pictures.iter().zip(&picture_rects) {
+                    scene::record(painter, Role::Image, &src.get(), *r);
                     match id {
                         Some(id) => {
                             painter.image(*id, *r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
@@ -712,7 +653,7 @@ impl Window {
                 }
                 let mesh = self.text.atlas.mesh(&self.text.fonts, ui.ctx(), &layout, origin, ppp);
                 ui.painter().add(Shape::mesh(mesh));
-                if let Some(name) = placeholder(block.kind, &block.text()) {
+                if let Some(name) = placeholder(block.kind, &block_text) {
                     let (points, mono) = block_font(block.kind);
                     let look = Look::new(palette::COMMENT).points(points);
                     self.text.paint_at(painter, origin, Align2::LEFT_TOP, &[(name, if mono { look.mono() } else { look })]);
@@ -766,7 +707,7 @@ impl Window {
             self.suggestions(ui.ctx(), at);
         }
         // The pictures of images no longer shown go.
-        self.pictures.retain(|p, _| shown.contains(p));
+        self.pictures.retain(|p| shown.contains(p));
         self.cache = next_cache;
         self.layouts = layouts;
         if drag_started.is_some() {
@@ -904,6 +845,7 @@ impl Window {
             let line = format!("{before}\u{258F}{after}");
             let question = p.question();
             let (label, layout) = text.laid_out_label(ui, &[(question, Look::new(palette::YELLOW)), (&line, Look::new(palette::FOREGROUND).mono())]);
+            scene::record(ui.painter(), Role::Input, &format!("{question}{line}"), label.rect);
             // The whole row of the line is a place to click.
             let row = Rect::from_x_y_ranges(ui.max_rect().x_range(), label.rect.y_range());
             let row = ui.interact(row, id.with("line"), Sense::click()).on_hover_cursor(egui::CursorIcon::Text);
@@ -1026,15 +968,13 @@ impl Window {
         Panel::top("menu").show(ui, |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
                 for (title, items) in MENUS {
-                    ui.menu_button(text.atom(&ctx, title, Look::new(palette::FOREGROUND)), |ui| {
-                        // Items are things to click: a little taller than a line.
-                        ui.spacing_mut().interact_size.y = theme::MENU_ITEM_HEIGHT;
+                    text.menu(ui, title, |ui, text| {
                         for (label, name) in *items {
                             if label.is_empty() {
                                 ui.separator();
                                 continue;
                             }
-                            if menu_item(text, ui, label, command_key(name)) {
+                            if text.menu_item(ui, label, command_key(name)) {
                                 chosen = command(name);
                             }
                         }
@@ -1067,7 +1007,7 @@ impl Window {
                         ui.separator();
                     }
                     for item in group {
-                        if menu_item(text, ui, item.label, item.key) {
+                        if text.menu_item(ui, item.label, item.key) {
                             chosen = Some(item.action.clone());
                         }
                     }
@@ -1094,13 +1034,13 @@ impl Window {
 }
 
 impl Window {
-    /// A window on the document of an editor, in the fonts given; its
-    /// index of the documents known, as given too.
-    fn new(editor: Editor, fonts: FontSystem, index: Index) -> Window {
+    /// A window on the document of an editor, with the text given (see
+    /// `Text::system`); its index of the documents known, as given too.
+    fn new(editor: Editor, text: Text, index: Index) -> Window {
         Window {
             title: window_title(&editor),
             editor,
-            text: Text::new(fonts),
+            text,
             layouts: vec![],
             cache: HashMap::new(),
             last_cursor: None,
@@ -1108,7 +1048,7 @@ impl Window {
             prompt_height: 0.0,
             index,
             indexed: Instant::now(),
-            pictures: HashMap::new(),
+            pictures: Pictures::new(),
             menu: None,
             menus: 0,
             wheel: 0.0,
@@ -1117,11 +1057,17 @@ impl Window {
             listing_scroll: None,
         }
     }
+}
+
+/// Each window of the desktop shows a document of its own (see `casement::run`).
+impl App for Window {
+    fn title(&self) -> String {
+        window_title(&self.editor)
+    }
 
     /// A frame of the window: what blocks of shell printed shows, then
     /// the window, which follows the document shown. The documents to open
-    /// in windows of their own are left in `Editor::windows`, for the
-    /// desktop (see `desktop`).
+    /// in windows of their own are left in `Editor::windows` (see `opened`).
     fn frame(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         // What blocks of shell running printed (not under the menu of a
@@ -1152,6 +1098,32 @@ impl Window {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
     }
+
+    /// The documents to open in windows of their own (a link followed in a
+    /// new window, an entry of a directory, the output of a block of shell),
+    /// each with an index of the documents known read once its panel shows.
+    fn opened(&mut self) -> Vec<Window> {
+        let editors: Vec<Editor> = self.editor.windows.drain(..).collect();
+        let mut windows = vec![];
+        for editor in editors {
+            match Text::system() {
+                Ok(text) => windows.push(Window::new(editor, text, Index::docs_unread(None))),
+                Err(e) => self.failed(e),
+            }
+        }
+        windows
+    }
+
+    /// Closed (or quit, `Ctrl+Q`, back from its first document), its
+    /// document goes (unsaved changes too, as back from it), and a block of
+    /// shell writing to it ends.
+    fn closed(&self) -> bool {
+        self.editor.quit
+    }
+
+    fn failed(&mut self, error: String) {
+        self.editor.status = format!("cannot open a window: {error}");
+    }
 }
 
 impl Window {
@@ -1172,7 +1144,7 @@ impl Window {
                 label(ui, &format!("{name}{mark}"), palette::FOREGROUND);
                 // A picture: its size; it has nothing else to say.
                 if let Some(path) = self.editor.image() {
-                    if let Some([w, h]) = self.pictures.get(path).filter(|p| p.texture.is_some()).map(|p| p.pixels) {
+                    if let Some([w, h]) = self.pictures.pixels(path) {
                         label(ui, &format!("{w} \u{00D7} {h} pixels"), palette::COMMENT);
                     }
                     if !self.editor.status.is_empty() {
@@ -1284,12 +1256,13 @@ impl Window {
         let ppp = ui.ctx().pixels_per_point();
         let room = ui.available_rect_before_wrap();
         let response = ui.interact(room, ui.scope_id().with("picture"), Sense::click());
-        match self.picture(ui.ctx(), path) {
+        match self.pictures.show(ui.ctx(), path) {
             Some((id, pixels)) => {
                 let size = fit(pixels, ppp, room.size());
                 let at = Rect::from_center_size(room.center(), size);
                 let at = Rect::from_min_size(pos2((at.min.x * ppp).round() / ppp, (at.min.y * ppp).round() / ppp), size);
                 ui.painter().image(id, at, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                scene::record(ui.painter(), Role::Image, &path.display().to_string(), at);
             }
             None => {
                 let look = Look::new(palette::COMMENT).points(12.0);
@@ -1297,7 +1270,7 @@ impl Window {
             }
         }
         // Only this picture is kept.
-        self.pictures.retain(|p, _| p == path);
+        self.pictures.retain(|p| p == path);
         if let Some((name, count)) = click_of(&response, ui.input(|i| i.modifiers)) {
             let layout = GuiLayout { layouts: &[] };
             self.editor.pointer_outside(&name, count, &layout);
@@ -1368,6 +1341,8 @@ impl Window {
                     let r = ui.interact(button, ui.scope_id().with(("toggle", i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
                     let color = if r.hovered() { palette::FOREGROUND } else { palette::COMMENT };
                     ui.painter().add(fold_triangle(button.center(), !open, color));
+                    let name = format!("{} {}{}", if open { "collapse" } else { "expand" }, row.entry.name, row.entry.suffix());
+                    scene::record(ui.painter(), Role::Button, &name, button);
                     if r.clicked() {
                         toggled = Some(i);
                     }
@@ -1390,6 +1365,9 @@ impl Window {
                     spans.extend([(" -> ", plain), (link.target.as_str(), ls_look(colors.target(e))), (e.target_suffix(), plain)]);
                 }
                 text.paint_at(&ui.painter().with_clip_rect(clip), pos2(name_x, line.center().y), Align2::LEFT_CENTER, &spans);
+                // The line, in the scene, by its entry's name.
+                let named: String = spans.iter().map(|(s, _)| *s).collect();
+                scene::record_item(ui.painter(), Item::new(Role::Row, named, line).selected(row.selected));
                 if let Some((name, count)) = click_of(&response, modifiers) {
                     clicked = Some((name, count, i, response.interact_pointer_pos()));
                 }
@@ -1471,10 +1449,10 @@ impl Window {
                         }
                         title.context_menu(|ui| {
                             tall(ui);
-                            if menu_item(text, ui, "Go to Title", None) {
+                            if text.menu_item(ui, "Go to Title", None) {
                                 go = Some(Action::Goto(format!("#{}", h.slug)));
                             }
-                            if menu_item(text, ui, "Copy Link to Title", None) {
+                            if text.menu_item(ui, "Copy Link to Title", None) {
                                 let target = docs::Target { doc: me.clone(), loc: docs::Location::Anchor(h.slug.clone()) };
                                 go = Some(Action::CopyText(target.to_string()));
                             }
@@ -1491,10 +1469,10 @@ impl Window {
                         }
                         task.context_menu(|ui| {
                             tall(ui);
-                            if menu_item(text, ui, "Go to Task", None) {
+                            if text.menu_item(ui, "Go to Task", None) {
                                 go = Some(Action::Goto(format!("@{}", t.line)));
                             }
-                            if menu_item(text, ui, "Check", None) {
+                            if text.menu_item(ui, "Check", None) {
                                 go = Some(Action::ToggleCheck(Some(t.offset)));
                             }
                         });
@@ -1554,31 +1532,22 @@ fn main() -> std::process::ExitCode {
 
 /// Opens the window, at ~/nat/first.nat (in $NATASHA_HOME instead of $HOME, when
 /// set); the other documents are reached from it by links. The program
-/// runs until its last window is closed (see `desktop`).
+/// runs until its last window is closed (see `casement::run`).
 fn window() -> Result<(), String> {
     let path = docs::first();
     let index = Index::docs(Some(&path));
     let editor = Editor::open_or_new(&path)?;
-    desktop::run(editor, index)
+    // The app_id names the menu entry (data/natasha.desktop), so the desktop
+    // shows its icon and groups the windows under it.
+    let options = Options { app_id: "natasha".into(), first_size: [900.0, 760.0], other_size: [820.0, 600.0] };
+    casement::run(Window::new(editor, Text::system()?, index), options)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use casement::testing::Driver;
     use natasha_editor::Name;
-
-    #[test]
-    fn images_show_as_large_as_they_are_within_the_column() {
-        // As large as it is (in points), at most as wide as the column and
-        // as tall as allowed, keeping its proportions.
-        let column = Vec2::new(700.0, MAX_IMAGE_HEIGHT);
-        assert_eq!(fit(Vec2::new(200.0, 100.0), 2.0, column), Vec2::new(100.0, 50.0));
-        assert_eq!(fit(Vec2::new(1400.0, 700.0), 1.0, column), Vec2::new(700.0, 350.0));
-        assert_eq!(fit(Vec2::new(100.0, MAX_IMAGE_HEIGHT * 2.0), 1.0, column), Vec2::new(50.0, MAX_IMAGE_HEIGHT));
-        assert_eq!(fit(Vec2::ZERO, 1.0, column), Vec2::ZERO);
-        // A picture opened: at most the window's room.
-        assert_eq!(fit(Vec2::new(4000.0, 1000.0), 1.0, Vec2::new(800.0, 600.0)), Vec2::new(800.0, 200.0));
-    }
 
     #[test]
     fn clicks_off_the_blocks_land_in_the_column() {
@@ -1598,12 +1567,11 @@ mod tests {
         assert_eq!(landing(&[], pos2(300.0, 20.0)), Landing::Outside);
     }
 
-    /// The window on a document, without a window: frames run on the input
-    /// given, a tenth of a second apart.
+    /// The window on a document, without a window (see `casement::testing`):
+    /// frames run on the input given, a tenth of a second apart.
     struct Headless {
         app: Window,
-        ctx: egui::Context,
-        time: f64,
+        driver: Driver,
     }
 
     impl Headless {
@@ -1612,37 +1580,29 @@ mod tests {
         }
 
         fn of(editor: Editor) -> Headless {
-            let ctx = egui::Context::default();
-            theme::install(&ctx);
-            let fonts = FontSystem::new(theme::SANS, theme::MONO).expect("the window's fonts");
             let index = Index::new(&std::env::temp_dir().join(format!("natasha-gui-{}", std::process::id())));
-            let app = Window::new(editor, fonts, index);
-            let mut h = Headless { app, ctx, time: 0.0 };
+            let app = Window::new(editor, Text::system().expect("the window's fonts"), index);
+            let mut h = Headless { app, driver: Driver::new() };
             h.frame(vec![]);
             h
         }
 
         fn frame(&mut self, events: Vec<Event>) -> egui::FullOutput {
-            self.time += 0.1;
-            let screen = Rect::from_min_size(pos2(0.0, 0.0), Vec2::new(900.0, 760.0));
-            let input = egui::RawInput { screen_rect: Some(screen), time: Some(self.time), events, ..Default::default() };
             let app = &mut self.app;
-            let mut out = self.ctx.run_ui(input, |ui| app.show(ui));
-            // Nothing is drawn.
-            out.textures_delta.clear();
-            out
+            self.driver.frame(events, |ui| app.show(ui))
         }
 
         /// A click of a button at a place: moving there, pressing it and
-        /// releasing it, a frame each (the last one's output).
+        /// releasing it, a frame each, then the pointer gone (their outputs).
         fn click(&mut self, at: egui::Pos2, button: egui::PointerButton) -> egui::FullOutput {
-            self.frame(vec![Event::PointerMoved(at)]);
-            let press = |pressed| Event::PointerButton { pos: at, button, pressed, modifiers: egui::Modifiers::NONE };
-            self.frame(vec![press(true)]);
-            let out = self.frame(vec![press(false)]);
-            // Left where it was, the pointer does not hover what shows next.
-            self.frame(vec![Event::PointerGone]);
-            out
+            let app = &mut self.app;
+            self.driver.click(at, button, |ui| app.show(ui))
+        }
+
+        /// A click on what shows `target` (see `casement::Scene::find`).
+        fn click_text(&mut self, target: &str) -> Result<egui::FullOutput, String> {
+            let app = &mut self.app;
+            self.driver.click_text(target, |ui| app.show(ui))
         }
 
         fn right_click(&mut self, at: egui::Pos2) {
@@ -1658,7 +1618,7 @@ mod tests {
         /// its first group.
         fn choose(&mut self, n: usize) -> egui::FullOutput {
             let id = egui::Id::unique(("context-menu", self.app.menus));
-            let menu = self.ctx.memory(|m| m.area_rect(id)).expect("the menu shows");
+            let menu = self.driver.area_rect(id).expect("the menu shows");
             let y = menu.min.y + 6.0 + theme::MENU_ITEM_HEIGHT * (n as f32 + 0.5);
             self.click(pos2(menu.center().x, y), egui::PointerButton::Primary)
         }
@@ -1669,13 +1629,13 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("natasha-gui-picture-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("wide.png");
-        image::RgbaImage::from_pixel(3000, 100, image::Rgba([255, 0, 0, 255])).save(&path).unwrap();
+        casement::image::RgbaImage::from_pixel(3000, 100, casement::image::Rgba([255, 0, 0, 255])).save(&path).unwrap();
         let mut h = Headless::of(Editor::open_or_new(&path).unwrap());
         h.frame(vec![]);
         // Read as large as its file has it (its texture smaller), as wide
         // as the window at most.
-        let picture = &h.app.pictures[&path];
-        assert_eq!((picture.pixels, picture.texture.as_ref().map(|(_, size)| *size)), ([3000, 100], Some(Vec2::new(2048.0, 68.0))));
+        assert_eq!((h.app.pictures.pixels(&path), h.app.pictures.texture_size(&path)), (Some([3000, 100]), Some(Vec2::new(2048.0, 68.0))));
+        assert!(h.driver.snapshot().contains(&format!("image \"{}\"", path.display())), "{}", h.driver.snapshot());
         // Not edited; its menu is that of going elsewhere.
         h.frame(vec![Event::Text("x".into())]);
         assert_eq!(h.app.editor.status, "a picture is only shown, not edited");
@@ -1779,7 +1739,7 @@ mod tests {
         assert!(h.app.editor.selections().is_empty());
         assert_eq!(h.labels()[0], "New Document");
         h.frame(vec![]);
-        assert!(h.ctx.memory(|m| m.area_rect(egui::Id::unique(("context-menu", h.app.menus)))).is_some());
+        assert!(h.driver.area_rect(egui::Id::unique(("context-menu", h.app.menus))).is_some());
     }
 
     #[test]
@@ -1801,13 +1761,13 @@ mod tests {
     fn prompts_take_clicks_and_the_wheel() {
         use egui::PointerButton::Primary;
         let mut h = Headless::new("hello");
-        let margin = h.ctx.global_style().spacing.menu_margin;
+        let margin = h.driver.ctx.global_style().spacing.menu_margin;
         // Without a cursor, a tag is the document's: no_date, hidden or read_only.
         let ask = |h: &mut Headless| {
             h.app.editor.run(&Action::Prompt(natasha_editor::PromptKind::Tag), &natasha_editor::NoLayout);
             h.frame(vec![]);
             h.frame(vec![]);
-            h.ctx.memory(|m| m.area_rect(egui::Id::unique("prompt"))).expect("the prompt shows")
+            h.driver.area_rect(egui::Id::unique("prompt")).expect("the prompt shows")
         };
         let prompt = |h: &Headless| h.app.editor.prompt.clone().expect("a question");
         let r = ask(&mut h);
@@ -1846,6 +1806,31 @@ mod tests {
         assert!(h.app.editor.prompt.is_none());
         assert!(h.app.editor.selections().is_empty());
         assert_eq!(h.app.editor.doc.body(), "hello");
+    }
+
+    #[test]
+    fn agents_read_the_window_and_drive_it_by_what_it_shows() {
+        let mut h = Headless::new("<h1>Title</h1>\nbody\n<h1>Next</h1>");
+        let snapshot = h.driver.snapshot();
+        for line in ["menu \"Edit\"", "block \"Title\"", "block \"body\"", "block \"Next\"", "label \"3 words\""] {
+            assert!(snapshot.contains(line), "no {line} in\n{snapshot}");
+        }
+        // A click on a block places the cursor in it (past its text, at
+        // the middle of the column); what is typed goes there.
+        h.click_text("body").unwrap();
+        h.frame(vec![Event::Text("!".into())]);
+        assert_eq!(h.app.editor.doc.body(), "<h1>Title</h1>\nbody!\n<h1>Next</h1>");
+        // The items of the menu bar, by their names.
+        h.click_text("Edit").unwrap();
+        assert_eq!(h.driver.find("Select All").map(|i| (i.role, i.detail.is_some())), Ok((Role::MenuItem, true)));
+        h.click_text("Select All").unwrap();
+        assert_eq!(h.app.editor.selected_text(), "Title\nbody!\nNext");
+        // The pointer on a title shows its button, which folds it.
+        let title = h.driver.place("block:Title").unwrap();
+        h.frame(vec![Event::PointerMoved(title)]);
+        h.click_text("fold Title").unwrap();
+        assert!(h.app.editor.doc.body().starts_with("<h1 folded>"), "{}", h.app.editor.doc.body());
+        assert!(h.driver.snapshot().contains("button \"unfold Title"), "{}", h.driver.snapshot());
     }
 
     #[test]
@@ -1907,32 +1892,24 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("natasha-gui-windows-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let src = format!("<meta tangle-dir=\"{}\"/>\n<pre lang=\"sh\">\necho one; sleep 0.3; echo two\n</pre>", dir.display());
-        // Each window with a context of its own, as on the desktop (see `desktop`).
-        let window = |editor| {
-            let ctx = egui::Context::default();
-            theme::install(&ctx);
-            (Window::new(editor, FontSystem::new(theme::SANS, theme::MONO).unwrap(), Index::new(&dir)), ctx)
-        };
-        let mut time = 0.0;
-        let mut frame = |(w, ctx): &mut (Window, egui::Context)| {
-            time += 0.1;
-            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), Vec2::new(900.0, 760.0))), time: Some(time), ..Default::default() };
-            let mut out = ctx.run_ui(input, |ui| w.frame(ui));
-            out.textures_delta.clear();
+        // Each window with a context of its own, as on the desktop (see `casement::run`).
+        let window = |w: Window| (w, Driver::new());
+        let frame = |(w, driver): &mut (Window, Driver)| {
+            let out = driver.frame(vec![], |ui| w.frame(ui));
             out.viewport_output.get(&egui::ViewportId::ROOT).map(|v| v.repaint_delay)
         };
         let mut editor = Editor::from_source(&src).unwrap();
         editor.name = Some(dir.join("doc.nat"));
-        let mut main = window(editor);
+        let mut main = window(Window::new(editor, Text::system().unwrap(), Index::new(&dir)));
         let at = main.0.editor.doc.text.text.find("echo").unwrap();
         main.0.editor.run(&Action::RunBlock(Some(at)), &natasha_editor::NoLayout);
         frame(&mut main);
         // What the desktop opens in a window of its own.
-        let opened: Vec<Editor> = main.0.editor.windows.drain(..).collect();
+        let opened = main.0.opened();
         assert_eq!(opened.len(), 1);
         let mut output = window(opened.into_iter().next().unwrap());
         assert!(output.0.title.starts_with("Natasha \u{2014} shell/"), "{}", output.0.title);
-        let shown = |w: &(Window, egui::Context)| w.0.editor.doc.body();
+        let shown = |w: &(Window, Driver)| w.0.editor.doc.body();
         // What it prints shows as it prints it: its window is drawn again
         // and again while it runs.
         let start = Instant::now();
