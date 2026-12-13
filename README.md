@@ -25,6 +25,21 @@ cargo run -p natasha-cli -- tangle notes              # its code, written to its
 
 [`examples/tour.nat`](examples/tour.nat) shows every kind of markup.
 
+## Vibecoded
+
+Natasha was vibecoded from start to end: written entirely by an agent, to do
+exactly what I need, the way I want it done. It has no plugins, no settings
+and no themes to choose from, and it will not get them.
+
+We have reached the point where software no longer needs to be extremely
+extensible: just tell your agent to write the application you want, the way
+you want it. Natasha may be a good place to start from for your own use, and
+from there it is yours to change: if you want other colors, don't look for an
+option, ask your agent to change them.
+
+It is the same idea as [Omarchy](https://omarchy.org)'s and Curtis Yarvin's
+[self-driving computer](https://graymirror.substack.com/p/toward-the-self-driving-computer).
+
 ## Documents
 
 A document (a `.nat` file) is text with markup, written like HTML:
