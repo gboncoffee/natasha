@@ -1,0 +1,13 @@
+[package]
+name = "natasha-cli"
+description = "Command line interface of Natasha"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "nat"
+path = "src/main.rs"
+
+[dependencies]
+natasha-doc.workspace = true

@@ -1450,6 +1450,86 @@ dependencies = [
 ]
 
 [[package]]
+name = "natasha-cli"
+version = "0.1.0"
+dependencies = [
+ "natasha-doc",
+]
+
+[[package]]
+name = "natasha-doc"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "ec4rs",
+ "libc",
+]
+
+[[package]]
+name = "natasha-editor"
+version = "0.1.0"
+dependencies = [
+ "natasha-doc",
+ "natasha-syntax",
+]
+
+[[package]]
+name = "natasha-gui"
+version = "0.1.0"
+dependencies = [
+ "egui",
+ "egui-wgpu",
+ "egui-winit",
+ "image",
+ "natasha-cli",
+ "natasha-doc",
+ "natasha-editor",
+ "natasha-text",
+ "pollster",
+ "winit",
+]
+
+[[package]]
+name = "natasha-syntax"
+version = "0.1.0"
+dependencies = [
+ "tree-sitter",
+ "tree-sitter-bash",
+ "tree-sitter-c",
+ "tree-sitter-cpp",
+ "tree-sitter-css",
+ "tree-sitter-diff",
+ "tree-sitter-go",
+ "tree-sitter-haskell",
+ "tree-sitter-highlight",
+ "tree-sitter-html",
+ "tree-sitter-java",
+ "tree-sitter-javascript",
+ "tree-sitter-json",
+ "tree-sitter-lua",
+ "tree-sitter-md",
+ "tree-sitter-python",
+ "tree-sitter-ruby",
+ "tree-sitter-rust",
+ "tree-sitter-sequel",
+ "tree-sitter-systemverilog",
+ "tree-sitter-toml-ng",
+ "tree-sitter-typescript",
+ "tree-sitter-yaml",
+]
+
+[[package]]
+name = "natasha-text"
+version = "0.1.0"
+dependencies = [
+ "freetype-rs",
+ "harfrust 0.16.2",
+ "unicode-linebreak",
+ "unicode-segmentation",
+ "yeslogic-fontconfig-sys",
+]
+
+[[package]]
 name = "ndk"
 version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2526,86 +2606,6 @@ name = "strict-num"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6637bab7722d379c8b41ba849228d680cc12d0a45ba1fa2b48f2a30577a06731"
-
-[[package]]
-name = "sw-cli"
-version = "0.1.0"
-dependencies = [
- "sw-doc",
-]
-
-[[package]]
-name = "sw-doc"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "ec4rs",
- "libc",
-]
-
-[[package]]
-name = "sw-editor"
-version = "0.1.0"
-dependencies = [
- "sw-doc",
- "sw-syntax",
-]
-
-[[package]]
-name = "sw-gui"
-version = "0.1.0"
-dependencies = [
- "egui",
- "egui-wgpu",
- "egui-winit",
- "image",
- "pollster",
- "sw-cli",
- "sw-doc",
- "sw-editor",
- "sw-text",
- "winit",
-]
-
-[[package]]
-name = "sw-syntax"
-version = "0.1.0"
-dependencies = [
- "tree-sitter",
- "tree-sitter-bash",
- "tree-sitter-c",
- "tree-sitter-cpp",
- "tree-sitter-css",
- "tree-sitter-diff",
- "tree-sitter-go",
- "tree-sitter-haskell",
- "tree-sitter-highlight",
- "tree-sitter-html",
- "tree-sitter-java",
- "tree-sitter-javascript",
- "tree-sitter-json",
- "tree-sitter-lua",
- "tree-sitter-md",
- "tree-sitter-python",
- "tree-sitter-ruby",
- "tree-sitter-rust",
- "tree-sitter-sequel",
- "tree-sitter-systemverilog",
- "tree-sitter-toml-ng",
- "tree-sitter-typescript",
- "tree-sitter-yaml",
-]
-
-[[package]]
-name = "sw-text"
-version = "0.1.0"
-dependencies = [
- "freetype-rs",
- "harfrust 0.16.2",
- "unicode-linebreak",
- "unicode-segmentation",
- "yeslogic-fontconfig-sys",
-]
 
 [[package]]
 name = "syn"

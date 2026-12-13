@@ -1,6 +1,6 @@
 ---
 name: add-command
-description: Add a new editor command to The Software (sw-editor / sw-gui) — wires it into the Alt+X command prompt, the menu bar and, when it makes sense, a key binding, with docs and tests. Use whenever the user asks for a new action, command, shortcut or menu item in the editor.
+description: Add a new editor command to Natasha (natasha-editor / natasha-gui) — wires it into the Alt+X command prompt, the menu bar and, when it makes sense, a key binding, with docs and tests. Use whenever the user asks for a new action, command, shortcut or menu item in the editor.
 ---
 
 # Adding a command
@@ -9,14 +9,14 @@ A *command* is something the editor does, reachable in three ways that must
 stay in sync:
 
 1. **By name**, in the `Command: ` prompt (`Alt+X`) — `COMMANDS` in
-   `crates/sw-editor/src/keys.rs`.
+   `crates/natasha-editor/src/keys.rs`.
 2. **From the menu bar** — `MENUS` in the same file (the GUI draws it from
-   there; `crates/sw-gui` needs no change).
+   there; `crates/natasha-gui` needs no change).
 3. **By a key**, when one makes sense — `binding()` and `KEYMAP` in the same
    file.
 
-Every command runs an `Action` (`crates/sw-editor/src/action.rs`), executed
-by `Editor::exec` (`crates/sw-editor/src/editor.rs`). Read those three files
+Every command runs an `Action` (`crates/natasha-editor/src/action.rs`), executed
+by `Editor::exec` (`crates/natasha-editor/src/editor.rs`). Read those three files
 before starting.
 
 ## Steps
@@ -84,7 +84,7 @@ plain, descriptive style already there.
 
 - The unit test `keys::tests::commands` already checks every `COMMANDS`
   entry resolves and every `MENUS` item names a command — run it.
-- Add a test for the behavior itself in `crates/sw-editor/tests/` (
+- Add a test for the behavior itself in `crates/natasha-editor/tests/` (
   `editing.rs` for text, `documents.rs` for documents/links/prompts), driving
   it through keys (`keys(&mut e, &["Alt+X"])`, `typing(...)`, `Enter`) the
   way the existing tests do.

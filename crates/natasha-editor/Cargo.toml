@@ -1,0 +1,10 @@
+[package]
+name = "natasha-editor"
+description = "Host-independent editing model of Natasha: view, cursors and editing actions"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+natasha-doc.workspace = true
+natasha-syntax.workspace = true

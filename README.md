@@ -1,4 +1,4 @@
-# The Software
+# Natasha
 
 An editor of *hypertext documents* that understands what they say. A document
 is text with markup, written like HTML: titles, lists, checklists, links,
@@ -16,18 +16,18 @@ what they print shown as they print it, in a window of its own
 ([Running blocks of shell](#running-blocks-of-shell)).
 
 ```bash
-./install.sh                                     # build and install it in ~/usr: sw, its menu entry, its icon
-cargo run -p sw-gui                              # the editor, at ~/sw/first.sw
-cargo run -p sw-cli -- render examples/tour.sw   # the document as Markdown
-cargo run -p sw-cli -- outline examples/tour.sw  # what it means: its titles
-cargo run -p sw-cli -- tangle notes              # its code, written to its files
+./install.sh                                     # build and install it in ~/usr: natasha, its menu entry, its icon
+cargo run -p natasha-gui                              # the editor, at ~/nat/first.nat
+cargo run -p natasha-cli -- render examples/tour.nat   # the document as Markdown
+cargo run -p natasha-cli -- outline examples/tour.nat  # what it means: its titles
+cargo run -p natasha-cli -- tangle notes              # its code, written to its files
 ```
 
-[`examples/tour.sw`](examples/tour.sw) shows every kind of markup.
+[`examples/tour.nat`](examples/tour.nat) shows every kind of markup.
 
 ## Documents
 
-A document (a `.sw` file) is text with markup, written like HTML:
+A document (a `.nat` file) is text with markup, written like HTML:
 
 ```html
 <meta creation="2026-12-06T14:30:05-03:00"/>
@@ -55,7 +55,7 @@ And a quoted verse.
 <li><input type="checkbox" checked/> a done one</li>
 </ul>
 <pre lang="sh">
-ls -la | grep "<sw>"
+ls -la | grep "<natasha>"
 </pre>
 ```
 
@@ -85,7 +85,7 @@ ls -la | grep "<sw>"
 * `<verse>` and `</verse>`, each alone on a line, hold a **verse** (as
   org-mode's `#+BEGIN_VERSE`): its lines, text with spans like any other,
   broken as they are written, empty ones too. A line of a verse can be
-  **scanned** (`sw_doc::verse`): `‧` (U+2027) separates its poetic
+  **scanned** (`natasha_doc::verse`): `‧` (U+2027) separates its poetic
   syllables and `ˈ` (U+02C8) starts a stressed one; spaces do not separate
   syllables (`e os` is one): `ˈAs‧ˈ ar‧mas‧ˈ e os‧ ba‧ˈrões‧ as‧si‧na‧ˈla‧dos`.
 * `<quote>` and `</quote>`, each alone on a line, hold a **quote** (as
@@ -106,10 +106,10 @@ ls -la | grep "<sw>"
   anywhere else.
 
 A document is one text: a string, with its formatting as ranges over it
-(`sw_doc::text`). A block of code is a run of lines formatted as code in the
+(`natasha_doc::text`). A block of code is a run of lines formatted as code in the
 same language, going to the same file, a verse a run of lines formatted
 as verse, and a quote a run of lines formatted as quoted: its paragraphs and
-the lines of its verses. `sw fmt` prints the canonical markup.
+the lines of its verses. `natasha fmt` prints the canonical markup.
 
 Documents written when code was a language still open: their `<pre>` and
 `<pre closed>` blocks are blocks of code, and their `<code>` is code in the
@@ -117,7 +117,7 @@ text.
 
 ## What the editor understands
 
-`sw_doc::semantics` reads the meaning of a text from its markup:
+`natasha_doc::semantics` reads the meaning of a text from its markup:
 
 * its **outline**: the titles, by level, each with a *slug* that is a place
   links can go to (`## Next steps` is `#next-steps`; a repeated title gets
@@ -128,7 +128,7 @@ text.
 * its **links**, and its **blocks of code** with their languages;
 * counts of all that, and of its words.
 
-`sw_doc::index` reads every document it knows (those of `~/sw` and those
+`natasha_doc::index` reads every document it knows (those of `~/nat` and those
 linked to from them, see [Your documents](#your-documents)), again when its
 file changes, to answer what only several documents say: the **backlinks** of a document
 (the links of the others to it), the links that **lead nowhere** (no such
@@ -141,9 +141,9 @@ done.
 
 ## Your documents
 
-Your documents live in **`~/sw`**. The window always opens
-**`~/sw/first.sw`** (`first`), the first of them (a new one, until it is
-saved); the others are reached from it by [links](#links) (`$SW_HOME` stands
+Your documents live in **`~/nat`**. The window always opens
+**`~/nat/first.nat`** (`first`), the first of them (a new one, until it is
+saved); the others are reached from it by [links](#links) (`$NATASHA_HOME` stands
 for the home directory when set). The window's title names the document
 shown.
 
@@ -154,23 +154,23 @@ the first: none is above the others. Closing one (or `Ctrl+Q` in it, or
 dropped; the program ends with its last window.
 
 Documents elsewhere are known by being linked to: those `first` links to
-(`<a href="~/src/calc/index.sw">`) are offered with those of `~/sw` and what
+(`<a href="~/src/calc/index.nat">`) are offered with those of `~/nat` and what
 they say counts with what those say; and, while one of them is edited, so
-are the documents outside `~/sw` it links to, those they link to, and so on
-(`~/src/calc/index.sw` → `./parser.sw` → `./lexer.sw`), as its links are,
+are the documents outside `~/nat` it links to, those they link to, and so on
+(`~/src/calc/index.nat` → `./parser.nat` → `./lexer.nat`), as its links are,
 saved or not. A document linked to is known before it is written, to be
-opened and written. They are named by their paths (`~/src/calc/index.sw`,
-`/srv/notes.sw`).
+opened and written. They are named by their paths (`~/src/calc/index.nat`,
+`/srv/notes.nat`).
 
 * `Ctrl+T` starts an **anonymous** document, named after the time it was
-  created (`~/sw/20261206-143005.sw`, written there when saved), and enters
+  created (`~/nat/20261206-143005.nat`, written there when saved), and enters
   it; `Alt+Left` comes back.
-* `Ctrl+O` asks `Open: ` and enters the document of that name, one of `~/sw`
-  (`notes`; a new one when there is none). A path (`./x`, `/a/b.sw`,
-  `~/x.sw`) is opened as a link of the document goes to it: relative to the
-  document's directory (`.sw` added when it has no extension).
-* A file that is no document (no `.sw`), opened or followed to by a link,
-  is opened as what it holds (`sw_doc::files::Kind`):
+* `Ctrl+O` asks `Open: ` and enters the document of that name, one of `~/nat`
+  (`notes`; a new one when there is none). A path (`./x`, `/a/b.nat`,
+  `~/x.nat`) is opened as a link of the document goes to it: relative to the
+  document's directory (`.nat` added when it has no extension).
+* A file that is no document (no `.nat`), opened or followed to by a link,
+  is opened as what it holds (`natasha_doc::files::Kind`):
   * **text** (UTF-8, no NUL byte: `./main.rs`, `~/LICENSE`) is one block
     of code, in the language of its extension, edited as any (see
     [Code](#code)), indented as the `.editorconfig` files over it say, and
@@ -192,8 +192,8 @@ opened and written. They are named by their paths (`~/src/calc/index.sw`,
   `Alt+Left` comes back from them as from a document; a file of text, a
   picture or a directory is not renamed, deleted, tangled nor exported as
   a document is.
-* `Ctrl+R` asks for a **name**: `ideas` makes the document `~/sw/ideas.sw`
-  (saved there, its old file in `~/sw` removed). A name that is taken is
+* `Ctrl+R` asks for a **name**: `ideas` makes the document `~/nat/ideas.nat`
+  (saved there, its old file in `~/nat` removed). A name that is taken is
   refused, and `first` keeps its name. A path names a document anywhere
   (relative to the document's directory).
 * `delete-document` (File, Delete…) asks `Delete the document? (y/n)`:
@@ -224,7 +224,7 @@ Asked for a path or a directory (`Image: `, `Tangle to: `, `Default tangle
 to: `, `Tangle directory: `, `Export to: `), or a new name, which any text
 can be, none is chosen as the line is typed: what is offered first (the
 directory it has, `~`) is chosen only while nothing is typed, so that
-typing `~` answers `~`, though `~/sw` is offered; `Down` chooses the first
+typing `~` answers `~`, though `~/nat` is offered; `Down` chooses the first
 match and `Tab` completes the line to it. Asked for something to choose
 among (a document, a target, a command, a language, a tag), the best match
 is chosen as the line is typed, but for a path (`/`, `~`, `./`, `../`),
@@ -254,7 +254,7 @@ The menu bar at the top of the window (File, Edit, Format, Code, Go, View) has
 the commands of the keys, each shown with its key.
 
 A right click shows a menu of what can be done with what it is on
-(`sw_editor::Editor::menu`), each item with its key, if any:
+(`natasha_editor::Editor::menu`), each item with its key, if any:
 
 * on a link: follow it (open it in the browser, a URL), copy where it goes;
 * on an image, its text or its picture: copy the path of its file, tag it;
@@ -297,13 +297,13 @@ Targets:
 
 | Target | Place |
 |---|---|
-| `notes` | the start of `~/sw/notes.sw` |
+| `notes` | the start of `~/nat/notes.nat` |
 | `notes#ideas` | the anchor `ideas` of `notes`, or its title whose slug is `ideas` |
 | `notes@12` | the start of its line 12 (counting from 1) |
 | `notes@12.5` | character 5 of its line 12 |
 | `#ideas`, `@3.5` | a place of the document of the link |
-| `./other`, `/a/b.sw` | a document by its path (relative to the document of the link) |
-| `https://example.com/a`, `mailto:me@example.com` | a URL: out of The Software, opened in the browser |
+| `./other`, `/a/b.nat` | a document by its path (relative to the document of the link) |
+| `https://example.com/a`, `mailto:me@example.com` | a URL: out of Natasha, opened in the browser |
 
 `Ctrl+Shift+L` copies the target of the cursor's place (`notes@2.14`), and
 `Ctrl+K` asks for a target and makes the selected text a link to it (without
@@ -525,7 +525,7 @@ or a verse, of a run of lines after an empty one (a stanza).
 
 A block of code is edited as code:
 
-* Its text is **highlighted** in its language (`sw_syntax`, by
+* Its text is **highlighted** in its language (`natasha_syntax`, by
   tree-sitter): keywords, strings, comments, numbers, functions, types…
   each in a color of its own. Its language is the one it names, or the
   document's (`lang`), or else that of the extension of the file it is
@@ -539,7 +539,7 @@ A block of code is edited as code:
   highlighted in its own. Another language (`text`) shows as it is. A file
   of text opened is one block of code, in the language of its extension
   (see [Your documents](#your-documents)).
-* It is indented as the **`.editorconfig`** files say (`sw_doc::editorconfig`,
+* It is indented as the **`.editorconfig`** files say (`natasha_doc::editorconfig`,
   see [editorconfig.org](https://editorconfig.org)) of **its file**: the
   one it is tangled to, or, for a block tangled to none, a file of its
   language in the document's tangle directory (`block.rs` there; see
@@ -569,7 +569,7 @@ by name. While the markup is open (`Ctrl+E`), nothing is highlighted, and
 #### Its structure
 
 A block of code is also edited by its **structure**, as tree-sitter reads
-it in its language (`sw_syntax::Tree`): its text stays what is edited, its
+it in its language (`natasha_syntax::Tree`): its text stays what is edited, its
 tree a guide. Only the named nodes count (an `if`, a call, an argument, not
 the keywords and the punctuation between them), never the whole block,
 and nodes one inside the other with the same text are one (a call and its
@@ -614,11 +614,11 @@ it parses.
   hole for it (the body of an `if`, the value of a `match`), its lines
   moved to its indentation.
 
-The templates are `sw_syntax::templates`, written as text with holes
+The templates are `natasha_syntax::templates`, written as text with holes
 (`if ${cond} {\n\t${=body}\n}`: a tab is a level of indentation, as the
 `.editorconfig` says, and `${=body}` the hole what is wrapped goes in).
 Rust, Go, C and SystemVerilog have them (and the categories and the
-separators of their lists, `sw_syntax::langs`):
+separators of their lists, `natasha_syntax::langs`):
 
 * Rust: `let`, `letmut`, `if`, `iflet`, `else`, `match`, `arm`, `for`,
   `while`, `whilelet`, `loop`, `fn`, `struct`, `enum`, `impl`,
@@ -639,7 +639,7 @@ node, raises it and wraps it.
 
 ### Folding
 
-A line holding others (`sw_doc::folds`) can be folded: a title its
+A line holding others (`natasha_doc::folds`) can be folded: a title its
 section, a list item its nested items, a block of code its lines but the
 first. Folded, what it holds is hidden, an ellipsis after the line (`…`,
 which unfolds it when clicked). A triangle on the left of the line (of
@@ -718,8 +718,8 @@ directory listed, keys and clicks go through its entries (see
 [Directories](#directories)). Documents open without a cursor (an empty one
 can be typed into at once); a motion starts one.
 
-The keymap is `sw_editor::keys::binding`; key names are those of
-`sw_editor::keys::key_event_name` (a typed character is named by itself;
+The keymap is `natasha_editor::keys::binding`; key names are those of
+`natasha_editor::keys::key_event_name` (a typed character is named by itself;
 other keys are `Enter`, `Backspace`, `Tab`, `Left`, `F1`…, with the
 modifiers `Ctrl+`, `Alt+`, `Shift+` in that order).
 
@@ -763,7 +763,7 @@ fn not_written() {}
   [Code](#code)), only when that changes what it holds (its directories
   made).
   Files no block goes to any more are left as they are. Only documents
-  (`.sw` files) are tangled, and never written to.
+  (`.nat` files) are tangled, and never written to.
 * A project can be several documents: a file is made of the blocks going to
   it of **every document** that may share it (those known while the
   document tangled is edited, see [Your documents](#your-documents), and
@@ -775,7 +775,7 @@ fn not_written() {}
 saved or not: the status bar says how many files were written. With
 `toggle-tangle-on-save` (File, Tangle on Save) the document is tangled too
 whenever it is saved (`tangle-on-save="yes"` in its metadata); by default it
-is only by the command and by `sw tangle`. `tangle-to` (Format, Tangle Block
+is only by the command and by `natasha tangle`. `tangle-to` (Format, Tangle Block
 To…) asks for the file of the block of the cursor (`no`: none; nothing,
 answered as typed with `Ctrl+Enter`: the document's). `default-language`,
 `default-tangle-to` and `tangle-dir` (Format, Default Language…, Default
@@ -802,7 +802,7 @@ nothing, and what it prints, to its output and its errors, is kept as it is
 printed.
 
 What it prints goes to a new document, **`shell/<time>`**
-(`~/sw/shell/20261209-143005.sw`), opened at once in a **window of its
+(`~/nat/shell/20261209-143005.nat`), opened at once in a **window of its
 own**, as it prints it: the document holds a link to the block run
 (`notes@12`), then a block of code where its output goes, a line at a time
 as they come, and, once it ends, a paragraph right after it saying how
@@ -818,7 +818,7 @@ exit status 2
 
 It runs in the background, the windows going on meanwhile, several at once
 too; the status bar of its window says `running notes@12 (sh)`, then `ran
-notes@12: exit status 0`. Its window is a window of The Software like the first: its
+notes@12: exit status 0`. Its window is a window of Natasha like the first: its
 document is tagged `read_only` (see [Tags](#tags)): untagged, it can be
 edited (what is done before more output comes is no longer undone). It is
 saved, and links are followed from it (the output goes on to the document,
@@ -873,10 +873,10 @@ writes there the document as it is, saved or not, then every document it
 links to, those they link to, and so on, each a page:
 
 * A page is at the path of its document relative to the first one's
-  directory, `.html` for `.sw`: from `~/site/index.sw` to `~/public`,
-  `~/site/posts/a.sw` is `~/public/posts/a.html`. A document out of that
-  directory is at its name in `~/sw` (`literature/sonnet` is
-  `~/public/literature/sonnet.html`), or, out of `~/sw` too, at its file's
+  directory, `.html` for `.nat`: from `~/site/index.nat` to `~/public`,
+  `~/site/posts/a.nat` is `~/public/posts/a.html`. A document out of that
+  directory is at its name in `~/nat` (`literature/sonnet` is
+  `~/public/literature/sonnet.html`), or, out of `~/nat` too, at its file's
   name; numbered when another page is there (`index-2.html`).
 * The files they link to (`<a href="./cv.pdf">`) and the pictures of their
   images are copied the same way; those out of that directory, to the
@@ -928,7 +928,7 @@ is only that:
 Projects/
 <ul>
 <li><a href="./projects/calc">Calc</a></li>
-<li><a href="./projects/sw">The Software</a></li>
+<li><a href="./projects/natasha">Natasha</a></li>
 </ul>
 <h2 tags="footer">Footer</h2>
 © Me, <a href="https://creativecommons.org/licenses/by-nc/4.0/">CC BY-NC</a>
@@ -954,30 +954,30 @@ Projects/
 
 ## Command line
 
-`sw` without arguments opens the window; with them, it runs a command
-(`install.sh` installs the window's program, `sw-gui`, as `sw`, in the
+`natasha` without arguments opens the window; with them, it runs a command
+(`install.sh` installs the window's program, `natasha-gui`, as `natasha`, in the
 `bin` of `~/usr` or of the prefix given to it, with its menu entry,
-[`data/sw.desktop`](data/sw.desktop), in `share/applications` and its icon
+[`data/natasha.desktop`](data/natasha.desktop), in `share/applications` and its icon
 in `share/icons/hicolor`, where the desktop finds them if it looks there
 (that `share` in `XDG_DATA_DIRS`, or its directories linked from
-`~/.local/share`); `sw-cli` builds the commands alone, also as `sw`):
+`~/.local/share`); `natasha-cli` builds the commands alone, also as `natasha`):
 
 ```
-sw                             open the window, at ~/sw/first.sw
-sw render <doc>                print the document as Markdown
-sw export md|html <doc> [out]  render it as Markdown or HTML
-sw export site <doc> <dir>     write it and the documents it links to as a website
-sw fmt <doc>                   print it in canonical form
-sw outline <doc>               its titles, with their lines and slugs
-sw tasks [<doc>]               its tasks (without a document: the open tasks of ~/sw
-                               and of the documents first links to)
-sw links <doc>                 its links, those leading nowhere marked
-sw backlinks <doc>             the links of the documents known with it to it
-sw tangle <doc>...             write their blocks of code to their files
+natasha                             open the window, at ~/nat/first.nat
+natasha render <doc>                print the document as Markdown
+natasha export md|html <doc> [out]  render it as Markdown or HTML
+natasha export site <doc> <dir>     write it and the documents it links to as a website
+natasha fmt <doc>                   print it in canonical form
+natasha outline <doc>               its titles, with their lines and slugs
+natasha tasks [<doc>]               its tasks (without a document: the open tasks of ~/nat
+                                    and of the documents first links to)
+natasha links <doc>                 its links, those leading nowhere marked
+natasha backlinks <doc>             the links of the documents known with it to it
+natasha tangle <doc>...             write their blocks of code to their files
 ```
 
 `<doc>` is a file (relative to the working directory, as for any command)
-or the name of a document of `~/sw`. Each line of text is
+or the name of a document of `~/nat`. Each line of text is
 a paragraph (empty ones are left out); a verse keeps its lines broken,
 without its scansion, and a quote is one in both (its lines after `>` in
 Markdown, a `<blockquote>` in HTML). In the HTML, prose is justified, titles are anchors by their slugs and links
@@ -986,7 +986,7 @@ path to another file, to it); the sections of its titles tagged `sidebar`
 and `footer` are its sidebar and its footer, its image tagged `favicon` its
 icon, and its blocks of code tagged `raw` are written as they are. What is
 tagged `hidden` is in neither. Images are images in both, their texts their descriptions.
-`sw export site` exports as `export-html` does (see
+`natasha export site` exports as `export-html` does (see
 [Exporting](#exporting)): it prints each page and file, written or not
 (`unchanged`), and what was not exported, with why.
 
@@ -994,21 +994,21 @@ tagged `hidden` is in neither. Images are images in both, their texts their desc
 
 | Crate | Role |
 |---|---|
-| `sw-doc` | Documents: rich text (`text.rs`: a string with its formatting as ranges, places as offsets and depths among markers, edits that move places along), the markup format (`format.rs`, parsed and printed with round trip), what the text means (`semantics.rs`), what `.editorconfig` files say of a file (`editorconfig.rs`), what its lines hold and fold (`folds.rs`), the index of the documents known, those of `~/sw` and those linked to (`index.rs`), export to Markdown and HTML (`export.rs`) and of a document and those it links to as a website (`site.rs`), where documents live, how links name places and what paths typed go on to (`docs.rs`), what a file is, copying, moving and deleting files and opening the others with the system's programs (`files.rs`), directories as `ls -lF` lists them (`listing.rs`) with the colors of `ls --color` (`lscolors.rs`), the trash of freedesktop.org (`trash.rs`), tangling blocks of code into files (`tangle.rs`) and running blocks of shell (`shell.rs`). |
-| `sw-editor` | Editing kernel independent of any GUI: the view (styled blocks plus the places of the cursor), multiple selections kept valid across edits, undo, the editing actions (`action.rs`), the keys and clicks that run them (`keys.rs`), the menu of a right click (`editor/menu.rs`), the blocks of shell running in the background (`editor/shell.rs`), blocks of code edited as code, highlighted and indented (`editor/code.rs`), and directories listed, gone through and whose entries are copied, moved, renamed and deleted (`editor/directory.rs`). |
-| `sw-syntax` | Highlighting of code by tree-sitter: the grammars and queries of the languages known, by their names and the extensions of their files, and what each piece of a text in one of them is (a keyword, a string…), code of other languages inside it too. |
-| `sw-text` | The typographic stack, independent of any GUI: fontconfig (loaded at run time) matches fonts, finds a fallback font for every character the requested one lacks and dictates rendering options; HarfRust shapes; UAX #14 line breaking and grapheme clusters give lines and cursor positions; FreeType hints and rasterizes. |
-| `sw-gui` | The windows (the first one, and one for each document opened in a window of its own, an entry of a directory clicked or the output of a block of shell run), each a window of winit drawn by wgpu, its egui fed by egui-winit, none above the others, the program ending with the last one (`desktop.rs`): turns key presses and clicks into key names, draws the view, the selections, the pictures of images and the panel of what the document means (all text laid out by `sw-text`, `text.rs`), shows a picture opened and a directory listed (its names in the colors of `ls`), opens the files of other kinds with `xdg-open`, and provides layout for vertical motion. |
-| `sw-cli` | `sw render`, `export`, `fmt`, `outline`, `tasks`, `links`, `backlinks`, `tangle` (a library the window's program runs when given arguments, and a program of its own). |
+| `natasha-doc` | Documents: rich text (`text.rs`: a string with its formatting as ranges, places as offsets and depths among markers, edits that move places along), the markup format (`format.rs`, parsed and printed with round trip), what the text means (`semantics.rs`), what `.editorconfig` files say of a file (`editorconfig.rs`), what its lines hold and fold (`folds.rs`), the index of the documents known, those of `~/nat` and those linked to (`index.rs`), export to Markdown and HTML (`export.rs`) and of a document and those it links to as a website (`site.rs`), where documents live, how links name places and what paths typed go on to (`docs.rs`), what a file is, copying, moving and deleting files and opening the others with the system's programs (`files.rs`), directories as `ls -lF` lists them (`listing.rs`) with the colors of `ls --color` (`lscolors.rs`), the trash of freedesktop.org (`trash.rs`), tangling blocks of code into files (`tangle.rs`) and running blocks of shell (`shell.rs`). |
+| `natasha-editor` | Editing kernel independent of any GUI: the view (styled blocks plus the places of the cursor), multiple selections kept valid across edits, undo, the editing actions (`action.rs`), the keys and clicks that run them (`keys.rs`), the menu of a right click (`editor/menu.rs`), the blocks of shell running in the background (`editor/shell.rs`), blocks of code edited as code, highlighted and indented (`editor/code.rs`), and directories listed, gone through and whose entries are copied, moved, renamed and deleted (`editor/directory.rs`). |
+| `natasha-syntax` | Highlighting of code by tree-sitter: the grammars and queries of the languages known, by their names and the extensions of their files, and what each piece of a text in one of them is (a keyword, a string…), code of other languages inside it too. |
+| `natasha-text` | The typographic stack, independent of any GUI: fontconfig (loaded at run time) matches fonts, finds a fallback font for every character the requested one lacks and dictates rendering options; HarfRust shapes; UAX #14 line breaking and grapheme clusters give lines and cursor positions; FreeType hints and rasterizes. |
+| `natasha-gui` | The windows (the first one, and one for each document opened in a window of its own, an entry of a directory clicked or the output of a block of shell run), each a window of winit drawn by wgpu, its egui fed by egui-winit, none above the others, the program ending with the last one (`desktop.rs`): turns key presses and clicks into key names, draws the view, the selections, the pictures of images and the panel of what the document means (all text laid out by `natasha-text`, `text.rs`), shows a picture opened and a directory listed (its names in the colors of `ls`), opens the files of other kinds with `xdg-open`, and provides layout for vertical motion. |
+| `natasha-cli` | `natasha render`, `export`, `fmt`, `outline`, `tasks`, `links`, `backlinks`, `tangle` (a library the window's program runs when given arguments, and a program of its own). |
 
 ### Text rendering
 
 No text goes through egui's text engine, whose own rasterizer, hinting,
 contrast curve and whole pixel glyph positions make small text look unlike
 the desktop's. The document's text and the window's own (menus, status bar,
-prompt, suggestions, panel, labels of blocks of code) go through `sw-text`,
+prompt, suggestions, panel, labels of blocks of code) go through `natasha-text`,
 the same pipeline Qt and Pango use on the desktop, so they look like the rest
-of it; egui only lays out the widgets, as large as `sw-text` measures their
+of it; egui only lays out the widgets, as large as `natasha-text` measures their
 text:
 
 - Sizes are in points, converted with the desktop's font resolution

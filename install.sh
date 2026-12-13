@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Builds The Software and installs it under a prefix, ~/usr or the directory
-# given, where the desktop's standards put things: the program as `sw` in
+# Builds Natasha and installs it under a prefix, ~/usr or the directory
+# given, where the desktop's standards put things: the program as `natasha` in
 # <prefix>/bin (without arguments it opens the window, with them it runs a
-# command: `sw export site index my-site`, see `sw help`), its menu entry in
+# command: `natasha export site index my-site`, see `natasha help`), its menu entry in
 # <prefix>/share/applications and its icon in <prefix>/share/icons/hicolor.
 set -euo pipefail
 
@@ -11,22 +11,22 @@ prefix="${1:-$HOME/usr}"
 bindir="$prefix/bin"
 datadir="$prefix/share"
 
-cargo build --release -p sw-gui
+cargo build --release -p natasha-gui
 mkdir -p "$bindir"
 # A new file, not the running one rewritten.
-install -m 755 target/release/sw-gui "$bindir/sw"
-echo "installed $bindir/sw"
+install -m 755 target/release/natasha-gui "$bindir/natasha"
+echo "installed $bindir/natasha"
 
 # The menu entry runs the program where it was installed, which may not be
 # in the desktop's PATH.
 mkdir -p "$datadir/applications"
-sed -e "s|^Exec=sw\$|Exec=\"$bindir/sw\"|" -e "s|^TryExec=sw\$|TryExec=$bindir/sw|" \
-    data/sw.desktop > "$datadir/applications/sw.desktop.new"
-chmod 644 "$datadir/applications/sw.desktop.new"
-mv "$datadir/applications/sw.desktop.new" "$datadir/applications/sw.desktop"
-echo "installed $datadir/applications/sw.desktop"
+sed -e "s|^Exec=natasha\$|Exec=\"$bindir/natasha\"|" -e "s|^TryExec=natasha\$|TryExec=$bindir/natasha|" \
+    data/natasha.desktop > "$datadir/applications/natasha.desktop.new"
+chmod 644 "$datadir/applications/natasha.desktop.new"
+mv "$datadir/applications/natasha.desktop.new" "$datadir/applications/natasha.desktop"
+echo "installed $datadir/applications/natasha.desktop"
 
-for icon in data/icons/hicolor/*/apps/sw.png; do
+for icon in data/icons/hicolor/*/apps/natasha.png; do
     install -D -m 644 "$icon" "$datadir/${icon#data/}"
 done
 # The theme's directory changed, so caches of it are stale (as the icon
@@ -35,7 +35,7 @@ touch "$datadir/icons/hicolor"
 if [[ -f "$datadir/icons/hicolor/icon-theme.cache" ]] && command -v gtk-update-icon-cache >/dev/null; then
     gtk-update-icon-cache -q -t "$datadir/icons/hicolor" || true
 fi
-echo "installed $datadir/icons/hicolor/*/apps/sw.png"
+echo "installed $datadir/icons/hicolor/*/apps/natasha.png"
 
 # The desktop looks for menu entries and icons in XDG_DATA_HOME and in the
 # directories of XDG_DATA_DIRS, nowhere else: in one of them, or in a
