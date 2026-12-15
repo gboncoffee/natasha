@@ -85,6 +85,8 @@ pub struct CodeBlock {
     pub lang: String,
     /// The file it is tangled to, as written (empty when it names none).
     pub tangle: String,
+    /// Its tags (see `tags`), as written.
+    pub tags: String,
     pub text: String,
     /// Its first line (from 1), and how many lines it has.
     pub line: usize,
@@ -244,7 +246,7 @@ pub fn code_blocks(t: &RichText) -> Vec<CodeBlock> {
     // The end and the markup of the line of code before.
     let mut prev: Option<(usize, Markup)> = None;
     for m in t.marks.iter().filter(|m| m.is_line()) {
-        let Markup::Pre { lang, tangle, .. } = m.kind else {
+        let Markup::Pre { lang, tangle, tags } = m.kind else {
             prev = None;
             continue;
         };
@@ -258,6 +260,7 @@ pub fn code_blocks(t: &RichText) -> Vec<CodeBlock> {
             _ => out.push(CodeBlock {
                 lang: lang.get().to_string(),
                 tangle: tangle.get().to_string(),
+                tags: tags.get().to_string(),
                 text: line.to_string(),
                 line: lines.line(m.start),
                 lines: 1,

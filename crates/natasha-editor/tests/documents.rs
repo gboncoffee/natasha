@@ -678,13 +678,17 @@ fn blocks_of_shell_print_as_they_run() {
     // What it prints shows as it prints it.
     poll_until(&mut o, Some(&|o: &Editor| o.doc.body().contains("one")));
     let home = std::fs::canonicalize(&h).unwrap();
-    assert_eq!(o.doc.body(), format!("<a href=\"~/lit/live.nat@1\">~/lit/live.nat@1</a>\n<pre>\n{}\none\n</pre>\n", home.display()));
+    // The line printed last ends: what it reads would be typed on the next.
+    assert_eq!(o.doc.body(), format!("<a href=\"~/lit/live.nat@1\">~/lit/live.nat@1</a>\n<pre>\n{}\none\n\n</pre>\n", home.display()));
     assert!(o.running());
-    // It is read-only: what it prints is all it holds.
+    // It is read-only: what it prints is all it holds, but for what it
+    // reads, typed at its end.
     assert_eq!(o.doc.meta("tags"), Some("read_only"));
-    keys(&mut o, &["Ctrl+End"]);
+    keys(&mut o, &["Ctrl+Home"]);
     typing(&mut o, "typed");
-    assert_eq!(o.status, "the document is read-only (untag it read_only to edit it)");
+    assert_eq!(o.status, "the output is read-only: what it reads is typed at its end");
+    o.run(&Action::Tag("read_only".into()), &NoLayout);
+    assert_eq!(o.doc.meta("tags"), Some("read_only"));
     assert!(!o.doc.body().contains("typed"));
     // Away from it (its link followed), it goes on to it.
     o.run(&Action::Goto("~/lit/live.nat@1".into()), &NoLayout);
@@ -710,6 +714,161 @@ fn blocks_of_shell_print_as_they_run() {
     keys(&mut e, &["Ctrl+Home", "Ctrl+Shift+Enter", "Ctrl+Enter"]);
     assert_eq!(e.status, "not run: no tangle directory");
     assert_eq!(e.doc.meta("tangle-dir"), None);
+    assert!(e.windows.is_empty());
+}
+
+/// Runs a command by its name (`Alt+X`).
+fn command(e: &mut Editor, name: &str) {
+    keys(e, &["Alt+X"]);
+    typing(e, name);
+    keys(e, &["Ctrl+Enter"]);
+}
+
+/// Runs the first block of shell of a document of its own, in the home
+/// directory: the editor of its output.
+fn run_first(name: &str, script: &str) -> Editor {
+    let path = home().join(format!("lit/{name}.nat"));
+    let body = format!("<meta tangle-dir=\"~\"/>\n<pre lang=\"sh\">\n{script}\n</pre>\n");
+    natasha_doc::files::write(&path, body.as_bytes()).unwrap();
+    let mut e = Editor::open_or_new(&path).unwrap();
+    keys(&mut e, &["Ctrl+Home", "Ctrl+Shift+Enter"]);
+    assert_eq!(e.status, format!("running ~/lit/{name}.nat@1 (sh)"));
+    output(&mut e)
+}
+
+#[test]
+fn what_blocks_of_shell_read_is_typed_in_their_output() {
+    let mut o = run_first("ask", "printf 'name? '; read name; echo \"hello $name\"; cat; echo bye");
+    poll_until(&mut o, Some(&|o: &Editor| o.doc.body().contains("name? ")));
+    // Typed where the cursor is, at the end of the output; Enter sends the
+    // line, which stays, and what it prints next goes after it.
+    typing(&mut o, "Bobx");
+    keys(&mut o, &["Backspace", "Enter"]);
+    poll_until(&mut o, Some(&|o: &Editor| o.doc.body().contains("hello")));
+    let link = "<a href=\"~/lit/ask.nat@1\">~/lit/ask.nat@1</a>\n";
+    assert_eq!(o.doc.body(), format!("{link}<pre>\nname? Bob\nhello Bob\n\n</pre>\n"));
+    // Nothing printed is deleted.
+    keys(&mut o, &["Backspace"]);
+    assert_eq!(o.doc.body(), format!("{link}<pre>\nname? Bob\nhello Bob\n\n</pre>\n"));
+    // Pasted, each line is sent: what it prints goes before what is typed.
+    o.clipboard = "one\ntwo".into();
+    keys(&mut o, &["Ctrl+V"]);
+    poll_until(&mut o, Some(&|o: &Editor| o.doc.body().matches("one").count() == 2));
+    assert_eq!(o.doc.body(), format!("{link}<pre>\nname? Bob\nhello Bob\none\none\ntwo\n</pre>\n"));
+    // Its input ended, what was typed is sent first, and it ends.
+    command(&mut o, "send-eof");
+    assert_eq!(o.status, "ended the input of ~/lit/ask.nat@1");
+    poll_until(&mut o, None);
+    assert_eq!(o.status, "ran ~/lit/ask.nat@1: exit status 0");
+    assert_eq!(o.doc.body(), format!("{link}<pre>\nname? Bob\nhello Bob\none\none\ntwotwobye\n</pre>\nexit status 0"));
+    // Ended, nothing runs there.
+    command(&mut o, "interrupt");
+    assert_eq!(o.status, "nothing runs here");
+}
+
+#[test]
+fn blocks_of_shell_are_interrupted() {
+    let mut o = run_first("sleepy", "echo ready; sleep 30");
+    poll_until(&mut o, Some(&|o: &Editor| o.doc.body().contains("ready")));
+    command(&mut o, "interrupt");
+    assert_eq!(o.status, "interrupted ~/lit/sleepy.nat@1");
+    poll_until(&mut o, None);
+    assert_eq!(o.status, "ran ~/lit/sleepy.nat@1: killed by a signal");
+    assert!(o.doc.body().ends_with("<pre>\nready\n</pre>\nkilled by a signal"), "{}", o.doc.body());
+}
+
+#[test]
+fn lines_printed_again_replace_themselves() {
+    let mut o = run_first("progress", "printf 'at 10%%'; sleep 0.3; printf '\\rat 100%%\\n'; printf '\\033[1mdone\\033[0m\\n'");
+    poll_until(&mut o, None);
+    assert!(o.doc.body().ends_with("<pre>\nat 100%\ndone\n</pre>\nexit status 0"), "{}", o.doc.body());
+}
+
+#[test]
+fn tasks_are_run_by_name_from_the_documents_linking_to_them() {
+    let h = home();
+    // A project with tasks, and a note of ~/nat linking to it, with a task
+    // of its own named as one of the project's.
+    let project = h.join("lit/proj/project.nat");
+    let body = "<meta tangle-dir=\".\"/>\n<h2>Where</h2>\n<pre lang=\"sh\" tags=\"task\">\npwd\n</pre>\nThen\n<pre lang=\"sh\" tags=\"task\">\necho same\n</pre>\n<pre lang=\"sh\">\necho not a task\n</pre>\n";
+    natasha_doc::files::write(&project, body.as_bytes()).unwrap();
+    write_doc("tasknote", "See <a href=\"~/lit/proj/project.nat\">the project</a>\n<h2>Where</h2>\n\n<pre lang=\"sh\" tags=\"task\">\npwd\n</pre>\n");
+    let mut e = Editor::open_or_new(&project).unwrap();
+    // A block of shell can be tagged so (another block, not).
+    keys(&mut e, &["Ctrl+End"]);
+    keys(&mut e, &["Alt+X"]);
+    typing(&mut e, "tag");
+    keys(&mut e, &["Ctrl+Enter"]);
+    assert!(e.prompt.as_ref().unwrap().matches.iter().any(|m| m.text == "task"));
+    keys(&mut e, &["Escape"]);
+    keys(&mut e, &["F5"]);
+    let p = e.prompt.as_ref().expect("a task asked for");
+    assert_eq!(p.question(), "Task: ");
+    let offered: Vec<(&str, Option<&str>)> = p.matches.iter().map(|m| (m.text.as_str(), m.detail.as_deref())).collect();
+    assert_eq!(
+        offered,
+        [
+            ("Where (~/lit/proj/project.nat@2)", Some("~/lit/proj/project.nat@2")),
+            ("echo same", Some("~/lit/proj/project.nat@4")),
+            ("Where (tasknote@4)", Some("tasknote@4")),
+        ]
+    );
+    // One of the document's runs as its block does, in its tangle directory.
+    typing(&mut e, "same");
+    keys(&mut e, &["Enter"]);
+    assert_eq!(e.status, "running ~/lit/proj/project.nat@4 (sh)");
+    let mut o = output(&mut e);
+    poll_until(&mut o, None);
+    assert!(o.doc.body().contains("<pre>\nsame\n</pre>"), "{}", o.doc.body());
+    // One of the document linking to it, in that one's directory.
+    keys(&mut e, &["F5"]);
+    typing(&mut e, "Where (tasknote@4)");
+    keys(&mut e, &["Ctrl+Enter"]);
+    assert_eq!(e.status, "running tasknote@4 (sh)");
+    let mut o = output(&mut e);
+    poll_until(&mut o, None);
+    let nat = std::fs::canonicalize(h.join("nat")).unwrap();
+    assert_eq!(o.doc.body(), format!("<a href=\"tasknote@4\">tasknote@4</a>\n<pre>\n{}\n</pre>\nexit status 0", nat.display()));
+    // Not listed, no task.
+    keys(&mut e, &["F5"]);
+    typing(&mut e, "nothing like it");
+    keys(&mut e, &["Ctrl+Enter"]);
+    assert_eq!(e.status, "no task nothing like it");
+    // Without tasks, nothing is asked.
+    let mut e = first("no tasks\n");
+    keys(&mut e, &["F5"]);
+    assert!(e.prompt.is_none());
+    assert_eq!(e.status, "no tasks here nor in the documents linking here (blocks of shell tagged task)");
+}
+
+#[test]
+fn shell_commands_run_where_the_document_is() {
+    let h = home();
+    let path = h.join("lit/cmd/here.nat");
+    natasha_doc::files::write(&path, b"text\n").unwrap();
+    std::fs::create_dir_all(h.join("lit/cmd/sub")).unwrap();
+    let mut e = Editor::open_or_new(&path).unwrap();
+    keys(&mut e, &["F6"]);
+    assert_eq!(e.prompt.as_ref().map(|p| p.question()), Some("Shell command: "));
+    typing(&mut e, "pwd; echo \"<$TERM>\"");
+    keys(&mut e, &["Enter"]);
+    assert!(e.status.starts_with("running pwd; echo \"<$TERM>\" ("), "{}", e.status);
+    let mut o = output(&mut e);
+    poll_until(&mut o, None);
+    let dir = std::fs::canonicalize(h.join("lit/cmd")).unwrap();
+    assert_eq!(o.doc.body(), format!("<code>pwd; echo \"&lt;$TERM&gt;\"</code>\n<pre>\n{}\n&lt;dumb&gt;\n</pre>\nexit status 0", dir.display()));
+    // In its tangle directory, when it has one; the last command offered
+    // first, and chosen while nothing is typed.
+    e.run(&Action::SetTangleDir("sub".into()), &NoLayout);
+    keys(&mut e, &["F6"]);
+    assert_eq!(e.prompt.as_ref().and_then(|p| p.choice()), Some("pwd; echo \"<$TERM>\""));
+    keys(&mut e, &["Enter"]);
+    let mut o = output(&mut e);
+    poll_until(&mut o, None);
+    assert!(o.doc.body().contains(&format!("<pre>\n{}/sub\n", dir.display())), "{}", o.doc.body());
+    // Nothing typed, nothing runs.
+    keys(&mut e, &["F6", "Ctrl+Enter"]);
+    assert_eq!(e.status, "no command");
     assert!(e.windows.is_empty());
 }
 

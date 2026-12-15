@@ -12,8 +12,12 @@ inside the text. Blocks of code are edited as code, highlighted in their
 language and indented as the `.editorconfig` of their file says
 ([Code](#code)); they can be written to the files they belong to
 ([literate programming](#literate-programming)), and blocks of shell run,
-what they print shown as they print it, in a window of its own
-([Running blocks of shell](#running-blocks-of-shell)).
+what they print shown as they print it, in a window of its own, where what
+they read is typed, as in Emacs's `async-shell-command`
+([Running blocks of shell](#running-blocks-of-shell)); blocks tagged `task`
+are run by name, from the document and from those linking to it
+([Tasks](#tasks)), and shell commands typed run so too
+([Shell commands](#shell-commands)).
 
 ```bash
 ./install.sh                                     # build and install it in ~/usr: natasha, its menu entry, its icon
@@ -719,6 +723,9 @@ after what it holds) only unfolds it, what it would join showing first.
 | `Ctrl+Shift+O` | show or hide the outline and backlinks |
 | `Ctrl+Shift+T` | write the blocks of code to their files (tangle) |
 | `Ctrl+Shift+Enter` | run the block of shell in the tangle directory, its output in a new window |
+| `F5` | run a task: a block of shell tagged `task`, of the document or of one linking to it |
+| `F6` | run a shell command, its output in a new window |
+| `Enter` | in the output of a block of shell running: send the line typed at its end, for it to read |
 | `Alt+Left` | go back where the last link was followed from |
 
 Every typed character inserts itself. A click places the cursor (on a link,
@@ -812,9 +819,18 @@ it (`bash -c <its text>`), in the document's **tangle directory**, its
 `tangle-dir` (see above). A document without one is asked for one first
 (`Tangle directory: `, `~`, the home directory, offered and chosen unless
 another is typed), which becomes its `tangle-dir`, then the block runs
-there; answered with nothing (`Ctrl+Enter`), nothing runs. It reads
-nothing, and what it prints, to its output and its errors, is kept as it is
-printed.
+there; answered with nothing (`Ctrl+Enter`), nothing runs.
+
+It runs as Emacs runs an `async-shell-command`: in a **pseudo-terminal** of
+its own (its standard input, output and errors), so that it prints as it
+would to a terminal (a prompt with no line break shows at once) and reads
+what is typed for it. The terminal is `dumb` (`TERM=dumb`: programs print no
+colors and move no cursor), 80 columns wide, echoes nothing (what is typed
+shows where it was typed) and there is no pager (`PAGER=cat`); it takes
+signals as by default, whatever Natasha was started ignoring. What it
+prints comes without escape sequences (colors, titles), bells and
+backspaces; a `\r` goes back to the start of the line, so that what comes
+after it replaces the line (a bar of progress shows as it goes).
 
 What it prints goes to a new document, **`shell/<time>`**
 (`~/nat/shell/20261209-143005.nat`), opened at once in a **window of its
@@ -833,8 +849,22 @@ exit status 2
 
 It runs in the background, the windows going on meanwhile, several at once
 too; the status bar of its window says `running notes@12 (sh)`, then `ran
-notes@12: exit status 0`. Its window is a window of Natasha like the first: its
-document is tagged `read_only` (see [Tags](#tags)): untagged, it can be
+notes@12: exit status 0`.
+
+**What it reads is typed in its window**, at the end of its output, where
+the cursor is when the window opens (and stays, what it prints going before
+it): `Enter` sends the line typed, which stays where it was typed, and the
+next line starts below it, as on a terminal. What is typed and not yet sent
+is edited as text (`Backspace`, `Delete`, pasting, `Ctrl+Backspace`); a
+line pasted with line breaks sends a line each. The rest of the output is
+read-only while it runs. Two commands do what `Ctrl+C` and `Ctrl+D` do on a
+terminal: `interrupt` (File, Interrupt) interrupts what runs (it is sent
+`SIGINT`), and `send-eof` (File, Send End of Input) ends what it reads,
+sending first what was typed and not sent. Once it ends, the empty line
+left where more would have been typed goes.
+
+Its window is a window of Natasha like the first: its document is tagged
+`read_only` (see [Tags](#tags)): once the block ends, untagged, it can be
 edited (what is done before more output comes is no longer undone). It is
 saved, and links are followed from it (the output goes on to the document,
 `Alt+Left` comes back to it). Like a document started with
@@ -842,6 +872,47 @@ saved, and links are followed from it (the output goes on to the document,
 there, or `Alt+Left` from its document) ends the block, if it is still
 running (its process group is sent `SIGTERM`). While the document's markup
 is open (`Ctrl+E`), the output waits for it to close.
+
+### Tasks
+
+A block of shell tagged **`task`** (`tag`, Format, Tag…, in it:
+`<pre lang="sh" tags="task">`) is a task, run by name: `F5` (`run-task`,
+File, Run Task…) asks `Task: ` and offers the tasks of the document and
+those of the documents linking to it (as its backlinks show them), each
+with its link shown beside it (`notes@12`). A task is named by the title
+right before it (blank lines between them aside), or else by its first line
+that is not blank; two of the same name are told apart by their links
+(`Build (notes@12)`). So a document of a project, its tasks written in it,
+lends them to every note linking to it:
+
+```html
+<meta tangle-dir="~/src/natasha"/>
+<h2>Test</h2>
+<pre lang="sh" tags="task">
+cargo test
+</pre>
+```
+
+A task of the document runs as its block would with `Ctrl+Shift+Enter`
+(asking for a tangle directory when it has none); a task of another
+document runs in that one's tangle directory, or else in its own directory.
+Its output is that of a block of shell, in a window of its own. A document
+with no tasks, nor linked to from documents with some, says so. The tasks
+are offered in a directory listed, a file of text and a picture too: those
+of the documents linking to them.
+
+### Shell commands
+
+`F6` (`run-shell-command`, File, Run Shell Command…) asks `Shell command: `
+and runs the command answered by the user's shell (`$SHELL -c <command>`,
+`sh` without one), as Emacs's `M-&` does: in the document's tangle
+directory, when it has one, or else in its directory (in a directory
+listed, in it). Its output is that of a block of shell, in a window of its
+own, its document holding the command (in place of a link to a block),
+then what it prints, and what it reads typed there. The commands run are
+offered, the last first (it is chosen while nothing is typed: `Enter` runs
+it again); what is typed is run as typed. It is asked for in any window: a
+document, a directory listed, a file of text, a picture.
 
 ## Tags
 
@@ -863,6 +934,7 @@ org-mode does (`:sidebar:`), and the status bar those of the document.
 | `footer` | a title | its section is the page's footer |
 | `favicon` | an image | its picture is the page's icon |
 | `raw` | a block of code | exported as it is, not as code |
+| `task` | a block of shell | a task: run by name, from the document and from those linking to it (see [Tasks](#tasks)) |
 | `no_date` | the document | its page does not say when it was created |
 | `hidden` | a title, a block of code, an image | not exported (a title with its whole section, as org-mode's `noexport`), as a page nor as Markdown; a block of code is still tangled |
 | `hidden` | the document | not exported when linked to: a link to it is only its text (exported itself, it is) |
@@ -877,7 +949,8 @@ answered are not kept in it). Its only edit is taking the tag away: `tag`
 (Format, Tag…) offers only `read_only` then, which, answered, untags the
 document wherever the cursor is; the document is edited as any other from
 then on. The output of a block of shell is tagged so (see
-[Running blocks of shell](#running-blocks-of-shell)).
+[Running blocks of shell](#running-blocks-of-shell)): while it runs, what
+it reads is typed at its end, and the tag is not taken away.
 
 ## Exporting
 
@@ -1009,8 +1082,8 @@ tagged `hidden` is in neither. Images are images in both, their texts their desc
 
 | Crate | Role |
 |---|---|
-| `natasha-doc` | Documents: rich text (`text.rs`: a string with its formatting as ranges, places as offsets and depths among markers, edits that move places along), the markup format (`format.rs`, parsed and printed with round trip), what the text means (`semantics.rs`), what `.editorconfig` files say of a file (`editorconfig.rs`), what its lines hold and fold (`folds.rs`), the index of the documents known, those of `~/nat` and those linked to (`index.rs`), export to Markdown and HTML (`export.rs`) and of a document and those it links to as a website (`site.rs`), where documents live, how links name places and what paths typed go on to (`docs.rs`), what a file is, copying, moving and deleting files and opening the others with the system's programs (`files.rs`), directories as `ls -lF` lists them (`listing.rs`) with the colors of `ls --color` (`lscolors.rs`), the trash of freedesktop.org (`trash.rs`), tangling blocks of code into files (`tangle.rs`) and running blocks of shell (`shell.rs`). |
-| `natasha-editor` | Editing kernel independent of any GUI: the view (styled blocks plus the places of the cursor), multiple selections kept valid across edits, undo, the editing actions (`action.rs`), the keys and clicks that run them (`keys.rs`), the menu of a right click (`editor/menu.rs`), the blocks of shell running in the background (`editor/shell.rs`), blocks of code edited as code, highlighted and indented (`editor/code.rs`), and directories listed, gone through and whose entries are copied, moved, renamed and deleted (`editor/directory.rs`). |
+| `natasha-doc` | Documents: rich text (`text.rs`: a string with its formatting as ranges, places as offsets and depths among markers, edits that move places along), the markup format (`format.rs`, parsed and printed with round trip), what the text means (`semantics.rs`), what `.editorconfig` files say of a file (`editorconfig.rs`), what its lines hold and fold (`folds.rs`), the index of the documents known, those of `~/nat` and those linked to (`index.rs`), export to Markdown and HTML (`export.rs`) and of a document and those it links to as a website (`site.rs`), where documents live, how links name places and what paths typed go on to (`docs.rs`), what a file is, copying, moving and deleting files and opening the others with the system's programs (`files.rs`), directories as `ls -lF` lists them (`listing.rs`) with the colors of `ls --color` (`lscolors.rs`), the trash of freedesktop.org (`trash.rs`), tangling blocks of code into files (`tangle.rs`) and running blocks of shell in pseudo-terminals, and listing tasks (`shell.rs`). |
+| `natasha-editor` | Editing kernel independent of any GUI: the view (styled blocks plus the places of the cursor), multiple selections kept valid across edits, undo, the editing actions (`action.rs`), the keys and clicks that run them (`keys.rs`), the menu of a right click (`editor/menu.rs`), the blocks of shell running in the background, what they read typed in their output, tasks and shell commands (`editor/shell.rs`), blocks of code edited as code, highlighted and indented (`editor/code.rs`), and directories listed, gone through and whose entries are copied, moved, renamed and deleted (`editor/directory.rs`). |
 | `natasha-syntax` | Highlighting of code by tree-sitter: the grammars and queries of the languages known, by their names and the extensions of their files, and what each piece of a text in one of them is (a keyword, a string…), code of other languages inside it too. |
 | `natasha-gui` | What the windows show, drawn with [casement](https://github.com/gboncoffee/casement) (the first window, and one for each document opened in a window of its own, an entry of a directory clicked or the output of a block of shell run, each an `App` of casement's): turns key presses and clicks into key names, draws the view, the selections, the pictures of images and the panel of what the document means, shows a picture opened and a directory listed (its names in the colors of `ls`), opens the files of other kinds with `xdg-open`, provides layout for vertical motion, and records in casement's scene what it draws (blocks, lines of a directory, buttons), for agents to read and drive. |
 | `natasha-cli` | `natasha render`, `export`, `fmt`, `outline`, `tasks`, `links`, `backlinks`, `tangle` (a library the window's program runs when given arguments, and a program of its own). |

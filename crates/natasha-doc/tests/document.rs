@@ -119,6 +119,11 @@ fn blocks_of_code_name_the_files_they_are_tangled_to() {
     assert_eq!(seen, [("rust", "src/a.rs", "x"), ("rust", "src/b.rs", "y"), ("", "no", "z")]);
     // Rendered, they are code as any other.
     assert_eq!(export::to_markdown(&t).matches("```rust").count(), 2);
+    // Their tags, as written; other tags, another block.
+    let t = parse("<pre lang=\"sh\" tags=\"task raw\">\nmake\n</pre>\n<pre lang=\"sh\">\nls\n</pre>\n").unwrap();
+    let blocks = semantics::code_blocks(&t);
+    let seen: Vec<(&str, &str)> = blocks.iter().map(|b| (b.tags.as_str(), b.text.as_str())).collect();
+    assert_eq!(seen, [("task raw", "make"), ("", "ls")]);
 }
 
 #[test]

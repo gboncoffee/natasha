@@ -6,8 +6,8 @@
 //! (`<img src="me.png" tags="favicon hidden"/>`) and in the document's
 //! metadata (`<meta tags="no_date"/>`). Any word is a tag; those of
 //! [`TITLE`], [`BLOCK`], [`IMAGE`] and [`DOCUMENT`] mean something when the
-//! document is exported (see `export` and `site`), and [`READ_ONLY`] while
-//! it is edited.
+//! document is exported (see `export` and `site`), and [`READ_ONLY`] and
+//! [`TASK`] while it is edited.
 
 /// A title's section is the page's sidebar.
 pub const SIDEBAR: &str = "sidebar";
@@ -25,6 +25,9 @@ pub const RAW: &str = "raw";
 pub const NO_DATE: &str = "no_date";
 /// The document cannot be edited: its only edit is taking this tag away.
 pub const READ_ONLY: &str = "read_only";
+/// A block of shell is a task: listed to run (`run-task`) from its document
+/// and from those linking to it (see `shell::tasks`).
+pub const TASK: &str = "task";
 
 /// The metadata holding the document's tags.
 pub const META: &str = "tags";
@@ -37,7 +40,11 @@ pub const TITLE: &[(&str, &str)] = &[
 ];
 
 /// The tags meaning something on a block of code, and what.
-pub const BLOCK: &[(&str, &str)] = &[(RAW, "exported as it is, not as code"), (HIDDEN, "not exported")];
+pub const BLOCK: &[(&str, &str)] = &[
+    (RAW, "exported as it is, not as code"),
+    (HIDDEN, "not exported"),
+    (TASK, "a block of shell listed by run-task (F5), here and where this document is linked from"),
+];
 
 /// The tags meaning something on an image, and what.
 pub const IMAGE: &[(&str, &str)] = &[(FAVICON, "its picture is the page's icon"), (HIDDEN, "not exported")];

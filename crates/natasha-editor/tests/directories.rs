@@ -382,3 +382,28 @@ fn menus_of_entries_and_of_the_directory() {
         ]
     );
 }
+
+#[test]
+fn shell_commands_run_in_the_directory_listed() {
+    let d = tree("commands", &["a.txt", "sub/"]);
+    let mut e = open(Path::new("./commands"));
+    keys(&mut e, &["F6"]);
+    assert_eq!(e.prompt.as_ref().map(|p| p.kind), Some(PromptKind::ShellCommand));
+    typing(&mut e, "pwd; ls");
+    keys(&mut e, &["Ctrl+Enter"]);
+    assert!(e.status.starts_with("running pwd; ls ("), "{}", e.status);
+    assert_eq!(e.windows.len(), 1, "{}", e.status);
+    let mut o = e.windows.pop().unwrap();
+    let start = Instant::now();
+    while o.running() {
+        assert!(start.elapsed() < Duration::from_secs(10), "never done: {}", o.doc.body());
+        o.poll();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let dir = std::fs::canonicalize(&d).unwrap();
+    // As on a terminal, `ls` lists in columns.
+    assert!(o.doc.body().contains(&format!("<pre>\n{}\na.txt  sub\n</pre>\nexit status 0", dir.display())), "{}", o.doc.body());
+    // Nor are tasks refused there (none links to it).
+    keys(&mut e, &["F5"]);
+    assert_eq!(e.status, "no tasks here nor in the documents linking here (blocks of shell tagged task)");
+}

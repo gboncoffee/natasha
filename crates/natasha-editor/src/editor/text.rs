@@ -804,7 +804,7 @@ impl Editor {
     }
 
     /// The tags offered where the main cursor is: those meaning something
-    /// there, then those it has besides (answered, they are taken away);
+    /// there (`task` only in a block of shell), then those it has besides (answered, they are taken away);
     /// with what each does, or that it has it.
     pub(super) fn tag_candidates(&self) -> Vec<(String, String)> {
         // A read-only document can only be untagged so.
@@ -816,6 +816,8 @@ impl Editor {
         let mut out: Vec<(String, String)> = what
             .supported()
             .iter()
+            // Only a block of shell is a task.
+            .filter(|(tag, _)| *tag != tags::TASK || self.in_shell_block())
             .map(|(tag, does)| {
                 let note = if tags::has(&has, tag) { format!("{does} (tagged: untag)") } else { does.to_string() };
                 (tag.to_string(), note)

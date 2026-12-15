@@ -331,6 +331,8 @@ pub struct Editor {
     /// The block of shell to run once the tangle directory asked for is
     /// answered (an offset of a line of it).
     pending_run: Option<usize>,
+    /// The tasks listed while one to run is asked for (see `shell`).
+    tasks: Vec<shell::Listed>,
     /// Documents to show in windows of their own (an entry of a directory
     /// opened in one, the output of a block of shell run): the host opens
     /// them, each with its editor.
@@ -410,6 +412,7 @@ impl Editor {
             menu: None,
             live: None,
             pending_run: None,
+            tasks: vec![],
             windows: vec![],
             code: Default::default(),
             on_nodes: false,
@@ -941,6 +944,11 @@ impl Editor {
         if let Some(applied) = self.directory_action(action, layout) {
             return applied;
         }
+        // The output of a block of shell running is edited only where what
+        // it reads is typed.
+        if let Some(applied) = self.live_input(action) {
+            return applied;
+        }
         // A document tagged read_only is not edited, but to untag it.
         if action.changes_document() && self.doc.read_only() && !matches!(action, Action::Tag(t) if t.trim() == tags::READ_ONLY) {
             self.status = format!("the document is read-only (untag it {} to edit it)", tags::READ_ONLY);
@@ -1042,6 +1050,8 @@ impl Editor {
                         self.status = "not deleted".into();
                         return true;
                     }
+                    PromptKind::Task => Action::RunTask(text),
+                    PromptKind::ShellCommand => Action::RunShellCommand(text),
                     PromptKind::Command => match crate::keys::command(&text) {
                         Some(a) => a,
                         None => {
@@ -1097,6 +1107,10 @@ impl Editor {
             Action::Tangle => return self.tangle(),
             Action::RunBlock(at) => return self.run_block(*at),
             Action::RunIn(dir) => return self.run_in(dir),
+            Action::RunTask(label) => return self.run_task(label),
+            Action::RunShellCommand(command) => return self.run_shell_command(command),
+            Action::Interrupt => return self.interrupt(),
+            Action::SendEof => return self.send_eof(),
             Action::Export(dir) => return self.export(dir),
             Action::Tag(tag) => return self.tag(tag),
             Action::SetTangle(target) => return self.set_tangle(target),
@@ -1624,6 +1638,13 @@ impl Editor {
     /// Asks for a line of text: the prompt starts empty, offering what it
     /// can be.
     pub(crate) fn ask(&mut self, kind: PromptKind) {
+        if kind == PromptKind::Task {
+            self.tasks = self.list_tasks();
+            if self.tasks.is_empty() {
+                self.status = "no tasks here nor in the documents linking here (blocks of shell tagged task)".into();
+                return;
+            }
+        }
         let named = match kind {
             PromptKind::Open | PromptKind::LinkTo => {
                 let me = self.name.as_deref().map(docs::short_name);
@@ -1631,6 +1652,9 @@ impl Editor {
                 let links = semantics::links(&self.doc.text);
                 docs::names(self.name.as_deref(), Some(&links)).into_iter().filter(|(n, _)| Some(n) != me.as_ref()).collect()
             }
+            // The tasks by their names, shown with their links.
+            PromptKind::Task => self.tasks.iter().map(|l| (l.label.clone(), Some(l.link.clone()))).collect(),
+            PromptKind::ShellCommand => shell::history().into_iter().map(|c| (c, None)).collect(),
             _ => vec![],
         };
         let names = named.iter().map(|(n, _)| n.clone()).collect();
@@ -1704,6 +1728,8 @@ impl Editor {
             PromptKind::DeleteDocument | PromptKind::DeleteFiles => vec!["no".into(), "yes".into()],
             PromptKind::Tag => self.tag_candidates().into_iter().map(|(t, _)| t).collect(),
             PromptKind::Wrap => self.template_names(),
+            // Those listed when it was asked (the commands run, the last first).
+            PromptKind::Task | PromptKind::ShellCommand => p.names.clone(),
             PromptKind::Rename | PromptKind::Anchor | PromptKind::NewDirectory | PromptKind::NewFile => vec![],
         }
     }
@@ -2104,13 +2130,22 @@ impl Editor {
         let not_a_document = matches!(
             action,
             ToggleSource | Rename(_) | DeleteDocument | Tangle | RunBlock(_) | RunIn(_) | Export(_) | ToggleTangleOnSave | Tag(_)
-        ) || matches!(action, Prompt(k) if !matches!(k, PromptKind::Open | PromptKind::Command | PromptKind::Wrap));
+        ) || matches!(action, Prompt(k) if !matches!(k, PromptKind::Open | PromptKind::Command | PromptKind::Wrap | PromptKind::Task | PromptKind::ShellCommand));
         match self.opened {
             Opened::Document => None,
             Opened::Directory => {
                 let asks = matches!(
                     action,
-                    Prompt(PromptKind::Open | PromptKind::Command | PromptKind::Rename | PromptKind::NewDirectory | PromptKind::NewFile | PromptKind::DeleteFiles)
+                    Prompt(
+                        PromptKind::Open
+                            | PromptKind::Command
+                            | PromptKind::Rename
+                            | PromptKind::NewDirectory
+                            | PromptKind::NewFile
+                            | PromptKind::DeleteFiles
+                            | PromptKind::Task
+                            | PromptKind::ShellCommand
+                    )
                 );
                 let edits = action.changes_document() || not_a_document || matches!(action, Save | LinkHere | Prompt(_));
                 (edits && !asks).then_some("a directory is not edited, its entries are")

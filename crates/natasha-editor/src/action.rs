@@ -88,6 +88,11 @@ pub enum PromptKind {
     /// Whether to delete the entries selected of a directory listed for
     /// good, rather than move them to the trash, a question of yes or no.
     DeleteFiles,
+    /// The task to run, of those of the document and of the documents
+    /// linking to it (`Task: `, see `natasha_doc::shell::tasks`).
+    Task,
+    /// A shell command to run (`Shell command: `), the last ones offered.
+    ShellCommand,
 }
 
 impl PromptKind {
@@ -111,6 +116,8 @@ impl PromptKind {
             PromptKind::NewDirectory => "New directory: ",
             PromptKind::NewFile => "New file: ",
             PromptKind::DeleteFiles => "Delete for good? (y/n) ",
+            PromptKind::Task => "Task: ",
+            PromptKind::ShellCommand => "Shell command: ",
         }
     }
 
@@ -133,6 +140,7 @@ impl PromptKind {
                 | PromptKind::Rename
                 | PromptKind::NewDirectory
                 | PromptKind::NewFile
+                | PromptKind::ShellCommand
         )
     }
 
@@ -275,6 +283,20 @@ pub enum Action {
     /// Set the document's tangle directory (empty: none, and nothing runs),
     /// then run the block of shell that asked for it.
     RunIn(String),
+    /// Run the task listed (see `PromptKind::Task`) by a name: one of the
+    /// document as `RunBlock` does, one of a document linking to it in that
+    /// one's tangle directory (or else its own directory).
+    RunTask(String),
+    /// Run a shell command (by `$SHELL`) in the document's tangle directory
+    /// (or else its own; in a directory listed, in it): its output goes to a
+    /// new document, as that of a block of shell.
+    RunShellCommand(String),
+    /// Interrupt the block of shell running whose output the document is
+    /// (as `Ctrl+C` on a terminal).
+    Interrupt,
+    /// End the input of the block of shell running whose output the
+    /// document is (as `Ctrl+D` on a terminal), what was typed sent first.
+    SendEof,
     /// Set the file the block of code of the cursor is tangled to (`no`:
     /// none; empty: the document's default).
     SetTangle(String),
@@ -392,6 +414,10 @@ impl Action {
             | Action::TogglePanel
             | Action::Tangle
             | Action::RunBlock(_)
+            | Action::RunTask(_)
+            | Action::RunShellCommand(_)
+            | Action::Interrupt
+            | Action::SendEof
             | Action::DeleteDocument
             | Action::Prompt(_)
             | Action::Cancel
