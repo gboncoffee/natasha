@@ -5,6 +5,7 @@
 
 use std::path::PathBuf;
 use std::sync::Once;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use natasha_doc::docs::{self, Location};
 use natasha_doc::index::{Broken, Index};
@@ -43,8 +44,11 @@ fn write_doc(name: &str, body: &str) -> PathBuf {
     path
 }
 
+/// A document outside `~/nat`, a file of its own for each test (they run
+/// at once).
 fn first(body: &str) -> Editor {
-    let path = home().join(format!("first-{}.nat", body.len()));
+    static COUNT: AtomicUsize = AtomicUsize::new(0);
+    let path = home().join(format!("first-{}.nat", COUNT.fetch_add(1, Ordering::Relaxed)));
     std::fs::write(&path, body).unwrap();
     Editor::open_or_new(&path).unwrap()
 }
