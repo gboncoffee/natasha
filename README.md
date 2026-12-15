@@ -20,7 +20,7 @@ are run by name, from the document and from those linking to it
 ([Shell commands](#shell-commands)).
 
 ```bash
-./install.sh                                     # build and install it in ~/usr: natasha, its menu entry, its icon
+./install.sh                                     # build and install it in ~/.local: natasha, its menu entry, its icon
 cargo run -p natasha-gui                              # the editor, at ~/nat/first.nat
 cargo run -p natasha-cli -- render examples/tour.nat   # the document as Markdown
 cargo run -p natasha-cli -- outline examples/tour.nat  # what it means: its titles
@@ -1212,12 +1212,14 @@ Projects/
 ## Command line
 
 `natasha` without arguments opens the window; with them, it runs a command
-(`install.sh` installs the window's program, `natasha-gui`, as `natasha`, in the
-`bin` of `~/usr` or of the prefix given to it, with its menu entry,
-[`data/natasha.desktop`](data/natasha.desktop), in `share/applications` and its icon
-in `share/icons/hicolor`, where the desktop finds them if it looks there
-(that `share` in `XDG_DATA_DIRS`, or its directories linked from
-`~/.local/share`); `natasha-cli` builds the commands alone, also as `natasha`):
+(`install.sh` installs the window's program, `natasha-gui`, as `natasha`, in
+`~/.local/bin` or the `bin` of the prefix given to it, with its menu entry,
+[`data/natasha.desktop`](data/natasha.desktop), in `applications` and its icon
+in `icons/hicolor` of the user's data directory, `XDG_DATA_HOME`
+(`~/.local/share`), where the desktop finds them; given a prefix, of its
+`share` instead, where the desktop finds them if it looks there (that `share`
+in `XDG_DATA_DIRS`, or its directories linked from `~/.local/share`);
+`natasha-cli` builds the commands alone, also as `natasha`):
 
 ```
 natasha                             open the window, at ~/nat/first.nat

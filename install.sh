@@ -1,21 +1,27 @@
 #!/usr/bin/env bash
-# Builds Natasha and installs it under a prefix, ~/usr or the directory
-# given, where the desktop's standards put things: the program as `natasha` in
-# <prefix>/bin (without arguments it opens the window, with them it runs a
-# command: `natasha export site index my-site`, see `natasha help`), its menu entry in
-# <prefix>/share/applications and its icon in <prefix>/share/icons/hicolor.
+# Builds Natasha and installs it: the program as `natasha` in ~/.local/bin
+# (without arguments it opens the window, with them it runs a command:
+# `natasha export site index my-site`, see `natasha help`), its menu entry in
+# applications and its icon in icons/hicolor of the user's data directory,
+# XDG_DATA_HOME (~/.local/share), where the desktop looks for them; or all of
+# it under the prefix given, in <prefix>/bin and <prefix>/share.
 set -euo pipefail
 
 cd "$(dirname "$0")"
-prefix="${1:-$HOME/usr}"
+prefix="${1:-$HOME/.local}"
 bindir="$prefix/bin"
-datadir="$prefix/share"
+if [[ $# -gt 0 ]]; then
+    datadir="$prefix/share"
+else
+    datadir="${XDG_DATA_HOME:-$HOME/.local/share}"
+fi
 
 cargo build --release -p natasha-gui
 mkdir -p "$bindir"
 # A new file, not the running one rewritten.
 install -m 755 target/release/natasha-gui "$bindir/natasha"
 echo "installed $bindir/natasha"
+[[ ":$PATH:" == *":$bindir:"* ]] || echo "warning: $bindir is not in PATH, so \`natasha\` will not be found by name" >&2
 
 # The menu entry runs the program where it was installed, which may not be
 # in the desktop's PATH.
@@ -39,7 +45,7 @@ echo "installed $datadir/icons/hicolor/*/apps/natasha.png"
 
 # The desktop looks for menu entries and icons in XDG_DATA_HOME and in the
 # directories of XDG_DATA_DIRS, nowhere else: in one of them, or in a
-# directory linked from one (~/.local/share/applications -> ~/usr/share/...).
+# directory linked from one (~/.local/share/applications -> <prefix>/share/...).
 looked_in() {
     local dir dirs
     IFS=: read -ra dirs <<< "${XDG_DATA_HOME:-$HOME/.local/share}:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
