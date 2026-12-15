@@ -227,6 +227,16 @@ pub enum Action {
     /// In a verse, join the syllable of every cursor with the one before
     /// it: remove the separator between them.
     JoinSyllables,
+    /// Scan the verse of every cursor automatically (see
+    /// `natasha_doc::scansion`), in place of whatever scansion its lines had.
+    ScanVerse,
+    /// Tag the document `manual_scansion`, so that its verses are scanned
+    /// by hand only, not as they are typed; or untag it.
+    ToggleAutoScansion,
+    /// Find the rhymes of the word selected, or of the word at the cursor
+    /// (or the last before it on its line), in the dictionary of `~/nat`
+    /// (see `natasha_doc::rhymes`), and show them in a new window.
+    Rhymes,
     /// In code, select the node at every cursor (the smallest holding its
     /// selection), or, on nodes, the one around each: the selections are
     /// then on nodes (see `Action::Node`).
@@ -436,6 +446,8 @@ impl Action {
                 | Action::Dedent
                 | Action::Unwrap
                 | Action::JoinSyllables
+                | Action::ScanVerse
+                | Action::ToggleAutoScansion
                 | Action::DeleteNode
                 | Action::AddSibling
                 | Action::Raise
@@ -509,7 +521,8 @@ impl Action {
             | Action::ToggleFindOption(_)
             | Action::FocusFind(_)
             | Action::CloseFind
-            | Action::SearchFiles(_) => false,
+            | Action::SearchFiles(_)
+            | Action::Rhymes => false,
             Action::Either(a, b) => a.edits() || b.edits(),
             Action::Seq(xs) => xs.iter().any(Action::edits),
             _ => true,

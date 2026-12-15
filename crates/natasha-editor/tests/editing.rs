@@ -23,6 +23,11 @@ fn editor(src: &str) -> Editor {
     e
 }
 
+/// A document whose verses are scanned by hand only (see `manual_scansion`).
+fn manual(src: &str) -> Editor {
+    editor(&format!("<meta tags=\"manual_scansion\"/>\n{src}"))
+}
+
 fn source(e: &Editor) -> String {
     e.doc.body()
 }
@@ -749,8 +754,8 @@ fn blocks_of_code_are_started_by_name() {
 }
 
 #[test]
-fn verses_are_scanned_as_typed() {
-    let mut e = Editor::from_source("").unwrap();
+fn verses_are_scanned_by_hand_as_typed() {
+    let mut e = manual("");
     typing(&mut e, "\\verse");
     keys(&mut e, &["Tab"]);
     // `.` separates syllables and `'` stresses the one being typed (a
@@ -765,17 +770,93 @@ fn verses_are_scanned_as_typed() {
     assert_eq!(stressed, ["As", "ar", "e", "rões", "la"]);
     assert_eq!(verse.counts, [(verse.len, 11)]);
     // Not its punctuation.
-    let e = editor("<verse>\nˈ«ar!»‧x\n</verse>\n");
+    let e = manual("<verse>\nˈ«ar!»‧x\n</verse>\n");
     let runs: Vec<(&str, bool)> = e.view().blocks[1].runs.iter().map(|r| (r.text.as_str(), r.style.stress)).collect();
     assert_eq!(runs, [("«", false), ("ar", true), ("!»", false), ("\u{b7}", false), ("x", false)]);
     // A line not scanned has no count.
-    let e = editor("<verse>\nAs armas\n</verse>\n");
+    let e = manual("<verse>\nAs armas\n</verse>\n");
     assert!(e.view().blocks.iter().all(|b| b.counts.is_empty()));
 }
 
 #[test]
-fn spaces_break_the_syllables_of_scanned_verses() {
+fn verses_are_scanned_automatically_as_typed() {
     let mut e = Editor::from_source("").unwrap();
+    typing(&mut e, "\\verse");
+    keys(&mut e, &["Tab"]);
+    typing(&mut e, "As armas e os barões assinalados");
+    // Words are not joined: e‧ os is two syllables.
+    assert_eq!(source(&e), "<verse>\nAs‧ˈ ar‧mas‧ e‧ os‧ ba‧ˈrões‧ as‧si‧na‧ˈla‧dos\n</verse>\n");
+    let verse = e.view().blocks.iter().find(|b| b.kind == BlockKind::Verse { quote: false }).unwrap().clone();
+    assert_eq!(verse.counts, [(verse.len, 11)]);
+    // What is typed and its scansion undo together.
+    keys(&mut e, &["Ctrl+Z"]);
+    assert_eq!(source(&e), "<verse>\n\n</verse>\n");
+    // Joined by hand (a synalepha), they stay joined as the line goes on.
+    typing(&mut e, "As armas e os");
+    keys(&mut e, &["Alt+Backspace"]);
+    typing(&mut e, " barões assinalados");
+    assert_eq!(source(&e), "<verse>\nAs‧ˈ ar‧mas‧ e os‧ ba‧ˈrões‧ as‧si‧na‧ˈla‧dos\n</verse>\n");
+    let verse = e.view().blocks.iter().find(|b| b.kind == BlockKind::Verse { quote: false }).unwrap().clone();
+    assert_eq!(verse.counts, [(verse.len, 10)]);
+    // Over each syllable that counts, its place in the line: from its
+    // first letter to its last.
+    let chars: Vec<char> = verse.text().chars().collect();
+    let numbered: Vec<(String, usize)> = verse.syllables.iter().map(|&(a, b, n)| (chars[a..b].iter().collect(), n)).collect();
+    let want = ["As", "ar", "mas", "e os", "ba", "rões", "as", "si", "na", "la"];
+    assert_eq!(numbered, want.iter().enumerate().map(|(i, s)| (s.to_string(), i + 1)).collect::<Vec<_>>());
+    // What is scanned by hand stays as the line goes on: a separator typed
+    // (sa‧u‧da‧de), a syllable joined (ain‧da).
+    let mut e = editor("<verse>\n\n</verse>\n");
+    keys(&mut e, &["Right"]);
+    typing(&mut e, "saudade");
+    assert_eq!(source(&e), "<verse>\nsau‧ˈda‧de\n</verse>\n");
+    keys(&mut e, &["Home", "Right", "Right"]);
+    typing(&mut e, ".");
+    keys(&mut e, &["End"]);
+    typing(&mut e, "s ainda");
+    assert_eq!(source(&e), "<verse>\nsa‧u‧ˈda‧des‧ a‧ˈin‧da\n</verse>\n");
+    keys(&mut e, &["Left", "Left", "Left", "Alt+Backspace", "End"]);
+    typing(&mut e, " além");
+    assert_eq!(source(&e), "<verse>\nsa‧u‧ˈda‧des‧ˈ ain‧da‧ a‧ˈlém\n</verse>\n");
+    // A line that has no scansion is scanned whole once edited.
+    let mut e = editor("<verse>\nAs armas\n</verse>\n");
+    keys(&mut e, &["Right", "End"]);
+    typing(&mut e, " e");
+    assert_eq!(source(&e), "<verse>\nAs‧ˈ ar‧mas‧ e\n</verse>\n");
+}
+
+#[test]
+fn verses_are_scanned_anew_and_by_hand_by_commands() {
+    // scan-verse scans the verse anew, in place of what it had (undone as
+    // one step), even scanned by hand only.
+    let mut e = manual("<verse>\nsa‧u‧da‧de\nˈAs ar‧mas\n</verse>\nafter");
+    keys(&mut e, &["Alt+X"]);
+    typing(&mut e, "scan-verse\n");
+    assert_eq!(source(&e), "<verse>\nsau‧ˈda‧de\nAs‧ˈ ar‧mas\n</verse>\nafter");
+    assert_eq!(e.status, "the verse is scanned anew");
+    keys(&mut e, &["Ctrl+Z"]);
+    assert_eq!(source(&e), "<verse>\nsa‧u‧da‧de\nˈAs ar‧mas\n</verse>\nafter");
+    // Out of a verse, it does nothing.
+    keys(&mut e, &["Ctrl+End", "Alt+X"]);
+    typing(&mut e, "scan-verse\n");
+    assert_eq!(e.status, "not in a verse");
+    // toggle-auto-scansion tags the document manual_scansion: its verses
+    // are scanned by hand only, a space breaking a syllable once scanned.
+    let mut e = editor("<verse>\n\n</verse>\n");
+    keys(&mut e, &["Right", "Alt+X"]);
+    typing(&mut e, "toggle-auto-scansion\n");
+    assert_eq!(e.doc.meta("tags"), Some("manual_scansion"));
+    typing(&mut e, "sau.dade nos");
+    assert_eq!(source(&e), "<verse>\nsau‧dade‧ nos\n</verse>\n");
+    // Again, they are scanned as typed.
+    keys(&mut e, &["Alt+X"]);
+    typing(&mut e, "toggle-auto-scansion\n");
+    assert_eq!((e.doc.meta("tags"), e.status.as_str()), (None, "verses are scanned as they are typed"));
+}
+
+#[test]
+fn spaces_break_the_syllables_of_scanned_verses() {
+    let mut e = manual("");
     typing(&mut e, "\\verse");
     keys(&mut e, &["Tab"]);
     // Until a line of the verse is scanned, a space is a space.
@@ -809,7 +890,7 @@ fn spaces_break_the_syllables_of_scanned_verses() {
 fn the_cursor_is_on_both_sides_of_a_separator_and_not_on_a_stress() {
     // ˈ is 2 bytes, ‧ is 3: "ˈab‧ˈcd" has places at 0 (before the
     // stress), 3, 4 (before the separator), 7 (after it), 10 and 11.
-    let e = editor("<verse>\nˈab‧ˈcd\n</verse>\n");
+    let e = manual("<verse>\nˈab‧ˈcd\n</verse>\n");
     let places: Vec<(usize, usize)> = e
         .view()
         .stops
@@ -824,7 +905,7 @@ fn the_cursor_is_on_both_sides_of_a_separator_and_not_on_a_stress() {
     // stressed when either was.
     for (moves, key) in [(4, "Backspace"), (3, "Delete")] {
         for src in ["ˈab‧ˈcd", "ab‧ˈcd"] {
-            let mut e = editor(&format!("<verse>\n{src}\n</verse>\n"));
+            let mut e = manual(&format!("<verse>\n{src}\n</verse>\n"));
             keys(&mut e, &vec!["Right"; moves]);
             keys(&mut e, &[key]);
             assert_eq!(source(&e), "<verse>\nˈabcd\n</verse>\n", "{key} in {src}");
@@ -834,7 +915,7 @@ fn the_cursor_is_on_both_sides_of_a_separator_and_not_on_a_stress() {
         }
     }
     // Delete before a stressed syllable deletes its first letter.
-    let mut e = editor("<verse>\nˈab‧ˈcd\n</verse>\n");
+    let mut e = manual("<verse>\nˈab‧ˈcd\n</verse>\n");
     keys(&mut e, &["Right", "Right", "Right", "Right", "Delete"]);
     assert_eq!(source(&e), "<verse>\nˈab‧ˈd\n</verse>\n");
     // Typed at the start of a stressed syllable, text is in it.
@@ -844,7 +925,7 @@ fn the_cursor_is_on_both_sides_of_a_separator_and_not_on_a_stress() {
 
 #[test]
 fn stresses_toggle_and_backslashes_type_as_it_is() {
-    let mut e = editor("<verse>\nˈab‧ˈcd\n</verse>\n");
+    let mut e = manual("<verse>\nˈab‧ˈcd\n</verse>\n");
     keys(&mut e, &["Right", "End", "Left"]);
     // `'` in a stressed syllable unstresses it, and stresses it again.
     typing(&mut e, "'");
@@ -854,13 +935,13 @@ fn stresses_toggle_and_backslashes_type_as_it_is() {
     keys(&mut e, &["Ctrl+Z"]);
     assert_eq!(source(&e), "<verse>\nˈab‧ˈcd\n</verse>\n");
     // After a backslash, `.` and `'` are typed as they are; `[` always is.
-    let mut e = Editor::from_source("").unwrap();
+    let mut e = manual("");
     typing(&mut e, "\\verse");
     keys(&mut e, &["Tab"]);
     typing(&mut e, "d\\'á.gua [e] ar.te\\.");
     assert_eq!(source(&e), "<verse>\nd'á‧gua‧ [e]‧ ar‧te.\n</verse>\n");
     // Outside a verse, and in code in one, they are characters.
-    let mut e = Editor::from_source("").unwrap();
+    let mut e = manual("");
     typing(&mut e, "a.b'c\n\\verse");
     keys(&mut e, &["Tab"]);
     typing(&mut e, "\\code");
@@ -918,7 +999,7 @@ fn syllables_are_gone_through_and_joined_by_keys() {
 
 #[test]
 fn verses_break_their_lines_as_typed() {
-    let mut e = Editor::from_source("").unwrap();
+    let mut e = manual("");
     typing(&mut e, "Poem:\n\\verse");
     keys(&mut e, &["Tab"]);
     // Enter goes on in the verse, empty lines too.
@@ -943,20 +1024,20 @@ fn verses_break_their_lines_as_typed() {
     keys(&mut e, &["Home", "Backspace"]);
     assert_eq!(source(&e), "Poem:\nonetwo <b>too</b>\n<verse>\n\nthree\n</verse>\nEnd.");
     // Between a title and a verse, Backspace deletes nothing.
-    let mut e = editor("<h1>Title</h1>\n<verse>\nv\n</verse>\n");
+    let mut e = manual("<h1>Title</h1>\n<verse>\nv\n</verse>\n");
     keys(&mut e, &["Down"]);
     assert!(matches!(e.cursor(), Some(Pos::Before(6))), "{:?}", e.cursor());
     keys(&mut e, &["Backspace", "Backspace"]);
     assert_eq!(source(&e), "<h1>Title</h1>\n<verse>\nv\n</verse>\n");
     // \verse only alone on its line.
-    let mut e = Editor::from_source("").unwrap();
+    let mut e = manual("");
     typing(&mut e, "x \\verse");
     assert!(e.suggestions().iter().all(|s| s.name != "verse"));
 }
 
 #[test]
 fn quotes_hold_paragraphs_and_verses_as_typed() {
-    let mut e = Editor::from_source("").unwrap();
+    let mut e = manual("");
     typing(&mut e, "He said:\n\\quote");
     keys(&mut e, &["Tab"]);
     // Enter goes on in the quote, each line a paragraph of it; \verse at
@@ -997,7 +1078,7 @@ fn quotes_hold_paragraphs_and_verses_as_typed() {
     keys(&mut e, &["Ctrl+U"]);
     assert_eq!(source(&e), "He said:\nOne.\n<quote>\nTwo.one\n</quote>\ntwo\nEnd.");
     // A verse in a quote is scanned as any, as typed.
-    let mut e = editor("<quote>\n<verse>\nab\n</verse>\n</quote>\n");
+    let mut e = manual("<quote>\n<verse>\nab\n</verse>\n</quote>\n");
     to(&mut e, "b");
     typing(&mut e, ".");
     keys(&mut e, &["Home"]);
@@ -1007,7 +1088,7 @@ fn quotes_hold_paragraphs_and_verses_as_typed() {
     assert_eq!(verse.counts, [(verse.len, 1)]);
     // \quote only alone on its line, \verse in a quote only at the start
     // of its paragraph.
-    let mut e = Editor::from_source("").unwrap();
+    let mut e = manual("");
     typing(&mut e, "x \\quote");
     assert!(e.suggestions().iter().all(|s| s.name != "quote"));
     let mut e = editor("<quote>\nx\n</quote>\n");
@@ -1115,7 +1196,7 @@ fn images_are_tagged_in_them_or_right_after_them() {
     keys(&mut e, &["Alt+X"]);
     typing(&mut e, "tag");
     keys(&mut e, &["Ctrl+Enter"]);
-    assert_eq!(offered(&e), ["no_date", "hidden", "read_only"]);
+    assert_eq!(offered(&e), ["no_date", "hidden", "read_only", "manual_scansion"]);
 }
 
 #[test]
@@ -1157,7 +1238,7 @@ fn tags_are_given_to_the_title_the_block_of_code_or_the_document() {
     keys(&mut e, &["Ctrl+End", "PageUp", "PageUp"]);
     assert_eq!(e.cursor(), Some(Pos::Text(At::new(4, 0))));
     tag(&mut e);
-    assert_eq!(offered(&e), ["no_date", "hidden", "read_only"]);
+    assert_eq!(offered(&e), ["no_date", "hidden", "read_only", "manual_scansion"]);
     keys(&mut e, &["Enter"]);
     assert_eq!(e.status, "the document is tagged no_date");
     tag(&mut e);

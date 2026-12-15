@@ -25,6 +25,10 @@ pub const RAW: &str = "raw";
 pub const NO_DATE: &str = "no_date";
 /// The document cannot be edited: its only edit is taking this tag away.
 pub const READ_ONLY: &str = "read_only";
+
+/// A document whose verses are scanned by hand only, not as they are
+/// typed (see `verse::rescan`).
+pub const MANUAL_SCANSION: &str = "manual_scansion";
 /// A block of shell is a task: listed to run (`run-task`) from its document
 /// and from those linking to it (see `shell::tasks`).
 pub const TASK: &str = "task";
@@ -54,6 +58,7 @@ pub const DOCUMENT: &[(&str, &str)] = &[
     (NO_DATE, "its page does not say when it was created"),
     (HIDDEN, "not exported when linked to"),
     (READ_ONLY, "it cannot be edited, but to untag it"),
+    (MANUAL_SCANSION, "its verses are scanned by hand only, not as they are typed"),
 ];
 
 /// The tags of a list of them (`"sidebar footer"`).

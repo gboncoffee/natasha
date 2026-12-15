@@ -302,7 +302,7 @@ dependencies = [
 [[package]]
 name = "casement"
 version = "0.1.0"
-source = "git+https://github.com/gboncoffee/casement.git?branch=master#387666f088239fbb076524007fd6f94d2a0849e0"
+source = "git+https://github.com/gboncoffee/casement.git?branch=master#a845d1a1aabd63b1cf92462138e00e3c5507e62f"
 dependencies = [
  "casement-text",
  "egui",
@@ -319,7 +319,7 @@ dependencies = [
 [[package]]
 name = "casement-text"
 version = "0.1.0"
-source = "git+https://github.com/gboncoffee/casement.git?branch=master#387666f088239fbb076524007fd6f94d2a0849e0"
+source = "git+https://github.com/gboncoffee/casement.git?branch=master#a845d1a1aabd63b1cf92462138e00e3c5507e62f"
 dependencies = [
  "freetype-rs",
  "harfrust 0.16.2",

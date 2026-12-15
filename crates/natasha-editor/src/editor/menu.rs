@@ -246,8 +246,12 @@ impl Editor {
         }
         match offset.and_then(|o| t.line_kind(o)) {
             Some(Markup::Check { done, .. }) => thing.push(run(if done { "Uncheck" } else { "Check" }, "toggle-check")),
-            Some(Markup::Verse { .. }) if at.is_some_and(|a| verse::separator_before(t, a.offset).is_some()) => {
-                thing.push(run("Join Syllables", "join-syllables"));
+            Some(Markup::Verse { .. }) => {
+                if at.is_some_and(|a| verse::separator_before(t, a.offset).is_some()) {
+                    thing.push(run("Join Syllables", "join-syllables"));
+                }
+                thing.push(run("Scan Verse", "scan-verse"));
+                thing.push(run("Rhymes", "rhymes"));
             }
             _ => {}
         }

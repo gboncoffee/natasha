@@ -19,7 +19,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use casement::egui::{self, Align2, CentralPanel, Color32, Event, Panel, Rect, ScrollArea, Sense, Shape, Stroke, Vec2, pos2};
-use casement::typography::{Align, FamilyId, FontStyle, Span, SpanStyle, TextLayout};
+use casement::typography::{Align, FamilyId, FontStyle, LayoutOptions, Span, SpanStyle, TextLayout};
 use casement::{App, Item, Look, Options, Pictures, Role, Text, fit, scene};
 use natasha_doc::index::Index;
 use natasha_doc::lscolors::{Colors, Sgr};
@@ -92,6 +92,12 @@ struct Window {
     layouts: Vec<Rc<TextLayout>>,
     /// Layouts by block content, width and scale, reused across frames.
     cache: HashMap<u64, Rc<TextLayout>>,
+    /// The view the layouts are of, and the width and scale they were
+    /// made for: while they are the same, the layouts serve as they are.
+    drawn: Option<(Rc<View>, f32, f32)>,
+    /// What the text holds (its words, its tasks), counted for a view: once
+    /// for each.
+    summary: Option<(Rc<View>, semantics::Summary)>,
     last_cursor: Option<Pos>,
     drag: Option<Drag>,
     /// Height of the box of the prompt at its tallest, while one is asked.
@@ -219,6 +225,9 @@ const QUOTE_BAR: (f32, f32) = (4.0, 3.0);
 /// of its lines.
 const COUNT_GUTTER: f32 = 28.0;
 
+/// Size of the places of the syllables of a verse, over them.
+const SYLLABLE_POINTS: f32 = 7.0;
+
 /// Height of the gap before or after a block of code (see `BlockKind::Gap`),
 /// with the space around it as wide as between two other blocks.
 const GAP: f32 = 10.0;
@@ -338,7 +347,7 @@ impl Window {
     fn layout_block(&mut self, view: &View, index: usize, width_px: f32, ppp: f32, next: &mut HashMap<u64, Rc<TextLayout>>) -> Rc<TextLayout> {
         let block = &view.blocks[index];
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        (block.kind, block.code, width_px.to_bits(), ppp.to_bits()).hash(&mut h);
+        (block.kind, block.code, block.syllables.is_empty(), width_px.to_bits(), ppp.to_bits()).hash(&mut h);
         for run in &block.runs {
             (&run.text, &run.style).hash(&mut h);
         }
@@ -423,9 +432,22 @@ impl Window {
         let align = if prose { Align::Justify } else { Align::Left };
         // Tabs as wide as the `.editorconfig` of a block of code says.
         let tab_width = block.code.map_or(casement::typography::TAB_WIDTH, |c| c.tab_width);
-        let layout = Rc::new(TextLayout::with_tab_width(&mut self.text.fonts, &spans, width_px, align, tab_width));
+        // Over the lines of a verse, room for the places of its syllables.
+        let above = if block.syllables.is_empty() { 0.0 } else { self.syllable_room(ppp) };
+        let options = LayoutOptions { align, tab_width, above };
+        let layout = Rc::new(TextLayout::with_options(&mut self.text.fonts, &spans, width_px, options));
         next.insert(key, layout.clone());
         layout
+    }
+
+    /// The room over each line of a verse for the places of its syllables,
+    /// in pixels: as tall as their text.
+    fn syllable_room(&mut self, ppp: f32) -> f32 {
+        let fonts = &mut self.text.fonts;
+        let size = fonts.px(SYLLABLE_POINTS, ppp);
+        let face = fonts.primary(FontStyle { family: FamilyId::SANS, bold: false, italic: false });
+        let m = fonts.metrics(face, size);
+        (m.ascent + m.descent).ceil()
     }
 
     /// How wide a character of monospace text `points` large is, in pixels.
@@ -436,8 +458,13 @@ impl Window {
         fonts.shape(face, size, &[(' ', 0)]).first().map_or(size / 2.0, |g| g.advance)
     }
 
+    /// Draws the view, block under block. Only the blocks in sight (and
+    /// that of the main cursor, once it moved, to scroll to it) are laid
+    /// out as widgets and drawn: the others are only the room they take,
+    /// so that a long document is as quick to draw as a short one. While
+    /// the view is the same, its layouts are those of the last frame.
     fn document(&mut self, ui: &mut egui::Ui) {
-        let view = self.editor.view().clone();
+        let view = self.editor.shared_view();
         // Where the paths of images are relative to, and the pictures shown.
         let base = self.editor.base_dir();
         let mut shown = HashSet::new();
@@ -452,7 +479,15 @@ impl Window {
         let found = self.editor.found_ranges();
         let modifiers = ui.input(|i| i.modifiers);
         let mut layouts = Vec::with_capacity(view.blocks.len());
-        let mut next_cache = HashMap::new();
+        let mut next_cache = HashMap::with_capacity(view.blocks.len());
+        let same = self.drawn.as_ref().is_some_and(|(v, w, p)| Rc::ptr_eq(v, &view) && *w == width && *p == ppp)
+            && self.layouts.len() == view.blocks.len();
+        // What of the column shows, and the room of the blocks out of sight
+        // not yet taken.
+        let column = ui.available_rect_before_wrap();
+        let sight = ui.clip_rect();
+        let mut room = 0.0f32;
+        let scrolling_to = cursor.filter(|_| cursor_moved).map(|(b, _)| b);
         let mut clicked = None;
         let mut drag_started = None;
         // The action of a button folding a line, clicked.
@@ -473,7 +508,11 @@ impl Window {
             let quoted = matches!(block.kind, BlockKind::Quote | BlockKind::Verse { quote: true });
             let indent = if quoted { QUOTE_INDENT } else { 0.0 } + if matches!(block.kind, BlockKind::Verse { .. }) { VERSE_INDENT } else { 0.0 };
             let gutter = if block.counts.is_empty() { 0.0 } else { COUNT_GUTTER };
-            let layout = self.layout_block(&view, i, ((width - 2.0 * pad - indent - gutter) * ppp).floor(), ppp, &mut next_cache);
+            let layout = if same {
+                self.layouts[i].clone()
+            } else {
+                self.layout_block(&view, i, ((width - 2.0 * pad - indent - gutter) * ppp).floor(), ppp, &mut next_cache)
+            };
             let gap = block.kind == BlockKind::Gap;
             // Its images, above its text (one whose file does not read, as
             // a line saying so).
@@ -495,7 +534,34 @@ impl Window {
                 true => Vec2::new(0.0, GAP),
                 false => Vec2::new(layout.width / ppp + indent, layout.height / ppp + above) + Vec2::splat(2.0 * pad),
             };
-            let (rect, response) = ui.allocate_exact_size(Vec2::new(width.max(size.x), size.y.ceil()), Sense::click_and_drag());
+            // The items of a list are on lines one after the other.
+            let is_item = |k: BlockKind| {
+                matches!(k, BlockKind::Line(Markup::Bullet { .. } | Markup::Numbered { .. } | Markup::Check { .. }, _))
+            };
+            let next = view.blocks.get(i + 1).map(|b| b.kind);
+            let near_gap = gap || next == Some(BlockKind::Gap);
+            // The space after a block (the window's style puts none between widgets).
+            let space = match block.kind {
+                _ if near_gap => 5.0,
+                k if is_item(k) && next.is_some_and(is_item) => 4.0,
+                BlockKind::Paragraph if next == Some(BlockKind::Paragraph) => PARAGRAPH_SPACE,
+                BlockKind::Quote if next == Some(BlockKind::Quote) => PARAGRAPH_SPACE,
+                _ => 16.0,
+            };
+            let size = Vec2::new(width.max(size.x), size.y.ceil());
+            // Out of sight: only the room it takes, where it would be.
+            let top = ui.cursor().min.y + room;
+            if (top > sight.max.y || top + size.y < sight.min.y) && scrolling_to != Some(i) {
+                let rect = Rect::from_min_size(pos2(column.center().x - size.x / 2.0, top), size);
+                placed.push((rect, pos2(snap(rect.min.x + pad + indent), snap(rect.min.y + pad + above))));
+                layouts.push(layout);
+                room += size.y + space;
+                continue;
+            }
+            if room > 0.0 {
+                ui.add_space(std::mem::take(&mut room));
+            }
+            let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
             let origin = pos2(snap(rect.min.x + pad + indent), snap(rect.min.y + pad + above));
             placed.push((rect, origin));
             // Where its pictures are: in the middle of the column, one under
@@ -548,20 +614,6 @@ impl Window {
                     drag_started = Some((name, at, at));
                 }
             }
-            // The items of a list are on lines one after the other.
-            let is_item = |k: BlockKind| {
-                matches!(k, BlockKind::Line(Markup::Bullet { .. } | Markup::Numbered { .. } | Markup::Check { .. }, _))
-            };
-            let next = view.blocks.get(i + 1).map(|b| b.kind);
-            let near_gap = gap || next == Some(BlockKind::Gap);
-            // The space after a block (the window's style puts none between widgets).
-            let space = match block.kind {
-                _ if near_gap => 5.0,
-                k if is_item(k) && next.is_some_and(is_item) => 4.0,
-                BlockKind::Paragraph if next == Some(BlockKind::Paragraph) => PARAGRAPH_SPACE,
-                BlockKind::Quote if next == Some(BlockKind::Quote) => PARAGRAPH_SPACE,
-                _ => 16.0,
-            };
             let painter = ui.painter();
             // The block, in the scene, by its text (a gap has none).
             if !gap {
@@ -679,6 +731,19 @@ impl Window {
                     let look = Look::new(palette::COMMENT).points(points);
                     self.text.paint_at(painter, origin, Align2::LEFT_TOP, &[(name, if mono { look.mono() } else { look })]);
                 }
+                // Over each syllable of a verse that counts, its place in its
+                // line, in the room left over its row.
+                if !block.syllables.is_empty() {
+                    let room = self.syllable_room(ppp);
+                    let look = Look::new(palette::COMMENT).points(SYLLABLE_POINTS);
+                    for &(from, to, n) in &block.syllables {
+                        let (x0, top, _) = layout.caret(from);
+                        let (x1, top1, _) = layout.caret(to);
+                        let x = if top1 == top { (x0 + x1) / 2.0 } else { x0 };
+                        let at = pos2(origin.x + x / ppp, origin.y + (top - room) / ppp);
+                        self.text.paint_at(painter, at, Align2::CENTER_TOP, &[(&n.to_string(), look)]);
+                    }
+                }
                 // The counts of syllables of a verse, in a column on its right,
                 // each on the row where its line ends.
                 for &(d, n) in &block.counts {
@@ -724,13 +789,19 @@ impl Window {
             ui.add_space(space);
             layouts.push(layout);
         }
+        if room > 0.0 {
+            ui.add_space(room);
+        }
         if let Some(at) = popup_at {
             self.suggestions(ui.ctx(), at);
         }
         // The pictures of images no longer shown go.
         self.pictures.retain(|p| shown.contains(p));
-        self.cache = next_cache;
+        if !same {
+            self.cache = next_cache;
+        }
         self.layouts = layouts;
+        self.drawn = Some((view.clone(), width, ppp));
         if drag_started.is_some() {
             self.drag = drag_started;
         }
@@ -1235,6 +1306,8 @@ impl Window {
             text,
             layouts: vec![],
             cache: HashMap::new(),
+            drawn: None,
+            summary: None,
             last_cursor: None,
             drag: None,
             prompt_height: 0.0,
@@ -1405,7 +1478,15 @@ impl Window {
                     let files = if files == 1 { "1 file".to_string() } else { format!("{files} files") };
                     label(ui, &format!("{lines} found in {files}"), palette::COMMENT);
                 } else {
-                    let summary = semantics::summary(&doc.text);
+                    let view = self.editor.shared_view();
+                    let summary = match &self.summary {
+                        Some((v, s)) if Rc::ptr_eq(v, &view) => s.clone(),
+                        _ => {
+                            let s = semantics::summary(&doc.text);
+                            self.summary = Some((view, s.clone()));
+                            s
+                        }
+                    };
                     let mut counts = vec![format!("{} words", summary.words)];
                     if summary.tasks > 0 {
                         counts.push(format!("{}/{} done", summary.done, summary.tasks));
@@ -1987,7 +2068,7 @@ mod tests {
         let prompt = |h: &Headless| h.app.editor.prompt.clone().expect("a question");
         let r = ask(&mut h);
         assert!(r.width() < 900.0 && r.height() < 200.0, "{r:?}");
-        assert_eq!(prompt(&h).matches.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(), ["no_date", "hidden", "read_only"]);
+        assert_eq!(prompt(&h).matches.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(), ["no_date", "hidden", "read_only", "manual_scansion"]);
         // The wheel over the box chooses the next match (turned down), and
         // the one before, stopping at the first.
         let wheel = |dy: f32| Event::MouseWheel {
@@ -2005,7 +2086,7 @@ mod tests {
         // A click on a match (the last one) answers with it.
         h.click(pos2(r.center().x, r.max.y - margin.bottom as f32 - 3.0), Primary);
         assert!(h.app.editor.prompt.is_none());
-        assert_eq!(h.app.editor.doc.meta("tags"), Some("read_only"));
+        assert_eq!(h.app.editor.doc.meta("tags"), Some("manual_scansion"));
         // A click on the line places its caret: on the question, before
         // what is typed; past its end, on its row, after it.
         let r = ask(&mut h);
@@ -2021,6 +2102,68 @@ mod tests {
         assert!(h.app.editor.prompt.is_none());
         assert!(h.app.editor.selections().is_empty());
         assert_eq!(h.app.editor.doc.body(), "hello");
+    }
+
+    #[test]
+    fn only_the_blocks_in_sight_are_drawn_and_the_others_take_their_room() {
+        let src: Vec<String> = (1..=400).map(|n| format!("line {n}")).collect();
+        let mut h = Headless::new(&src.join("\n"));
+        let blocks = |h: &Headless| -> Vec<String> {
+            h.driver.snapshot().lines().filter_map(|l| l.strip_prefix("block \"")?.split('"').next().map(String::from)).collect()
+        };
+        let shown = blocks(&h);
+        assert_eq!(shown.first().map(String::as_str), Some("line 1"));
+        assert!(shown.len() > 10 && shown.len() < 100, "{shown:?}");
+        // At the end, the last ones, where they would be: a click on one
+        // places the cursor in it.
+        let app = &mut h.app;
+        h.driver.keys(&["Ctrl+End"], |ui| app.show(ui)).unwrap();
+        // The scroll goes there in a few frames.
+        let settle = |h: &mut Headless| {
+            for _ in 0..5 {
+                h.frame(vec![]);
+            }
+        };
+        settle(&mut h);
+        let shown = blocks(&h);
+        assert_eq!(shown.last().map(String::as_str), Some("line 400"), "{shown:?}");
+        assert!(!shown.contains(&"line 1".to_string()));
+        h.click_text("line 390").unwrap();
+        let (b, _) = h.app.editor.cursor_location().unwrap();
+        assert_eq!(h.app.editor.view().blocks[b].text(), "line 390");
+        // Back at the start, as it was.
+        let app = &mut h.app;
+        h.driver.keys(&["Ctrl+Home"], |ui| app.show(ui)).unwrap();
+        settle(&mut h);
+        assert_eq!(blocks(&h).first().map(String::as_str), Some("line 1"));
+        assert!(!h.app.editor.modified());
+    }
+
+    #[test]
+    fn the_syllables_of_a_verse_show_their_places_over_them() {
+        let h = Headless::new("<verse>\nAs‧ˈ ar‧mas‧ e os‧ ba‧ˈrões‧ as‧si‧na‧ˈla‧dos\nAs armas\n</verse>\n");
+        let snapshot = h.driver.snapshot();
+        // What shows each text, by its place: (text, x, y).
+        let texts: Vec<(String, f32, f32)> = snapshot
+            .lines()
+            .filter_map(|l| {
+                let rest = l.strip_prefix("text \"")?;
+                let (text, at) = rest.split_once("\" at ")?;
+                let (x, rest) = at.split_once(',')?;
+                let y = rest.split(' ').next()?;
+                Some((text.to_string(), x.parse().ok()?, y.parse().ok()?))
+            })
+            .collect();
+        let block = snapshot.lines().find(|l| l.starts_with("block \"As")).expect("the verse");
+        let top: f32 = block.split(" at ").nth(1).and_then(|a| a.split(',').nth(1)).and_then(|y| y.split(' ').next()).unwrap().parse().unwrap();
+        // Its places, 1 to 10, over the line scanned (at the top of the
+        // verse, above its text), one after the other; none over the line
+        // not scanned; its count on its right.
+        let places: Vec<&(String, f32, f32)> = texts.iter().filter(|(_, _, y)| *y < top + 8.0).collect();
+        let want: Vec<String> = (1..=10).map(|n| n.to_string()).collect();
+        assert_eq!(places.iter().map(|(t, ..)| t.clone()).collect::<Vec<_>>(), want, "{snapshot}");
+        assert!(places.windows(2).all(|w| w[0].1 < w[1].1), "{snapshot}");
+        assert_eq!(texts.len(), 11, "{snapshot}");
     }
 
     #[test]

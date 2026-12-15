@@ -54,4 +54,10 @@ impl Document {
     pub fn read_only(&self) -> bool {
         self.meta(crate::tags::META).is_some_and(|t| crate::tags::has(t, crate::tags::READ_ONLY))
     }
+
+    /// Whether it is tagged `manual_scansion` (see `tags::MANUAL_SCANSION`):
+    /// its verses are scanned by hand only, not as they are typed.
+    pub fn manual_scansion(&self) -> bool {
+        self.meta(crate::tags::META).is_some_and(|t| crate::tags::has(t, crate::tags::MANUAL_SCANSION))
+    }
 }

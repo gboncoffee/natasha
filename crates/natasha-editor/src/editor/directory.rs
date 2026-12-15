@@ -439,7 +439,7 @@ impl Editor {
                 false
             }
             AddCursor(_) | SelectNode | Node(_) | DeleteNode | AddSibling | Raise | SwapNode(_) | NextHole | PrevHole | Indent | Dedent
-            | NextSuggestion | PrevSuggestion | JoinSyllables => false,
+            | NextSuggestion | PrevSuggestion | JoinSyllables | ScanVerse | ToggleAutoScansion => false,
             // A directory is searched in its files (`Ctrl+Shift+F`), not in
             // its listing: `Ctrl+H` shows its hidden entries.
             Find(FindMode::Find) => {

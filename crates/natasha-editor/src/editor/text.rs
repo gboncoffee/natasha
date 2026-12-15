@@ -354,8 +354,10 @@ impl Editor {
     /// Typed text. In the text of a verse, `.` separates two syllables and
     /// `'` stresses the syllable (or unstresses it); after a backslash,
     /// either is typed as it is, the backslash taken out (`\.`, `\'`). In
-    /// a scanned verse, a space breaks the syllable too, when it has more
-    /// than spaces (see `natasha_doc::verse::breaks_at`). A line break in a block
+    /// a scanned verse of a document scanned by hand (tagged
+    /// `manual_scansion`), a space breaks the syllable too, when it has more
+    /// than spaces (see `natasha_doc::verse::breaks_at`); elsewhere, verses
+    /// are scanned as they are typed (see `Editor::run`). A line break in a block
     /// of code keeps the indentation of its line (see `newline`).
     /// Elsewhere, text is inserted.
     pub(super) fn type_text(&mut self, s: &str) {
@@ -373,7 +375,9 @@ impl Editor {
                 self.collapse(i);
                 let head = self.selections[i].head;
                 let text = match head {
-                    Pos::Text(at) if self.scans(at) && verse::breaks_at(&self.doc.text, at.offset) => format!("{SEPARATOR} "),
+                    Pos::Text(at) if self.scans(at) && self.doc.manual_scansion() && verse::breaks_at(&self.doc.text, at.offset) => {
+                        format!("{SEPARATOR} ")
+                    }
                     _ => " ".into(),
                 };
                 self.insert_at(head, &text);
@@ -447,6 +451,45 @@ impl Editor {
         }
         self.refresh();
         self.normalize();
+        true
+    }
+
+    /// Scans the verse of every cursor anew, automatically, in place of the
+    /// scansion its lines had (see `natasha_doc::verse::scan_lines`).
+    pub(super) fn scan_verses(&mut self) -> bool {
+        let t = &self.doc.text;
+        let mut verses: Vec<(usize, usize)> =
+            self.selections.iter().filter_map(|s| Editor::text_at(s.head)).filter_map(|a| verse::verse_at(t, a.offset)).collect();
+        verses.sort_unstable();
+        verses.dedup();
+        if verses.is_empty() {
+            self.status = "not in a verse".into();
+            return false;
+        }
+        // From the end, so that the others stay where they are.
+        for &(from, to) in verses.iter().rev() {
+            self.edit_text(|t| verse::scan_lines(t, from, to));
+        }
+        self.status = if verses.len() == 1 { "the verse is scanned anew".into() } else { format!("{} verses are scanned anew", verses.len()) };
+        self.refresh();
+        self.normalize();
+        true
+    }
+
+    /// Tags the document `manual_scansion` (its verses scanned by hand
+    /// only), or untags it (scanned as they are typed).
+    pub(super) fn toggle_auto_scansion(&mut self) -> bool {
+        let (list, manual) = tags::toggle(self.doc.meta(tags::META).unwrap_or_default(), tags::MANUAL_SCANSION);
+        if list.is_empty() {
+            self.doc.remove_meta(tags::META);
+        } else {
+            self.doc.set_meta(tags::META, &list);
+        }
+        self.status = if manual {
+            format!("verses are scanned by hand only (the document is tagged {})", tags::MANUAL_SCANSION)
+        } else {
+            "verses are scanned as they are typed".into()
+        };
         true
     }
 
@@ -844,8 +887,9 @@ impl Editor {
             self.status = "a tag is one word".into();
             return false;
         }
-        // `read_only` is a document's, wherever the cursor is.
-        let what = if tag == tags::READ_ONLY { Tagged::Document } else { self.tagged() };
+        // `read_only` and `manual_scansion` are a document's, wherever the
+        // cursor is.
+        let what = if tag == tags::READ_ONLY || tag == tags::MANUAL_SCANSION { Tagged::Document } else { self.tagged() };
         let (tags, has) = tags::toggle(&self.tags_of(&what), tag);
         match &what {
             Tagged::Title(s) => {

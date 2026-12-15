@@ -4,7 +4,9 @@
 //! cursors, each possibly selecting text), keeps them valid across edits and
 //! undo, and runs the actions keys and clicks are bound to (see `keys`).
 
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use natasha_doc::docs::{self, Location, Target};
 use natasha_doc::editorconfig::{Charset, EndOfLine};
@@ -26,6 +28,7 @@ mod fold;
 mod line;
 mod menu;
 mod results;
+mod rhyme;
 mod shell;
 mod structure;
 mod text;
@@ -304,7 +307,7 @@ pub struct Editor {
     pub name: Option<PathBuf>,
     pub status: String,
     pub quit: bool,
-    view: View,
+    view: Rc<View>,
     /// The document this one was visited from, kept as it was: `return()`
     /// goes back to it.
     parent: Option<Box<Editor>>,
@@ -323,8 +326,11 @@ pub struct Editor {
     /// `return()` goes back to them first.
     jumps: Vec<(Vec<Selection>, usize)>,
     /// The document's text when it was opened or last saved: saving it
-    /// changed updates its `modification` time.
+    /// changed updates its `modification` time. Set with `set_saved`.
     saved: String,
+    /// The document as it was when told whether it changed since saved,
+    /// and what was told: told again once it is another (or saved).
+    modified_seen: RefCell<Option<(Document, bool)>>,
     undo: Vec<Change>,
     redo: Vec<Change>,
     group: Option<Group>,
@@ -379,6 +385,8 @@ pub struct Editor {
     results: Option<Box<results::Results>>,
     /// The search in files running, apart from the window.
     searching: Option<results::Searching>,
+    /// The rhymes being found, apart from the window (see `rhyme`).
+    rhyming: Option<rhyme::Rhyming>,
     /// The sections offered to go to (see `PromptKind::Section`): what each
     /// is offered as, and its target (`#next-steps`).
     sections: Vec<(String, String)>,
@@ -441,7 +449,7 @@ impl Editor {
             name,
             status: String::new(),
             quit: false,
-            view: View::default(),
+            view: Rc::default(),
             parent: None,
             clipboard: String::new(),
             copied: false,
@@ -450,6 +458,7 @@ impl Editor {
             prompt: None,
             jumps: vec![],
             saved: String::new(),
+            modified_seen: RefCell::new(None),
             undo: vec![],
             redo: vec![],
             group: None,
@@ -472,6 +481,7 @@ impl Editor {
             find: None,
             results: None,
             searching: None,
+            rhyming: None,
             sections: vec![],
             disk: None,
             disk_checked: None,
@@ -479,7 +489,7 @@ impl Editor {
         if matches!(opened, Opened::Document | Opened::Text(_)) {
             e.disk = e.name.as_deref().and_then(files::Stamp::of);
         }
-        e.saved = e.content();
+        e.set_saved(e.content());
         // No cursor until one is placed (a click, a key); but an empty
         // document (or file of text) has nothing to click: it can be typed
         // into at once. A picture has no text.
@@ -565,6 +575,13 @@ impl Editor {
         &self.view
     }
 
+    /// The view, shared: the same one (`Rc::ptr_eq`) until it is computed
+    /// again, after anything changed it (the text, the cursors, what
+    /// shows); what draws it can keep what it made of it till then.
+    pub fn shared_view(&self) -> Rc<View> {
+        self.view.clone()
+    }
+
     /// Recomputes the view (and which markers show).
     fn refresh(&mut self) {
         self.prune_holes();
@@ -580,7 +597,7 @@ impl Editor {
         let code = self.code_view();
         // A file of text is its block of code: no place is out of it.
         let gaps = !self.is_text_file();
-        self.view = build(&self.doc.text, self.source.as_ref(), &self.reveal, &cursors, &code, gaps);
+        self.view = Rc::new(build(&self.doc.text, self.source.as_ref(), &self.reveal, &cursors, &code, gaps));
         self.refind();
     }
 
@@ -717,7 +734,22 @@ impl Editor {
         if self.results.is_some() {
             return self.results_changed();
         }
-        self.content() != self.saved
+        // Writing the document out takes long (comparing it, not): once
+        // for each document it is.
+        if let Some((doc, modified)) = &*self.modified_seen.borrow()
+            && *doc == self.doc
+        {
+            return *modified;
+        }
+        let modified = self.content() != self.saved;
+        *self.modified_seen.borrow_mut() = Some((self.doc.clone(), modified));
+        modified
+    }
+
+    /// Takes `content` as the document as it was saved last.
+    fn set_saved(&mut self, content: String) {
+        self.saved = content;
+        *self.modified_seen.get_mut() = None;
     }
 
     /// Sets a metadata of the document (empty: removes it).
@@ -930,6 +962,10 @@ impl Editor {
         } else {
             self.close_group();
         }
+        // The text before an edit, for its verses to be scanned as they are
+        // typed (see `natasha_doc::verse::rescan`).
+        let verses = self.doc.text.marks.iter().any(|m| m.is_line() && m.kind.is_verse());
+        let unscanned = (grouped && verses && self.source.is_none() && !self.doc.manual_scansion()).then(|| self.doc.text.clone());
         self.nodes_kept = false;
         self.exec(action, layout);
         self.keep_code();
@@ -938,6 +974,11 @@ impl Editor {
         }
         if std::mem::take(&mut self.source_dirty) {
             self.reparse();
+        }
+        if let Some(before) = unscanned
+            && self.source.is_none()
+        {
+            self.edit_text(|t| natasha_doc::verse::rescan(&before, t));
         }
         if action.edits() && self.source.is_none() {
             self.settle_verses();
@@ -1295,6 +1336,9 @@ impl Editor {
             Action::Wrap(name) => return self.wrap(name),
             Action::NextHole | Action::PrevHole => return self.goto_hole(*action == Action::NextHole),
             Action::JoinSyllables => return self.join_syllables(),
+            Action::ScanVerse => return self.scan_verses(),
+            Action::ToggleAutoScansion => return self.toggle_auto_scansion(),
+            Action::Rhymes => return self.rhymes(),
             Action::OpenDirectory => return self.open_directory(layout),
             Action::CopyPath => return self.copy_path(),
             // Only in a directory listed, which takes them first (see
@@ -2151,7 +2195,7 @@ impl Editor {
         }
         self.status = match files::write(&path, self.doc.source().as_bytes()) {
             Ok(()) => {
-                self.saved = content;
+                self.set_saved(content);
                 self.disk = files::Stamp::of(&path);
                 format!("saved {}", docs::short_name(&path))
             }
@@ -2265,7 +2309,7 @@ impl Editor {
         let written = config.encode(&text).and_then(|bytes| files::write(&path, &bytes).map_err(|e| e.to_string()));
         self.status = match written {
             Ok(()) => {
-                self.saved = self.content();
+                self.set_saved(self.content());
                 self.disk = files::Stamp::of(&path);
                 format!("saved {}", docs::short_name(&path))
             }
@@ -2288,7 +2332,7 @@ impl Editor {
         }
         let not_a_document = matches!(
             action,
-            ToggleSource | Rename(_) | DeleteDocument | Tangle | RunBlock(_) | RunIn(_) | Export(_) | ToggleTangleOnSave | Tag(_)
+            ToggleSource | Rename(_) | DeleteDocument | Tangle | RunBlock(_) | RunIn(_) | Export(_) | ToggleTangleOnSave | Tag(_) | ToggleAutoScansion
         ) || matches!(action, Prompt(k) if !matches!(k, PromptKind::Open | PromptKind::Command | PromptKind::Wrap | PromptKind::Task | PromptKind::ShellCommand | PromptKind::Section));
         match self.opened {
             Opened::Document => None,

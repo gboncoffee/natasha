@@ -94,6 +94,7 @@ pub const KEYMAP: &[(&str, &str)] = &[
     ("Ctrl+Shift+Enter", "run the block of shell in the tangle directory, its output in a new window"),
     ("F5", "run a task: a block of shell tagged task, of the document or of one linking to it"),
     ("F6", "run a shell command, its output in a new window"),
+    ("F7", "list the rhymes of the word at the cursor (or selected) in a new window, from the dictionary of ~/nat"),
     ("In the output of a block of shell running: Enter", "send the line typed at its end, for it to read"),
     ("Alt+X", "run a command by its name"),
     ("In the find bar: Enter / Shift+Enter", "select the next / previous match (in the replacement: replace it; searching files: search)"),
@@ -136,6 +137,7 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
     ("run-block", "Ctrl+Shift+Enter", "run the block of shell in the tangle directory, its output in a new window"),
     ("run-task", "F5", "run a task: a block of shell tagged task, of the document or of one linking to it"),
     ("run-shell-command", "F6", "run a shell command, its output in a new window"),
+    ("rhymes", "F7", "list the rhymes of the word at the cursor (or selected) in a new window, from the dictionary of ~/nat (pt_BR.dic and pt_BR.aff)"),
     ("interrupt", "", "interrupt the block of shell running whose output the window shows (as Ctrl+C on a terminal)"),
     ("send-eof", "", "end the input of the block of shell running whose output the window shows (as Ctrl+D on a terminal)"),
     ("toggle-tangle-on-save", "", "tangle the document whenever it is saved, or stop"),
@@ -199,6 +201,8 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
     ("previous-syllable", "Alt+Comma", "in a verse: go to the start of the syllable (or of the one before)"),
     ("next-syllable", "Alt+Period", "in a verse: go to the start of the next syllable"),
     ("join-syllables", "Alt+Backspace", "in a verse: join the syllable with the one before"),
+    ("scan-verse", "", "in a verse: scan it anew, automatically, in place of the scansion it has"),
+    ("toggle-auto-scansion", "", "scan verses as they are typed, or by hand only (the document tagged manual_scansion)"),
     ("single-cursor", "", "keep only the main cursor"),
     ("run-command", "Alt+X", "run a command by its name"),
 ];
@@ -256,6 +260,7 @@ pub const MENUS: &[(&str, &[(&str, &str)])] = &[
             ("Select All Matches", "select-all-matches"),
             ("", ""),
             ("Search in Files…", "search-in-files"),
+            ("Rhymes", "rhymes"),
         ],
     ),
     (
@@ -277,6 +282,8 @@ pub const MENUS: &[(&str, &[(&str, &str)])] = &[
             ("Check / Uncheck", "toggle-check"),
             ("Remove Formatting", "unwrap"),
             ("Join Syllables", "join-syllables"),
+            ("Scan Verse", "scan-verse"),
+            ("Automatic Scansion", "toggle-auto-scansion"),
         ],
     ),
     (
@@ -369,6 +376,8 @@ pub fn command(name: &str) -> Option<Action> {
         "default-tangle-to" => Some(Action::Prompt(PromptKind::DefaultTangle)),
         "tangle-dir" => Some(Action::Prompt(PromptKind::TangleDir)),
         "toggle-tangle-on-save" => Some(Action::ToggleTangleOnSave),
+        "scan-verse" => Some(Action::ScanVerse),
+        "toggle-auto-scansion" => Some(Action::ToggleAutoScansion),
         "export-html" => Some(Action::Prompt(PromptKind::Export)),
         "toggle-fold" => Some(Action::ToggleFold(None)),
         "indent" => Some(Action::Indent),
@@ -504,6 +513,7 @@ pub fn binding(name: &str) -> Option<Action> {
         "Ctrl+Shift+Enter" => RunBlock(None),
         "F5" => Prompt(PromptKind::Task),
         "F6" => Prompt(PromptKind::ShellCommand),
+        "F7" => Rhymes,
         "Alt+X" => Prompt(PromptKind::Command),
         _ => return None,
     })

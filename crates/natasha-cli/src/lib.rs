@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use natasha_doc::index::Index;
-use natasha_doc::{Document, docs, export, files, semantics, site, tangle};
+use natasha_doc::{Document, docs, export, files, rhymes, scansion, semantics, site, tangle, verse};
 
 const USAGE: &str = "\
 usage:
@@ -28,6 +28,11 @@ usage:
                                       ~/nat, those it links to, recursively)
   natasha tangle <doc>...             write the blocks of code of the documents
                                       to the files they are tangled to
+  natasha scan <line>                 print the line of verse scanned (Portuguese)
+                                      and its count of syllables
+  natasha rhymes <word>               print the document of the rhymes of the
+                                      word, from the dictionary of ~/nat (VERO's
+                                      pt_BR.dic and pt_BR.aff; see the README)
 
 <doc> is a file, or the name of a document of ~/nat (`notes`).";
 
@@ -48,6 +53,12 @@ pub fn run(args: &[String]) -> ExitCode {
         ["links", doc] => load(doc).map(|(p, d)| links(&p, &d)),
         ["backlinks", doc] => path_of(doc).map(|p| backlinks(&p)),
         ["tangle", docs @ ..] if !docs.is_empty() => tangle(docs),
+        ["scan", line] => {
+            let scanned = scansion::render(line);
+            println!("{scanned}\t{}", verse::count(&scanned).unwrap_or(0));
+            Ok(())
+        }
+        ["rhymes", word] => rhymes::rhymes(word).map(|src| println!("{src}")),
         _ => Err(USAGE.to_string()),
     };
     match result {

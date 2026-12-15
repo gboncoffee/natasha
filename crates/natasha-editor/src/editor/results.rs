@@ -237,7 +237,7 @@ impl Editor {
         }
         if by_file.is_empty() {
             self.status = "no line changed: nothing to write".into();
-            self.saved = self.content();
+            self.set_saved(self.content());
             return false;
         }
         let mut written: Vec<(String, String)> = vec![];
@@ -298,7 +298,7 @@ impl Editor {
                 o.text = new.clone();
             }
         }
-        self.saved = self.content();
+        self.set_saved(self.content());
         let mut parts = vec![];
         if !written.is_empty() {
             parts.push(format!("wrote {} in {}", count(written.len(), "line", "lines"), count(files_written, "file", "files")));
@@ -377,7 +377,7 @@ impl Editor {
         out.find = Some(Find::hidden(&s.query));
         out.clipboard = self.clipboard.clone();
         out.refresh();
-        out.saved = out.content();
+        out.set_saved(out.content());
         self.status = format!("found {} in {}", count(found.lines(), "line", "lines"), count(found.files.len(), "file", "files"));
         if let Some(with) = s.replace {
             if let Some(f) = out.find.as_mut() {

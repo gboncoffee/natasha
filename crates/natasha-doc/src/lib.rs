@@ -12,6 +12,8 @@ pub mod index;
 pub mod listing;
 pub mod lscolors;
 pub mod markup;
+pub mod rhymes;
+pub mod scansion;
 pub mod search;
 pub mod semantics;
 pub mod shell;

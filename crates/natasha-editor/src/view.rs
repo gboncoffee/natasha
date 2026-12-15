@@ -17,8 +17,9 @@
 //! A scanned verse shows its syllables apart (a dot between them, a place
 //! for the cursor on each side of it), the letters of its stressed
 //! syllables as such (the stress itself hidden, no place for the cursor
-//! between it and its syllable) and, for each line, its count of syllables
-//! (see `natasha_doc::verse`).
+//! between it and its syllable), over each syllable counted its place in
+//! its line, and, for each line, its count of syllables (see
+//! `natasha_doc::verse`).
 //!
 //! The text of a block of code is highlighted in its language (see
 //! `natasha_syntax`): each piece of it says what it is ([`Style::syntax`]).
@@ -118,6 +119,11 @@ pub struct ViewBlock {
     /// `natasha_doc::verse::count`): where each line ends (a character index)
     /// and its count.
     pub counts: Vec<(usize, usize)>,
+    /// The syllables of the scanned lines of a verse that count (up to the
+    /// last stressed one of their line): where their letters start and end
+    /// (character indices) and their place in their line, from 1, to show
+    /// over them.
+    pub syllables: Vec<(usize, usize, usize)>,
     /// The paths of the images of its text, in order, with their tags (see
     /// `Markup::Image`): their pictures show above it.
     pub images: Vec<(Name, Name)>,
@@ -282,6 +288,10 @@ enum Piece {
     Stop(Pos),
     /// The count of syllables of the line of a verse ending here.
     Count(usize),
+    /// The letters of a syllable of a verse start here: its place in its line.
+    Syllable(usize),
+    /// The letters of the syllable started last end here.
+    SyllableEnd,
 }
 
 /// Where the markup of a text changes, found once for its whole text.
@@ -546,6 +556,24 @@ impl Builder<'_> {
         let t = self.t;
         let verse = verse && verse::is_scanned(&t.text[from..to]);
         let syllables = if verse { verse::syllables(&t.text, from, to) } else { vec![] };
+        // The letters of the syllables that count (up to the last stressed
+        // one), numbered over them: from their first letter to their last
+        // (all of a syllable without one).
+        let counted = if verse { verse::count(&t.text[from..to]).unwrap_or(0) } else { 0 };
+        let numbered: Vec<(usize, usize)> = syllables[..counted.min(syllables.len())]
+            .iter()
+            .map(|s| {
+                let text = &t.text[s.start..s.end];
+                // A stress is a letter to Unicode (a modifier letter).
+                let letter = |c: char| c.is_alphabetic() && c != STRESS;
+                let first = text.find(letter);
+                let last = text.rfind(letter).map(|k| k + text[k..].chars().next().map_or(0, char::len_utf8));
+                match (first, last) {
+                    (Some(a), Some(b)) => (s.start + a, s.start + b),
+                    _ => (s.start, s.end),
+                }
+            })
+            .collect();
         for m in t.marks.iter().filter(|m| from <= m.start && m.start < to && m.start < m.end) {
             if let Markup::Image(src, tags) = m.kind {
                 self.images.push((src, tags));
@@ -582,6 +610,19 @@ impl Builder<'_> {
                 }
             } else if !hidden {
                 self.para.push(Piece::Stop(Pos::Text(At::new(o, 0))));
+            }
+            for &(a, b) in &numbered {
+                if b == o && a < b {
+                    self.para.push(Piece::SyllableEnd);
+                }
+            }
+            for (k, &(a, b)) in numbered.iter().enumerate() {
+                if a == o {
+                    self.para.push(Piece::Syllable(k + 1));
+                    if a == b {
+                        self.para.push(Piece::SyllableEnd);
+                    }
+                }
             }
             if o >= to {
                 break;
@@ -652,6 +693,10 @@ impl Builder<'_> {
                     None => {}
                 }
             }
+            // Up to where the letters of a syllable counted start or end.
+            if let Some(x) = numbered.iter().flat_map(|&(a, b)| [a, b]).filter(|&x| o < x && x < end).min() {
+                end = x;
+            }
             self.para.push(Piece::Chars { text: t.text[o..end].into(), start: o, style });
             o = end;
         }
@@ -675,7 +720,16 @@ impl Builder<'_> {
         if len > 0 {
             self.view.stops.push(Stop { block, display: len, pos: Pos::Source(src.buffer.len()) });
         }
-        self.view.blocks.push(ViewBlock { kind: BlockKind::Source, runs: vec![Run { text: runs, style }], len, counts: vec![], images: vec![], fold: None, code: None });
+        self.view.blocks.push(ViewBlock {
+            kind: BlockKind::Source,
+            runs: vec![Run { text: runs, style }],
+            len,
+            counts: vec![],
+            syllables: vec![],
+            images: vec![],
+            fold: None,
+            code: None,
+        });
         if let Some(e) = &src.error {
             let len = e.chars().count();
             self.view.blocks.push(ViewBlock {
@@ -683,6 +737,7 @@ impl Builder<'_> {
                 runs: vec![Run { text: e.clone(), style: Style::default() }],
                 len,
                 counts: vec![],
+                syllables: vec![],
                 images: vec![],
                 fold: None,
                 code: None,
@@ -701,6 +756,8 @@ impl Builder<'_> {
         let mut runs: Vec<Run> = vec![];
         let mut stops = vec![];
         let mut counts = vec![];
+        let mut syllables = vec![];
+        let mut syllable = None;
         let mut len = 0;
         let push = |runs: &mut Vec<Run>, ch: char, style: &Style, len: &mut usize| {
             match runs.last_mut() {
@@ -722,11 +779,17 @@ impl Builder<'_> {
                 }
                 Piece::Stop(pos) => stops.push(Stop { block, display: len, pos: *pos }),
                 Piece::Count(n) => counts.push((len, *n)),
+                Piece::Syllable(n) => syllable = Some((len, *n)),
+                Piece::SyllableEnd => {
+                    if let Some((start, n)) = syllable.take() {
+                        syllables.push((start, len, n));
+                    }
+                }
             }
         }
         if len > 0 || !stops.is_empty() {
             self.view.stops.extend(stops);
-            self.view.blocks.push(ViewBlock { kind, runs, len, counts, images, fold, code });
+            self.view.blocks.push(ViewBlock { kind, runs, len, counts, syllables, images, fold, code });
         }
     }
 }

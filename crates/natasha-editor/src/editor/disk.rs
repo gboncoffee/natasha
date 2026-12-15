@@ -62,7 +62,7 @@ impl Editor {
         let places: Vec<[Option<LineCol>; 2]> = self.selections.iter().map(|s| [place(s.anchor), place(s.head)]).collect();
         self.doc = fresh.doc;
         self.opened = fresh.opened;
-        self.saved = fresh.saved;
+        self.set_saved(fresh.saved);
         self.disk = fresh.disk;
         self.source = None;
         self.source_dirty = false;

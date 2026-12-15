@@ -289,7 +289,8 @@ A right click shows a menu of what can be done with what it is on
   to, tag it, tangle; select its node, raise it, wrap it in a template
   (see [Its structure](#its-structure));
 * on a task: check or uncheck it; in a verse, join the syllable with the
-  one before;
+  one before, scan the verse anew, find the rhymes of the word (see
+  [Rhymes](#rhymes));
 * anywhere in the text, as well: paste, select everything, remove the
   formatting there (saying which: `Remove Bold`, `Remove Link`,
   `Make Plain Paragraph`…), add an anchor and copy a link to the place;
@@ -509,27 +510,48 @@ or a verse, of a run of lines after an empty one (a stanza).
   that one is of the verse; else, the line leaves it: a verse in a quote
   becomes a paragraph of the quote, and a paragraph of a quote, text
   again.
-* A verse is scanned as it is typed: `.` separates two poetic syllables and
-  `'` stresses the syllable the cursor is in (`'` again unstresses it). Once
-  a line of the verse is scanned, a space separates syllables too (not when
-  the syllable has only spaces so far, after a separator or at the start of
-  a line, nor right before a separator), so that `'As 'ar.mas 'e os ba.'rões
-  as.si.na.'la.dos` is the first line of *Os Lusíadas* but for `e· os`, one
-  syllable across two words: `Backspace` after its dot joins them. A period
-  or an apostrophe is typed after a backslash (`\.`, `\'`, which takes the
-  backslash out); in code, `.`, `'` and spaces are themselves. The syllables
-  show apart, a dot between them, and the letters of the stressed ones in
-  color; on the right of the verse, each scanned line counts its syllables
-  up to its last stressed one (all of them when none is): 10 for that one.
-  The cursor goes on each side of a dot, and `Backspace` after one or
-  `Delete` before one joins its two syllables (stressed when either was); a
-  stress is not a place of the cursor nor a character to delete: text typed
-  at the start of a stressed syllable is in it. `Alt+,` goes to the start of
-  the syllable (of the one before, when there already, on the line before at
-  the start of a line), `Alt+.` to the start of the next one (with `Shift`,
-  they select), and `Alt+Backspace` joins the syllable with the one before
-  (`join-syllables`): with the cursor anywhere in `os`, `e· os` is one
-  syllable again.
+* A verse is scanned as it is typed, by the rules of Portuguese
+  (`natasha_doc::scansion`): its words are cut into syllables as their
+  spelling divides them, the stressed syllable of each is stressed (by its
+  accent, else by how the word ends; articles, prepositions, unstressed
+  pronouns and conjunctions of one syllable are not), and words are not
+  joined: a vowel ending a word and one starting the next are two
+  syllables, a sinalefa being the poet's to make. Typed, `As armas e os
+  barões assinalados` is `As‧ˈ ar‧mas‧ e‧ os‧ ba‧ˈrões‧ as‧si‧na‧ˈla‧dos`,
+  eleven syllables; `e‧ os` joined by hand, ten. What is scanned by hand
+  stays as it is while the line is typed on and edited: `.` separates two
+  poetic syllables and `'` stresses the syllable the cursor is in (`'`
+  again unstresses it); `Backspace` after a dot or `Delete` before one
+  joins its two syllables (stressed when either was); `Alt+Backspace` joins
+  the syllable with the one before (`join-syllables`): a sinalefa, a
+  dieresis, a syneresis the rules do not make, a stress moved. The scansion of the rest follows the words typed and
+  deleted (a place scanned by hand is one whose scansion was not what the
+  rules made of the line before the edit). A line without scansion (written
+  so, or pasted) is scanned whole once edited. `scan-verse` (Format, Scan
+  Verse; in a verse, its right-click menu) scans the verses of the cursors
+  anew, by the rules, in place of the scansion they have, by hand too (one
+  step to undo).
+* A document tagged `manual_scansion` (`toggle-auto-scansion`, Format,
+  Automatic Scansion, tags it or untags it) has its verses scanned by hand
+  only, with `.` and `'`: once a line of a verse is scanned, a space
+  separates syllables too (not when the syllable has only spaces so far,
+  after a separator or at the start of a line, nor right before a
+  separator), so that `'As 'ar.mas 'e os ba.'rões as.si.na.'la.dos` is the
+  first line of *Os Lusíadas* but for `e· os`, one syllable across two
+  words: `Backspace` after its dot joins them.
+* In a verse, a period or an apostrophe is typed after a backslash (`\.`,
+  `\'`, which takes the backslash out); in code, `.`, `'` and spaces are
+  themselves. The syllables show apart, a dot between them, and the letters
+  of the stressed ones in color; over each syllable counted, small, its
+  place in the line (1 to 10 over a decasyllable), and on the right of the
+  verse, each scanned line counts its syllables up to its last stressed one
+  (all of them when none is): 10 for that one. The cursor goes on each side
+  of a dot; a stress is not a place of the cursor nor a character to
+  delete: text typed at the start of a stressed syllable is in it. `Alt+,`
+  goes to the start of the syllable (of the one before, when there already,
+  on the line before at the start of a line), `Alt+.` to the start of the
+  next one (with `Shift`, they select): with the cursor anywhere in `os`,
+  `Alt+Backspace` makes `e· os` one syllable again.
 * Formatting is not made of pieces of text but of ranges over one text, so
   where a span starts or ends there are several places for the cursor: `a |*b*`
   is outside the span and `a *|b*` inside it. Moving right from inside a span,
@@ -784,6 +806,40 @@ replacement typed (`Tab`, or the button on the left of the query) and
 `Ctrl+Alt+Enter` (the button `Replace in Files`) searches and replaces in
 the window of what is found, which `Ctrl+S` then writes.
 
+### Rhymes
+
+`F7` (`rhymes`, Edit, Rhymes; in a verse, its right-click menu) finds the
+rhymes of the word selected, or else of the word at the cursor (or of the
+last one before it on its line; the scansion of a verse aside), and shows
+them in a new window: a document without a name, its title
+`Rhymes of “amor”`, how many there are (`-or: 2122 words of the
+dictionary, 21502 forms of others`), then the words of the dictionary and
+the forms of other words (inflected or derived: plurals, verbs,
+augmentatives…; the 10000 of fewest syllables), each by their number of
+syllables, in the order of the alphabet, a word a line. Two words rhyme when they sound
+alike from their stressed vowel to their end, as their spelling says
+(`natasha_doc::rhymes`): `ç`, `ss` and `c` before `e` alike, an `s`
+between vowels as `z`, an `l` ending a syllable as `u` (`mel` and `céu`),
+a final `e` as `i`, `am` as `ão`; an `e` or an `o` stressed without an
+accent rhymes with the open ones and the closed ones, `é` and `ê` not with
+each other. Names (capitalized) and forms with a pronoun after a verb
+(`amá-lo`) are left out.
+
+**Rhymes need a dictionary, which does not come with Natasha:** VERO, the
+dictionary of Portuguese (Brazil) of LibreOffice (LGPLv3 or MPL), its words
+and their affixes as `pt_BR.dic` and `pt_BR.aff` in `~/nat` (the directory
+of the documents). Without them, `F7` says where they go. To download them:
+
+```
+curl -o ~/nat/pt_BR.dic https://raw.githubusercontent.com/LibreOffice/dictionaries/master/pt_BR/pt_BR.dic
+curl -o ~/nat/pt_BR.aff https://raw.githubusercontent.com/LibreOffice/dictionaries/master/pt_BR/pt_BR.aff
+```
+
+Every form their affixes make of their words is read (about ten million),
+apart from the window: rhymes take a second or so to show (built for
+release; several in a build for debugging). The scansion of verses needs
+no dictionary.
+
 ### Keys and the mouse
 
 | Key | Does |
@@ -836,6 +892,7 @@ the window of what is found, which `Ctrl+S` then writes.
 | `Ctrl+Shift+Enter` | run the block of shell in the tangle directory, its output in a new window |
 | `F5` | run a task: a block of shell tagged `task`, of the document or of one linking to it |
 | `F6` | run a shell command, its output in a new window |
+| `F7` | list the rhymes of the word at the cursor (or selected) in a new window (see [Rhymes](#rhymes)) |
 | `Enter` | in the output of a block of shell running: send the line typed at its end, for it to read |
 | `Alt+Left` | go back where the last link was followed from |
 
@@ -1050,6 +1107,7 @@ org-mode does (`:sidebar:`), and the status bar those of the document.
 | `hidden` | a title, a block of code, an image | not exported (a title with its whole section, as org-mode's `noexport`), as a page nor as Markdown; a block of code is still tangled |
 | `hidden` | the document | not exported when linked to: a link to it is only its text (exported itself, it is) |
 | `read_only` | the document | it cannot be edited: its only edit is untagging it (see below) |
+| `manual_scansion` | the document | its verses are scanned by hand only, not as they are typed (see [Editing](#editing)) |
 
 A document tagged `read_only` is read, not edited: typing, deleting,
 pasting, formatting, checking, folding, undoing and setting its metadata
@@ -1173,6 +1231,8 @@ natasha tasks [<doc>]               its tasks (without a document: the open task
 natasha links <doc>                 its links, those leading nowhere marked
 natasha backlinks <doc>             the links of the documents known with it to it
 natasha tangle <doc>...             write their blocks of code to their files
+natasha scan <line>                 the line of verse scanned, and its count of syllables
+natasha rhymes <word>               the document of its rhymes (see Rhymes)
 ```
 
 `<doc>` is a file (relative to the working directory, as for any command)
@@ -1193,11 +1253,11 @@ tagged `hidden` is in neither. Images are images in both, their texts their desc
 
 | Crate | Role |
 |---|---|
-| `natasha-doc` | Documents: rich text (`text.rs`: a string with its formatting as ranges, places as offsets and depths among markers, edits that move places along), the markup format (`format.rs`, parsed and printed with round trip), what the text means (`semantics.rs`), what `.editorconfig` files say of a file (`editorconfig.rs`), what its lines hold and fold (`folds.rs`), the index of the documents known, those of `~/nat` and those linked to (`index.rs`), export to Markdown and HTML (`export.rs`) and of a document and those it links to as a website (`site.rs`), where documents live, how links name places and what paths typed go on to (`docs.rs`), what a file is, copying, moving and deleting files and opening the others with the system's programs (`files.rs`), directories as `ls -lF` lists them (`listing.rs`) with the colors of `ls --color` (`lscolors.rs`), the trash of freedesktop.org (`trash.rs`), tangling blocks of code into files (`tangle.rs`), running blocks of shell in pseudo-terminals, and listing tasks (`shell.rs`), and searching a text and many files, documents by their text (`search.rs`). |
-| `natasha-editor` | Editing kernel independent of any GUI: the view (styled blocks plus the places of the cursor), multiple selections kept valid across edits, undo, the editing actions (`action.rs`), the keys and clicks that run them (`keys.rs`), the menu of a right click (`editor/menu.rs`), the blocks of shell running in the background, what they read typed in their output, tasks and shell commands (`editor/shell.rs`), blocks of code edited as code, highlighted and indented (`editor/code.rs`), directories listed, gone through and whose entries are copied, moved, renamed and deleted (`editor/directory.rs`), the find bar, finding and replacing in the document (`editor/find.rs`, its fields `editor/line.rs`), searching the files and the window of what is found, edited and written back (`editor/results.rs`), and files read again once written elsewhere (`editor/disk.rs`). |
+| `natasha-doc` | Documents: rich text (`text.rs`: a string with its formatting as ranges, places as offsets and depths among markers, edits that move places along), the markup format (`format.rs`, parsed and printed with round trip), what the text means (`semantics.rs`), what `.editorconfig` files say of a file (`editorconfig.rs`), what its lines hold and fold (`folds.rs`), the index of the documents known, those of `~/nat` and those linked to (`index.rs`), export to Markdown and HTML (`export.rs`) and of a document and those it links to as a website (`site.rs`), where documents live, how links name places and what paths typed go on to (`docs.rs`), what a file is, copying, moving and deleting files and opening the others with the system's programs (`files.rs`), directories as `ls -lF` lists them (`listing.rs`) with the colors of `ls --color` (`lscolors.rs`), the trash of freedesktop.org (`trash.rs`), tangling blocks of code into files (`tangle.rs`), running blocks of shell in pseudo-terminals, and listing tasks (`shell.rs`), searching a text and many files, documents by their text (`search.rs`), the scansion of verses by the rules of Portuguese (`scansion.rs`), scanned as they are typed without what was scanned by hand changing (`verse.rs`), and rhymes from a dictionary of Hunspell (`rhymes.rs`). |
+| `natasha-editor` | Editing kernel independent of any GUI: the view (styled blocks plus the places of the cursor), multiple selections kept valid across edits, undo, the editing actions (`action.rs`), the keys and clicks that run them (`keys.rs`), the menu of a right click (`editor/menu.rs`), the blocks of shell running in the background, what they read typed in their output, tasks and shell commands (`editor/shell.rs`), blocks of code edited as code, highlighted and indented (`editor/code.rs`), directories listed, gone through and whose entries are copied, moved, renamed and deleted (`editor/directory.rs`), the find bar, finding and replacing in the document (`editor/find.rs`, its fields `editor/line.rs`), searching the files and the window of what is found, edited and written back (`editor/results.rs`), the rhymes of a word found apart and shown in a window (`editor/rhyme.rs`), and files read again once written elsewhere (`editor/disk.rs`). |
 | `natasha-syntax` | Highlighting of code by tree-sitter: the grammars and queries of the languages known, by their names and the extensions of their files, and what each piece of a text in one of them is (a keyword, a string…), code of other languages inside it too. |
-| `natasha-gui` | What the windows show, drawn with [casement](https://github.com/gboncoffee/casement) (the first window, and one for each document opened in a window of its own, an entry of a directory clicked or the output of a block of shell run, each an `App` of casement's; a file asked for in one that a window shows already is taken by that window, raised in its place): turns key presses and clicks into key names, draws the view, the selections, the matches found, the find bar, the pictures of images and the panel of what the document means, shows a picture opened and a directory listed (its names in the colors of `ls`), opens the files of other kinds with `xdg-open`, provides layout for vertical motion, and records in casement's scene what it draws (blocks, lines of a directory, buttons), for agents to read and drive. |
-| `natasha-cli` | `natasha render`, `export`, `fmt`, `outline`, `tasks`, `links`, `backlinks`, `tangle` (a library the window's program runs when given arguments, and a program of its own). |
+| `natasha-gui` | What the windows show, drawn with [casement](https://github.com/gboncoffee/casement) (the first window, and one for each document opened in a window of its own, an entry of a directory clicked or the output of a block of shell run, each an `App` of casement's; a file asked for in one that a window shows already is taken by that window, raised in its place): turns key presses and clicks into key names, draws the view (only its blocks in sight: the others are the room they take, so that a long document is drawn as quickly as a short one), the selections, the matches found, the find bar, the pictures of images and the panel of what the document means, shows a picture opened and a directory listed (its names in the colors of `ls`), opens the files of other kinds with `xdg-open`, provides layout for vertical motion, and records in casement's scene what it draws (blocks, lines of a directory, buttons), for agents to read and drive. |
+| `natasha-cli` | `natasha render`, `export`, `fmt`, `outline`, `tasks`, `links`, `backlinks`, `tangle`, `scan`, `rhymes` (a library the window's program runs when given arguments, and a program of its own). |
 
 The windows, their text, menus and pictures are
 [casement](https://github.com/gboncoffee/casement)'s, a GUI library vibecoded
