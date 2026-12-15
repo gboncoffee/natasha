@@ -344,8 +344,13 @@ pub struct Editor {
     tasks: Vec<shell::Listed>,
     /// Documents to show in windows of their own (an entry of a directory
     /// opened in one, the output of a block of shell run): the host opens
-    /// them, each with its editor.
+    /// them, each with its editor, unless a window open shows the file
+    /// already (see `stand_for`).
     pub windows: Vec<Editor>,
+    /// Where its file was asked to show, when it was opened in a window of
+    /// its own (see `open_window`): a window showing the file already goes
+    /// there in its place (see `stand_for`).
+    asked_at: Option<Location>,
     /// What was found of the blocks of code (their highlights, their
     /// `.editorconfig`), kept from one view to the next.
     code: code::CodeCache,
@@ -454,6 +459,7 @@ impl Editor {
             pending_run: None,
             tasks: vec![],
             windows: vec![],
+            asked_at: None,
             code: Default::default(),
             on_nodes: false,
             nodes_kept: false,
@@ -1645,8 +1651,28 @@ impl Editor {
                 None => window.status = format!("no place {} in {}", Target { doc: None, loc: loc.clone() }, window.short_name()),
             }
         }
+        window.asked_at = Some(loc.clone());
         self.windows.push(window);
         self.status = format!("opened {} in a new window", docs::short_name(path));
+        true
+    }
+
+    /// Stands for an editor asked for in a window of its own (one of
+    /// another editor's `windows`, a file opened in one) when this one
+    /// shows its file, the host raising this window in place of opening
+    /// one: goes to the place it was asked at, as a link to it followed
+    /// here would (back returns), unless that is no place but its start;
+    /// its status says so. Whether it does.
+    pub fn stand_for(&mut self, other: &Editor, layout: &dyn Layout) -> bool {
+        let (Some(loc), Some(path)) = (&other.asked_at, other.name.as_deref()) else { return false };
+        if !self.is_this(path) {
+            return false;
+        }
+        self.status = "raised in place of a new window".into();
+        // A picture, a directory have no places.
+        if *loc != Location::Start && self.image().is_none() && self.listing.is_none() {
+            self.run(&Action::Goto(Target { doc: None, loc: loc.clone() }.to_string()), layout);
+        }
         true
     }
 

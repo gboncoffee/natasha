@@ -321,6 +321,12 @@ another document (or file), in a **window of its own**, at that place, this
 one staying in its window (`Alt+Left` from it closes it); to a place of
 this one, here, `Alt+Left` going back to where the cursor was. Its menu
 (a right click) follows it here too (Follow Link), or in a new window.
+A document (or file) a window shows already opens in no other: that
+window is **raised** over the others, the one focused last of several,
+and goes to the place, as a link followed in it would (`Alt+Left` going
+back to where its cursor was; a link to no place leaves it where it is),
+whatever asked for it (a link, an entry of a directory, a line found in
+the files). The status bar of the window followed from says so.
 Targets:
 
 | Target | Place |
@@ -382,7 +388,8 @@ entry to the directory holding it).
   it was. A click on an entry, or `Ctrl+Enter` (Directory, Open in New
   Window), opens it so in a **window of its own**, the listing staying in
   this one (`..` too: the directory holding it, listed in another window;
-  hidden entries shown there as here); `Alt+Left` from its first document
+  hidden entries shown there as here), or raises the window showing it
+  already (see [Links](#links)); `Alt+Left` from its first document
   closes it, unsaved changes dropped. `Backspace` lists the directory
   holding it (back to its listing, as it was, when it was visited from
   it). `Ctrl`+click selects an entry too (or no longer), `Shift`+click
@@ -748,7 +755,8 @@ searched, as in the find bar; a file of text's lines as they are written.
 what is found opens in a **window of its own**, as Emacs's `grep` shows
 it: the query, where and how much it found, then, for each file, a title
 linking to it and its lines found, each with its number, a link to it
-(clicked, the file opens there, in a window of its own), and its text, the
+(clicked, the file opens there, in a window of its own, or the window
+showing it goes there), and its text, the
 matches highlighted (`F3` goes through them):
 
 ```text
@@ -1188,7 +1196,7 @@ tagged `hidden` is in neither. Images are images in both, their texts their desc
 | `natasha-doc` | Documents: rich text (`text.rs`: a string with its formatting as ranges, places as offsets and depths among markers, edits that move places along), the markup format (`format.rs`, parsed and printed with round trip), what the text means (`semantics.rs`), what `.editorconfig` files say of a file (`editorconfig.rs`), what its lines hold and fold (`folds.rs`), the index of the documents known, those of `~/nat` and those linked to (`index.rs`), export to Markdown and HTML (`export.rs`) and of a document and those it links to as a website (`site.rs`), where documents live, how links name places and what paths typed go on to (`docs.rs`), what a file is, copying, moving and deleting files and opening the others with the system's programs (`files.rs`), directories as `ls -lF` lists them (`listing.rs`) with the colors of `ls --color` (`lscolors.rs`), the trash of freedesktop.org (`trash.rs`), tangling blocks of code into files (`tangle.rs`), running blocks of shell in pseudo-terminals, and listing tasks (`shell.rs`), and searching a text and many files, documents by their text (`search.rs`). |
 | `natasha-editor` | Editing kernel independent of any GUI: the view (styled blocks plus the places of the cursor), multiple selections kept valid across edits, undo, the editing actions (`action.rs`), the keys and clicks that run them (`keys.rs`), the menu of a right click (`editor/menu.rs`), the blocks of shell running in the background, what they read typed in their output, tasks and shell commands (`editor/shell.rs`), blocks of code edited as code, highlighted and indented (`editor/code.rs`), directories listed, gone through and whose entries are copied, moved, renamed and deleted (`editor/directory.rs`), the find bar, finding and replacing in the document (`editor/find.rs`, its fields `editor/line.rs`), searching the files and the window of what is found, edited and written back (`editor/results.rs`), and files read again once written elsewhere (`editor/disk.rs`). |
 | `natasha-syntax` | Highlighting of code by tree-sitter: the grammars and queries of the languages known, by their names and the extensions of their files, and what each piece of a text in one of them is (a keyword, a string…), code of other languages inside it too. |
-| `natasha-gui` | What the windows show, drawn with [casement](https://github.com/gboncoffee/casement) (the first window, and one for each document opened in a window of its own, an entry of a directory clicked or the output of a block of shell run, each an `App` of casement's): turns key presses and clicks into key names, draws the view, the selections, the matches found, the find bar, the pictures of images and the panel of what the document means, shows a picture opened and a directory listed (its names in the colors of `ls`), opens the files of other kinds with `xdg-open`, provides layout for vertical motion, and records in casement's scene what it draws (blocks, lines of a directory, buttons), for agents to read and drive. |
+| `natasha-gui` | What the windows show, drawn with [casement](https://github.com/gboncoffee/casement) (the first window, and one for each document opened in a window of its own, an entry of a directory clicked or the output of a block of shell run, each an `App` of casement's; a file asked for in one that a window shows already is taken by that window, raised in its place): turns key presses and clicks into key names, draws the view, the selections, the matches found, the find bar, the pictures of images and the panel of what the document means, shows a picture opened and a directory listed (its names in the colors of `ls`), opens the files of other kinds with `xdg-open`, provides layout for vertical motion, and records in casement's scene what it draws (blocks, lines of a directory, buttons), for agents to read and drive. |
 | `natasha-cli` | `natasha render`, `export`, `fmt`, `outline`, `tasks`, `links`, `backlinks`, `tangle` (a library the window's program runs when given arguments, and a program of its own). |
 
 The windows, their text, menus and pictures are

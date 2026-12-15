@@ -1295,6 +1295,8 @@ impl App for Window {
     /// The documents to open in windows of their own (a link followed in a
     /// new window, an entry of a directory, the output of a block of shell),
     /// each with an index of the documents known read once its panel shows.
+    /// A file another window shows already is shown there instead (see
+    /// `take`).
     fn opened(&mut self) -> Vec<Window> {
         let editors: Vec<Editor> = self.editor.windows.drain(..).collect();
         let mut windows = vec![];
@@ -1305,6 +1307,18 @@ impl App for Window {
             }
         }
         windows
+    }
+
+    /// A file asked for in a window of its own that this window shows: it
+    /// goes where the file was asked at, and is raised (see
+    /// `Editor::stand_for`).
+    fn take(&mut self, window: Window) -> Result<(), Window> {
+        if self.editor.stand_for(&window.editor, &GuiLayout { layouts: &self.layouts }) { Ok(()) } else { Err(window) }
+    }
+
+    /// What this window asked for was open in another one, raised.
+    fn taken(&mut self, by: &Window) {
+        self.editor.status = format!("{} was open in another window, raised", by.editor.short_name());
     }
 
     /// Closed (or quit, `Ctrl+Q`, back from its first document), its
@@ -2118,6 +2132,31 @@ mod tests {
         // It places no cursor, and its output has a window of its own.
         assert!(h.app.editor.selections().is_empty());
         assert_eq!(h.app.editor.windows.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_window_showing_a_file_takes_it_in_place_of_a_new_one() {
+        let dir = std::env::temp_dir().join(format!("natasha-gui-take-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("shown.txt"), "one\ntwo\nthree\n").unwrap();
+        std::fs::write(dir.join("other.txt"), "other\n").unwrap();
+        let mut editor = Editor::from_source("<a href=\"./shown.txt@3\">there</a>\n").unwrap();
+        editor.name = Some(dir.join("doc.nat"));
+        let mut asker = Headless::of(editor);
+        let mut shower = Headless::of(Editor::open_or_new(&dir.join("shown.txt")).unwrap());
+        // Followed in a window of its own: the window showing it goes there.
+        asker.app.editor.run(&Action::GotoInWindow("./shown.txt@3".into()), &natasha_editor::NoLayout);
+        let asked = asker.app.opened().pop().expect("a window asked for");
+        assert!(shower.app.take(asked).is_ok());
+        assert_eq!(shower.app.editor.cursor(), Some(Pos::Text(natasha_doc::text::At::new(8, 0))));
+        asker.app.taken(&shower.app);
+        assert!(asker.app.editor.status.ends_with("shown.txt was open in another window, raised"), "{}", asker.app.editor.status);
+        shower.frame(vec![]);
+        // Another file is given back, to open in a window of its own.
+        asker.app.editor.run(&Action::GotoInWindow("./other.txt".into()), &natasha_editor::NoLayout);
+        let asked = asker.app.opened().pop().expect("a window asked for");
+        assert!(shower.app.take(asked).is_err_and(|w| w.editor.short_name().ends_with("other.txt")));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

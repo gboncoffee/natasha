@@ -302,7 +302,7 @@ dependencies = [
 [[package]]
 name = "casement"
 version = "0.1.0"
-source = "git+https://github.com/gboncoffee/casement.git?branch=master#3fbe26c359466e5c92667756e0b05ae3244ec590"
+source = "git+https://github.com/gboncoffee/casement.git?branch=master#387666f088239fbb076524007fd6f94d2a0849e0"
 dependencies = [
  "casement-text",
  "egui",
@@ -310,13 +310,16 @@ dependencies = [
  "egui-winit",
  "image",
  "pollster",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
  "winit",
 ]
 
 [[package]]
 name = "casement-text"
 version = "0.1.0"
-source = "git+https://github.com/gboncoffee/casement.git?branch=master#3fbe26c359466e5c92667756e0b05ae3244ec590"
+source = "git+https://github.com/gboncoffee/casement.git?branch=master#387666f088239fbb076524007fd6f94d2a0849e0"
 dependencies = [
  "freetype-rs",
  "harfrust 0.16.2",

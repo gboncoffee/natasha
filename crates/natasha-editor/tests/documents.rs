@@ -156,6 +156,35 @@ fn links_go_to_anchors_titles_and_lines() {
 }
 
 #[test]
+fn a_window_showing_a_file_asked_for_goes_there_in_place_of_a_new_one() {
+    let shown = write_doc("shown", "<h1>Shown</h1>\nSome text.\nMore <a id=\"spot\"></a>words.\n");
+    write_doc("elsewhere", "x\n");
+    let mut e = first("To <a href=\"shown#spot\">a spot</a>, <a href=\"shown\">it</a>, <a href=\"elsewhere\">another</a>.\n");
+    // A window showing it already.
+    let mut w = Editor::open_or_new(&shown).unwrap();
+    w.run(&Action::Move(Motion::DocStart), &NoLayout);
+    let start = w.cursor();
+    // Asked for at a place: that window goes there, as a link followed in
+    // it would (back returns), and no other opens.
+    e.run(&Action::GotoInWindow("shown#spot".into()), &NoLayout);
+    let asked = e.windows.pop().expect("asked for in a window");
+    assert!(w.stand_for(&asked, &NoLayout));
+    let spot = w.doc.text.text.find("words.").unwrap();
+    assert_eq!((w.cursor(), w.depth(), w.status.as_str()), (Some(Pos::Text(At::new(spot, 0))), 0, "raised in place of a new window"));
+    keys(&mut w, &["Alt+Left"]);
+    assert_eq!(w.cursor(), start);
+    // At no place: it stays where it is.
+    e.run(&Action::GotoInWindow("shown".into()), &NoLayout);
+    assert!(w.stand_for(&e.windows.pop().unwrap(), &NoLayout));
+    assert_eq!(w.cursor(), start);
+    // Another document is not its own.
+    e.run(&Action::GotoInWindow("elsewhere".into()), &NoLayout);
+    assert!(!w.stand_for(&e.windows.pop().unwrap(), &NoLayout));
+    // Nor a document not asked for in a window.
+    assert!(!w.stand_for(&Editor::open_or_new(&shown).unwrap(), &NoLayout));
+}
+
+#[test]
 fn jumps_inside_a_document_come_back() {
     let mut e = first("Top text.\n<pre>\nlet y = 2;\n</pre>\nBottom <a id=\"end\"></a>text.\n");
     e.run(&Action::Move(Motion::DocStart), &NoLayout);
