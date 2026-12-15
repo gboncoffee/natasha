@@ -102,7 +102,7 @@ pub(crate) fn nat_files(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 /// Whether the file `path` is in `dir` (or its subdirectories).
-fn inside(dir: &Path, path: &Path) -> bool {
+pub(crate) fn inside(dir: &Path, path: &Path) -> bool {
     files::normalize(path).starts_with(files::normalize(dir)) || canon(path).starts_with(canon(dir))
 }
 

@@ -329,7 +329,7 @@ impl Editor {
     }
 
     /// Inserts text at a selection, replacing what it selects.
-    fn insert_one(&mut self, i: usize, t: &str) {
+    pub(super) fn insert_one(&mut self, i: usize, t: &str) {
         self.collapse(i);
         self.insert_at(self.selections[i].head, t);
     }

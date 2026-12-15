@@ -14,20 +14,27 @@ use natasha_doc::text::{Anchor, At, Mark, RichText};
 use natasha_doc::{Document, Markup, Name, files, format, site, tags, tangle};
 use natasha_syntax::Lang;
 
-use crate::action::{Action, Motion, PromptKind};
+use crate::action::{Action, FindMode, Motion, PromptKind};
 use crate::fuzzy::{self, Match};
 use crate::view::{BlockKind, Pos, View, build, revealed_marks};
 
 mod code;
 mod directory;
+mod disk;
+mod find;
 mod fold;
+mod line;
 mod menu;
+mod results;
 mod shell;
 mod structure;
 mod text;
 
 pub use directory::{Listing, Row};
+pub use find::Find;
+pub use line::LineEdit;
 pub use menu::{Menu, MenuItem};
+use line::Edited;
 
 /// A line of text asked for (`prompt`), with what it can
 /// be completed to.
@@ -37,6 +44,8 @@ pub struct Prompt {
     pub text: String,
     /// The cursor in `text` (a byte offset).
     pub cursor: usize,
+    /// Where the selection in `text` started, when some of it is selected.
+    pub anchor: Option<usize>,
     /// What the text could be, as typed so far (fuzzily), best first.
     pub matches: Vec<Match>,
     /// Index of the selected match, the answer (`None`: the text as typed
@@ -359,6 +368,37 @@ pub struct Editor {
     show_hidden: bool,
     /// Entries being copied, moved or deleted, apart from the window.
     job: Option<directory::Job>,
+    /// The find bar (see `find`), once shown.
+    pub find: Option<Find>,
+    /// What a search in files found, when it shows it (see `results`).
+    results: Option<Box<results::Results>>,
+    /// The search in files running, apart from the window.
+    searching: Option<results::Searching>,
+    /// The sections offered to go to (see `PromptKind::Section`): what each
+    /// is offered as, and its target (`#next-steps`).
+    sections: Vec<(String, String)>,
+    /// Its file as it was read or written last (see `disk`).
+    disk: Option<files::Stamp>,
+    /// When its file was last looked at.
+    disk_checked: Option<std::time::Instant>,
+}
+
+/// A place typed to go to: a line (`12`, `12.5`, `@12`) or an anchor
+/// (`#ideas`), as a target of this document (`@12`, `#ideas`).
+fn place_typed(text: &str) -> Option<String> {
+    let t = text.trim();
+    let digits = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit());
+    let line = |s: &str| match s.split_once('.') {
+        Some((l, c)) => digits(l) && digits(c),
+        None => digits(s),
+    };
+    if let Some(rest) = t.strip_prefix('@') {
+        return line(rest).then(|| t.to_string());
+    }
+    if t.len() > 1 && t.starts_with('#') {
+        return Some(t.to_string());
+    }
+    line(t).then(|| format!("@{t}"))
 }
 
 /// What word motions cross between two places at the same spot.
@@ -423,7 +463,16 @@ impl Editor {
             listing: None,
             show_hidden: false,
             job: None,
+            find: None,
+            results: None,
+            searching: None,
+            sections: vec![],
+            disk: None,
+            disk_checked: None,
         };
+        if matches!(opened, Opened::Document | Opened::Text(_)) {
+            e.disk = e.name.as_deref().and_then(files::Stamp::of);
+        }
         e.saved = e.content();
         // No cursor until one is placed (a click, a key); but an empty
         // document (or file of text) has nothing to click: it can be typed
@@ -526,6 +575,7 @@ impl Editor {
         // A file of text is its block of code: no place is out of it.
         let gaps = !self.is_text_file();
         self.view = build(&self.doc.text, self.source.as_ref(), &self.reveal, &cursors, &code, gaps);
+        self.refind();
     }
 
     /// The directory of the document, where the names of its links are
@@ -643,6 +693,9 @@ impl Editor {
 
     /// The document's name, as links name it (a directory's, with a `/`).
     pub fn short_name(&self) -> String {
+        if let Some(r) = &self.results {
+            return format!("search {}", r.query.describe());
+        }
         let name = self.name.as_deref().map_or("(no file)".into(), docs::short_name);
         if self.listing.is_some() && !name.ends_with('/') { format!("{name}/") } else { name }
     }
@@ -654,6 +707,10 @@ impl Editor {
 
     /// Whether the document changed since it was opened or saved.
     pub fn modified(&self) -> bool {
+        // What a search found changed only in the lines it found.
+        if self.results.is_some() {
+            return self.results_changed();
+        }
         self.content() != self.saved
     }
 
@@ -680,6 +737,13 @@ impl Editor {
 
     /// Delivers a key press: runs what it is bound to. Returns whether it is bound.
     pub fn key(&mut self, name: &str, layout: &dyn Layout) -> bool {
+        // A field of the find bar takes some keys first.
+        if let Some(f) = self.find.as_ref().filter(|_| self.find_focused() && self.prompt.is_none())
+            && let Some(a) = crate::keys::find_binding(name, f.focus.expect("focused"), f.mode)
+        {
+            self.run(&a, layout);
+            return true;
+        }
         match crate::keys::binding(name) {
             Some(a) => {
                 self.run(&a, layout);
@@ -702,6 +766,8 @@ impl Editor {
     /// to it, Alt+click adds a cursor. A right click shows the menu of what
     /// can be done there (see `menu`).
     pub fn pointer(&mut self, button: &str, count: u32, block: usize, display: usize, layout: &dyn Layout) -> bool {
+        // The document has the keys again.
+        self.unfocus_find();
         if button == "Right" {
             let at = self.place_clicked(block, display);
             return at.is_some() && self.right_click(at, layout);
@@ -720,6 +786,8 @@ impl Editor {
     /// text (in the space between blocks): as a click there, except that it
     /// presses no button (a link is not followed, a box not checked).
     pub fn pointer_near(&mut self, button: &str, count: u32, block: usize, display: usize, layout: &dyn Layout) -> bool {
+        // The document has the keys again.
+        self.unfocus_find();
         use Action::*;
         let Some(p) = self.pos_at(block, display) else { return false };
         let action = match (button, count) {
@@ -760,6 +828,7 @@ impl Editor {
     pub fn pointer_prompt(&mut self, button: &str, index: usize) -> bool {
         let Some(p) = self.prompt.as_mut().filter(|_| button == "Left") else { return false };
         p.cursor = p.text.char_indices().nth(index).map_or(p.text.len(), |(o, _)| o);
+        p.anchor = None;
         true
     }
 
@@ -792,6 +861,8 @@ impl Editor {
     /// Delivers a drag of the mouse with `button` held (named like clicks)
     /// from character `from` to `to`, each `(block, display)`: it selects.
     pub fn drag(&mut self, button: &str, from: (usize, usize), to: (usize, usize), layout: &dyn Layout) -> bool {
+        // The document has the keys again.
+        self.unfocus_find();
         let (Some(a), Some(b)) = (self.pos_at(from.0, from.1), self.pos_at(to.0, to.1)) else { return false };
         let action = match button {
             "Left" => Action::Seq(vec![Action::Move(Motion::To(a)), Action::Extend(Motion::To(b))]),
@@ -806,6 +877,8 @@ impl Editor {
     /// its last place (after a block of code or a verse, when it ends with
     /// one). `button` is named like clicks.
     pub fn pointer_end(&mut self, button: &str, layout: &dyn Layout) -> bool {
+        // The document has the keys again.
+        self.unfocus_find();
         let Some(p) = self.view.stops.last().map(|s| s.pos) else { return false };
         let action = match button {
             "Left" => Action::Move(Motion::To(p)),
@@ -821,6 +894,8 @@ impl Editor {
     /// Delivers a click outside the document's text: it leaves no cursor
     /// (a right click shows the menu of what can be done with the document).
     pub fn pointer_outside(&mut self, button: &str, _count: u32, layout: &dyn Layout) -> bool {
+        // The document has the keys again.
+        self.unfocus_find();
         if button == "Right" {
             return self.right_click(None, layout);
         }
@@ -833,7 +908,7 @@ impl Editor {
 
     /// Runs an action; all its edits undo as one step (consecutive typing too).
     pub fn run(&mut self, action: &Action, layout: &dyn Layout) {
-        let typing = matches!(action, Action::Insert(t) if !t.contains('\n')) && self.prompt.is_none();
+        let typing = matches!(action, Action::Insert(t) if !t.contains('\n')) && self.prompt.is_none() && !self.find_focused();
         let grouped = action.edits() && !matches!(action, Action::Undo | Action::Redo);
         if grouped {
             if !(typing && self.group.as_ref().is_some_and(|g| g.typing)) {
@@ -940,6 +1015,10 @@ impl Editor {
         {
             return applied;
         }
+        // While a field of the find bar is typed in, editing actions edit it.
+        if let Some(applied) = self.find_edit(action) {
+            return applied;
+        }
         // In a directory listed, keys go through its entries.
         if let Some(applied) = self.directory_action(action, layout) {
             return applied;
@@ -947,6 +1026,11 @@ impl Editor {
         // The output of a block of shell running is edited only where what
         // it reads is typed.
         if let Some(applied) = self.live_input(action) {
+            return applied;
+        }
+        // What a search in files found is edited only in its lines, and
+        // saved to their files.
+        if let Some(applied) = self.results_input(action) {
             return applied;
         }
         // A document tagged read_only is not edited, but to untag it.
@@ -1018,6 +1102,7 @@ impl Editor {
             Action::Prompt(kind) => self.ask(*kind),
             Action::Submit | Action::SubmitTyped => {
                 let Some(p) = self.prompt.take() else { return false };
+                let place = place_typed(&p.text);
                 // A question of yes or no is answered as chosen, however.
                 let text = match p.choice() {
                     Some(c) if *action == Action::Submit || p.kind.is_yes_no() => c.to_string(),
@@ -1051,6 +1136,16 @@ impl Editor {
                         return true;
                     }
                     PromptKind::Task => Action::RunTask(text),
+                    PromptKind::Section => match place {
+                        Some(place) => Action::Goto(place),
+                        None => match self.sections.iter().find(|(label, _)| *label == text) {
+                            Some((_, target)) => Action::Goto(target.clone()),
+                            None => {
+                                self.status = format!("no section {}", text.trim());
+                                return true;
+                            }
+                        },
+                    },
                     PromptKind::ShellCommand => Action::RunShellCommand(text),
                     PromptKind::Command => match crate::keys::command(&text) {
                         Some(a) => a,
@@ -1207,6 +1302,16 @@ impl Editor {
             | Action::NewFile(_)
             | Action::Trash
             | Action::DeleteFiles => return false,
+            Action::Find(_)
+            | Action::FindNext
+            | Action::FindPrevious
+            | Action::ReplaceOne
+            | Action::ReplaceAll
+            | Action::SelectAllMatches
+            | Action::ToggleFindOption(_)
+            | Action::FocusFind(_)
+            | Action::CloseFind
+            | Action::SearchFiles(_) => return self.find_action(action).unwrap_or(false),
         }
         true
     }
@@ -1655,6 +1760,12 @@ impl Editor {
             // The tasks by their names, shown with their links.
             PromptKind::Task => self.tasks.iter().map(|l| (l.label.clone(), Some(l.link.clone()))).collect(),
             PromptKind::ShellCommand => shell::history().into_iter().map(|c| (c, None)).collect(),
+            // The titles, each shown with those it is under.
+            PromptKind::Section => {
+                let sections = self.section_list();
+                self.sections = sections.iter().map(|(label, target, _)| (label.clone(), target.clone())).collect();
+                sections.into_iter().map(|(label, _, under)| (label, (!under.is_empty()).then_some(under))).collect()
+            }
             _ => vec![],
         };
         let names = named.iter().map(|(n, _)| n.clone()).collect();
@@ -1670,8 +1781,40 @@ impl Editor {
             PromptKind::Rename => self.rename_start().unwrap_or_default(),
             _ => Default::default(),
         };
-        self.prompt = Some(Prompt { kind, text, cursor, matches: vec![], selected: None, names, titles });
+        self.prompt = Some(Prompt { kind, text, cursor, anchor: None, matches: vec![], selected: None, names, titles });
         self.complete();
+        // The section of the cursor is chosen first.
+        if kind == PromptKind::Section
+            && let Some(o) = self.cursor().and_then(|p| self.offset_of(p))
+        {
+            let at = semantics::outline(&self.doc.text).iter().rposition(|h| h.offset <= o);
+            if let (Some(p), Some(i)) = (self.prompt.as_mut(), at) {
+                p.selected = Some(i);
+            }
+        }
+    }
+
+    /// The sections of the document to go to, in order: what each is
+    /// offered as (its title; with its line, when another has the same),
+    /// its target (`#next-steps`) and the titles it is under (`Editing ›
+    /// Code`).
+    fn section_list(&self) -> Vec<(String, String, String)> {
+        let mut out: Vec<(String, String, String, usize)> = vec![];
+        let mut around: Vec<(u8, String)> = vec![];
+        for h in semantics::outline(&self.doc.text) {
+            while around.last().is_some_and(|(l, _)| *l >= h.level) {
+                around.pop();
+            }
+            let text = if h.text.trim().is_empty() { "(untitled)".to_string() } else { h.text.trim().to_string() };
+            let under = around.iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>().join(" \u{203A} ");
+            around.push((h.level, text.clone()));
+            out.push((text, format!("#{}", h.slug), under, h.line));
+        }
+        let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        for o in &out {
+            *seen.entry(o.0.clone()).or_default() += 1;
+        }
+        out.into_iter().map(|(t, target, under, line)| (if seen[&t] > 1 { format!("{t} (@{line})") } else { t }, target, under)).collect()
     }
 
     /// What the prompt's text can be, of its kind: documents to open; to
@@ -1731,6 +1874,9 @@ impl Editor {
             // Those listed when it was asked (the commands run, the last first).
             PromptKind::Task | PromptKind::ShellCommand => p.names.clone(),
             PromptKind::Rename | PromptKind::Anchor | PromptKind::NewDirectory | PromptKind::NewFile => vec![],
+            // A line or an anchor typed is no title.
+            PromptKind::Section if place_typed(&p.text).is_some() => vec![],
+            PromptKind::Section => p.names.clone(),
         }
     }
 
@@ -1803,29 +1949,25 @@ impl Editor {
     /// Edits the line asked for by a prompt, when the action is one that
     /// edits text or chooses among its matches: `None` for the others.
     fn prompt_edit(&mut self, action: &Action) -> Option<bool> {
-        let clipboard = self.clipboard.replace('\n', " ");
         let p = self.prompt.as_mut()?;
         let mut changed = true;
         match action {
-            Action::Insert(t) if !t.contains('\n') => {
-                p.text.insert_str(p.cursor, t);
-                p.cursor += t.len();
+            // A line has no paragraphs to go through.
+            Action::Move(Motion::ParagraphUp | Motion::ParagraphDown) | Action::Extend(Motion::ParagraphUp | Motion::ParagraphDown) => {
+                return Some(false);
             }
-            Action::Paste => {
-                p.text.insert_str(p.cursor, &clipboard);
-                p.cursor += clipboard.len();
-            }
-            Action::DeleteBackward => match prev_boundary(&p.text, p.cursor) {
-                Some(j) => {
-                    p.text.replace_range(j..p.cursor, "");
-                    p.cursor = j;
+            Action::Insert(_) | Action::Paste | Action::DeleteBackward | Action::DeleteForward | Action::Move(_) | Action::Extend(_)
+                if !matches!(action, Action::Move(Motion::Up | Motion::Down)) =>
+            {
+                let mut line = LineEdit { text: std::mem::take(&mut p.text), cursor: p.cursor, anchor: p.anchor };
+                let edited = line.apply(action, &self.clipboard);
+                (p.text, p.cursor, p.anchor) = (line.text, line.cursor, line.anchor);
+                match edited? {
+                    Edited::Text => {}
+                    Edited::Cursor => changed = false,
+                    Edited::Nothing => return Some(false),
                 }
-                None => return Some(false),
-            },
-            Action::DeleteForward => match next_boundary(&p.text, p.cursor) {
-                Some(j) => p.text.replace_range(p.cursor..j, ""),
-                None => return Some(false),
-            },
+            }
             // A line has no indentation (Tab completes it, below), nor
             // structure.
             Action::Indent
@@ -1843,6 +1985,7 @@ impl Editor {
             Action::Expand => {
                 let Some(c) = p.choice().or(p.matches.first().map(|m| m.text.as_str())).map(str::to_string) else { return Some(true) };
                 p.cursor = c.len();
+                p.anchor = None;
                 p.text = c;
             }
             Action::Move(Motion::Up | Motion::Down) | Action::NextSuggestion | Action::PrevSuggestion => {
@@ -1858,18 +2001,6 @@ impl Editor {
                 let at = p.selected.unwrap_or(n);
                 let to = if next { (at + 1) % places } else { (at + places - 1) % places };
                 p.selected = (to < n).then_some(to);
-                changed = false;
-            }
-            Action::Move(m) => {
-                p.cursor = match m {
-                    Motion::Left => prev_boundary(&p.text, p.cursor).unwrap_or(0),
-                    Motion::Right => next_boundary(&p.text, p.cursor).unwrap_or(p.text.len()),
-                    Motion::LineStart | Motion::DocStart => 0,
-                    Motion::LineEnd | Motion::DocEnd => p.text.len(),
-                    // A line has no paragraphs to go through.
-                    Motion::ParagraphUp | Motion::ParagraphDown => return Some(false),
-                    _ => return None,
-                };
                 changed = false;
             }
             _ => return None,
@@ -1995,6 +2126,7 @@ impl Editor {
         self.status = match files::write(&path, self.doc.source().as_bytes()) {
             Ok(()) => {
                 self.saved = content;
+                self.disk = files::Stamp::of(&path);
                 format!("saved {}", docs::short_name(&path))
             }
             Err(e) => {
@@ -2108,6 +2240,7 @@ impl Editor {
         self.status = match written {
             Ok(()) => {
                 self.saved = self.content();
+                self.disk = files::Stamp::of(&path);
                 format!("saved {}", docs::short_name(&path))
             }
             Err(e) => format!("cannot save {}: {e}", path.display()),
@@ -2130,7 +2263,7 @@ impl Editor {
         let not_a_document = matches!(
             action,
             ToggleSource | Rename(_) | DeleteDocument | Tangle | RunBlock(_) | RunIn(_) | Export(_) | ToggleTangleOnSave | Tag(_)
-        ) || matches!(action, Prompt(k) if !matches!(k, PromptKind::Open | PromptKind::Command | PromptKind::Wrap | PromptKind::Task | PromptKind::ShellCommand));
+        ) || matches!(action, Prompt(k) if !matches!(k, PromptKind::Open | PromptKind::Command | PromptKind::Wrap | PromptKind::Task | PromptKind::ShellCommand | PromptKind::Section));
         match self.opened {
             Opened::Document => None,
             Opened::Directory => {
@@ -2151,7 +2284,8 @@ impl Editor {
                 (edits && !asks).then_some("a directory is not edited, its entries are")
             }
             Opened::Image => {
-                let edits = action.changes_document() || not_a_document || matches!(action, Save | LinkHere | Prompt(PromptKind::Wrap));
+                let finds = matches!(action, Find(FindMode::Find | FindMode::Replace) | FindNext | FindPrevious | SelectAllMatches | Prompt(PromptKind::Section));
+                let edits = action.changes_document() || not_a_document || finds || matches!(action, Save | LinkHere | Prompt(PromptKind::Wrap));
                 edits.then_some("a picture is only shown, not edited")
             }
             Opened::Text(_) => {

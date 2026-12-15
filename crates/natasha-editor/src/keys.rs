@@ -12,7 +12,7 @@
 
 use natasha_doc::Markup;
 
-use crate::action::{Action, Motion, NodeMotion, PromptKind};
+use crate::action::{Action, FindField, FindMode, FindOption, Motion, NodeMotion, PromptKind};
 
 const NAMED: &[&str] = &[
     "Enter", "Backspace", "Delete", "Tab", "Escape", "Left", "Right", "Up", "Down", "Home", "End", "PageUp", "PageDown", "Insert",
@@ -67,7 +67,7 @@ pub const KEYMAP: &[(&str, &str)] = &[
     ("Alt+Backspace", "in a verse: join the syllable with the one before"),
     ("Ctrl+Home / Ctrl+End", "go to the start / end of the document"),
     ("Alt+Up / Alt+Down", "add a cursor above / below"),
-    ("Escape", "keep one cursor (or drop the question asked)"),
+    ("Escape", "keep one cursor (or drop the question asked, or hide the find bar)"),
     ("Ctrl+Z / Ctrl+Y", "undo / redo"),
     ("Ctrl+S / Ctrl+Q", "save / close the window (the program ends with the last one)"),
     ("Ctrl+E", "open the document as its markup, or close it"),
@@ -84,6 +84,10 @@ pub const KEYMAP: &[(&str, &str)] = &[
     ("Ctrl+Shift+L", "copy a link to the cursor's place"),
     ("Ctrl+K", "make the selection a link"),
     ("Ctrl+Space", "check or uncheck the checklist item"),
+    ("Ctrl+F / Ctrl+H", "find in the document / find and replace (in a directory, Ctrl+H: show or hide the hidden entries)"),
+    ("F3 / Shift+F3", "select the next / previous match of what is found"),
+    ("Ctrl+Shift+F", "search the files (the documents of ~/nat, or the document's directory): the lines found in a new window, edited there and saved to their files"),
+    ("Ctrl+G", "go to a section of the document (or a line: 12)"),
     ("Ctrl+Shift+O", "show or hide the outline and backlinks"),
     ("Alt+Left", "go back where the last link was followed from"),
     ("Ctrl+Shift+T", "write the blocks of code to their files (tangle)"),
@@ -92,6 +96,10 @@ pub const KEYMAP: &[(&str, &str)] = &[
     ("F6", "run a shell command, its output in a new window"),
     ("In the output of a block of shell running: Enter", "send the line typed at its end, for it to read"),
     ("Alt+X", "run a command by its name"),
+    ("In the find bar: Enter / Shift+Enter", "select the next / previous match (in the replacement: replace it; searching files: search)"),
+    ("In the find bar: Ctrl+Alt+Enter / Alt+Enter", "replace every match (searching files: search and replace there) / select every match, a cursor each"),
+    ("In the find bar: Alt+C / Alt+W / Alt+R", "tell capitals apart / whole words only / a regular expression (on or off)"),
+    ("In the find bar: Tab / Escape", "go to the other field / hide the bar"),
     ("In a directory: Up, Down, Home, End", "go through its entries; with Shift, select"),
     ("In a directory: Right / Left, Tab", "show / hide the entries of the directory under it"),
     ("In a directory: Enter, a letter", "open the entry, as Ctrl+O would / go to the next entry starting with it"),
@@ -139,6 +147,17 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
     ("make-link", "Ctrl+K", "make the selection a link"),
     ("make-image", "", "make the selection an image of a file (or insert one)"),
     ("link-here", "Ctrl+Shift+L", "copy a link to the cursor's place"),
+    ("find", "Ctrl+F", "find in the document"),
+    ("replace", "Ctrl+H", "find and replace in the document"),
+    ("find-next", "F3", "select the next match of what is found"),
+    ("find-previous", "Shift+F3", "select the previous match of what is found"),
+    ("replace-all", "", "replace every match of what is found"),
+    ("select-all-matches", "", "select every match of what is found, a cursor each"),
+    ("toggle-match-case", "", "find telling capitals apart, or not"),
+    ("toggle-whole-word", "", "find whole words only, or not"),
+    ("toggle-regex", "", "find a regular expression, or the text as typed"),
+    ("search-in-files", "Ctrl+Shift+F", "search the files: the lines found in a new window, edited there and saved to their files"),
+    ("go-to-section", "Ctrl+G", "go to a section of the document (or a line)"),
     ("code-block", "", "make the line a block of code"),
     ("tangle-to", "", "set the file the block of code is tangled to"),
     ("default-language", "", "set the document's default language of blocks of code"),
@@ -228,6 +247,15 @@ pub const MENUS: &[(&str, &[(&str, &str)])] = &[
             ("", ""),
             ("Indent", "indent"),
             ("Dedent", "dedent"),
+            ("", ""),
+            ("Find…", "find"),
+            ("Replace…", "replace"),
+            ("Find Next", "find-next"),
+            ("Find Previous", "find-previous"),
+            ("Replace All", "replace-all"),
+            ("Select All Matches", "select-all-matches"),
+            ("", ""),
+            ("Search in Files…", "search-in-files"),
         ],
     ),
     (
@@ -275,6 +303,7 @@ pub const MENUS: &[(&str, &[(&str, &str)])] = &[
         "Go",
         &[
             ("Back", "return"),
+            ("Go to Section…", "go-to-section"),
             ("Start of Document", "document-start"),
             ("End of Document", "document-end"),
             ("Previous Paragraph", "previous-paragraph"),
@@ -372,6 +401,12 @@ pub fn command(name: &str) -> Option<Action> {
         "toggle-hidden" => Some(Action::ToggleHidden),
         "interrupt" => Some(Action::Interrupt),
         "send-eof" => Some(Action::SendEof),
+        "replace" => Some(Action::Find(FindMode::Replace)),
+        "replace-all" => Some(Action::ReplaceAll),
+        "select-all-matches" => Some(Action::SelectAllMatches),
+        "toggle-match-case" => Some(Action::ToggleFindOption(FindOption::Case)),
+        "toggle-whole-word" => Some(Action::ToggleFindOption(FindOption::Word)),
+        "toggle-regex" => Some(Action::ToggleFindOption(FindOption::Regex)),
         n => COMMANDS.iter().find(|(c, k, _)| *c == n && !k.is_empty()).and_then(|(_, k, _)| key(k)),
     }
 }
@@ -420,7 +455,7 @@ pub fn binding(name: &str) -> Option<Action> {
         "Ctrl+Shift+End" => Extend(DocEnd),
         "Alt+Up" => AddCursor(Up),
         "Alt+Down" => AddCursor(Down),
-        "Escape" => either(Cancel, SingleCursor),
+        "Escape" => either(Cancel, either(CloseFind, SingleCursor)),
         "Ctrl+Z" => Undo,
         "Ctrl+Y" | "Ctrl+Shift+Z" => Redo,
         "Ctrl+S" => Save,
@@ -451,7 +486,14 @@ pub fn binding(name: &str) -> Option<Action> {
         "Ctrl+O" => Prompt(PromptKind::Open),
         "Ctrl+R" | "F2" => Prompt(PromptKind::Rename),
         "Ctrl+D" => OpenDirectory,
-        "Ctrl+H" => ToggleHidden,
+        // In a directory listed, finding in it is no replacing: its hidden
+        // entries show.
+        "Ctrl+H" => either(Find(FindMode::Replace), ToggleHidden),
+        "Ctrl+F" => Find(FindMode::Find),
+        "Ctrl+Shift+F" => Find(FindMode::Files),
+        "F3" => FindNext,
+        "Shift+F3" => FindPrevious,
+        "Ctrl+G" => Prompt(PromptKind::Section),
         "Ctrl+Shift+N" => Prompt(PromptKind::NewDirectory),
         "Shift+Delete" => Prompt(PromptKind::DeleteFiles),
         "Ctrl+Shift+L" => LinkHere,
@@ -463,6 +505,32 @@ pub fn binding(name: &str) -> Option<Action> {
         "F5" => Prompt(PromptKind::Task),
         "F6" => Prompt(PromptKind::ShellCommand),
         "Alt+X" => Prompt(PromptKind::Command),
+        _ => return None,
+    })
+}
+
+/// What a key does while a field of the find bar is typed in, before what
+/// it does elsewhere (see [`binding`]): `None` for those it does not take
+/// (typing, deleting and moving along it edit the field; see
+/// `Editor::find_edit`).
+pub fn find_binding(name: &str, field: FindField, mode: FindMode) -> Option<Action> {
+    use Action::*;
+    let files = mode == FindMode::Files;
+    Some(match (name, field) {
+        ("Enter", FindField::Query) if files => SearchFiles(false),
+        ("Enter", FindField::Replace) if files => SearchFiles(true),
+        ("Enter", FindField::Query) => FindNext,
+        ("Enter", FindField::Replace) => ReplaceOne,
+        ("Shift+Enter", _) if !files => FindPrevious,
+        ("Ctrl+Alt+Enter", _) if files => SearchFiles(true),
+        ("Ctrl+Alt+Enter", _) => ReplaceAll,
+        ("Alt+Enter", _) if !files => SelectAllMatches,
+        ("Tab", FindField::Query) => FocusFind(FindField::Replace),
+        ("Tab" | "Shift+Tab", _) => FocusFind(FindField::Query),
+        ("Alt+C", _) => ToggleFindOption(FindOption::Case),
+        ("Alt+W", _) => ToggleFindOption(FindOption::Word),
+        ("Alt+R", _) => ToggleFindOption(FindOption::Regex),
+        ("Escape", _) => CloseFind,
         _ => return None,
     })
 }

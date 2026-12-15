@@ -23,7 +23,7 @@ use natasha_doc::listing::{self, Counts, Entry};
 use natasha_doc::{Document, files, trash};
 
 use super::{Editor, Layout, Opened};
-use crate::action::{Action, Motion, PromptKind};
+use crate::action::{Action, FindMode, Motion, PromptKind};
 
 /// How long a listing is kept before what it shows is read again.
 const KEPT: Duration = Duration::from_secs(2);
@@ -354,6 +354,8 @@ pub(super) struct Carried {
     clipboard: String,
     hidden: bool,
     job: Option<Job>,
+    /// The search in files running (see `results`).
+    searching: Option<super::results::Searching>,
 }
 
 impl Editor {
@@ -372,7 +374,7 @@ impl Editor {
 
     /// Takes what goes on with the editor to another document.
     pub(super) fn carried(&mut self) -> Carried {
-        Carried { clipboard: std::mem::take(&mut self.clipboard), hidden: self.show_hidden, job: self.job.take() }
+        Carried { clipboard: std::mem::take(&mut self.clipboard), hidden: self.show_hidden, job: self.job.take(), searching: self.searching.take() }
     }
 
     /// Goes on with what was carried: a directory listed shows what it
@@ -381,6 +383,7 @@ impl Editor {
         self.clipboard = c.clipboard;
         self.show_hidden = c.hidden;
         self.job = c.job;
+        self.searching = c.searching;
         if let Some(l) = self.listing.as_mut() {
             l.reload(c.hidden);
         }
@@ -437,6 +440,13 @@ impl Editor {
             }
             AddCursor(_) | SelectNode | Node(_) | DeleteNode | AddSibling | Raise | SwapNode(_) | NextHole | PrevHole | Indent | Dedent
             | NextSuggestion | PrevSuggestion | JoinSyllables => false,
+            // A directory is searched in its files (`Ctrl+Shift+F`), not in
+            // its listing: `Ctrl+H` shows its hidden entries.
+            Find(FindMode::Find) => {
+                self.status = "a directory is searched in its files: Ctrl+Shift+F".into();
+                false
+            }
+            Find(FindMode::Replace) | FindNext | FindPrevious | SelectAllMatches | ReplaceOne | ReplaceAll | Prompt(PromptKind::Section) => false,
             _ => return None,
         })
     }

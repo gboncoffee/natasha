@@ -93,6 +93,41 @@ pub enum PromptKind {
     Task,
     /// A shell command to run (`Shell command: `), the last ones offered.
     ShellCommand,
+    /// A section of the document to go to (`Go to: `): its titles offered,
+    /// or a line (`12`, `@12.5`) or an anchor (`#ideas`) typed.
+    Section,
+}
+
+/// What the find bar is for (see `editor::find`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FindMode {
+    /// Finding in the document.
+    Find,
+    /// Finding in the document and replacing what is found.
+    Replace,
+    /// Searching the files: the documents of `~/nat`, or the directory of
+    /// the document (see `natasha_doc::search::Scope`).
+    Files,
+}
+
+/// A field of the find bar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FindField {
+    /// What is searched for.
+    Query,
+    /// What replaces it.
+    Replace,
+}
+
+/// An option of the find bar, on or off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FindOption {
+    /// Capitals and small letters are told apart.
+    Case,
+    /// Only whole words match.
+    Word,
+    /// The query is a regular expression.
+    Regex,
 }
 
 impl PromptKind {
@@ -118,6 +153,7 @@ impl PromptKind {
             PromptKind::DeleteFiles => "Delete for good? (y/n) ",
             PromptKind::Task => "Task: ",
             PromptKind::ShellCommand => "Shell command: ",
+            PromptKind::Section => "Go to: ",
         }
     }
 
@@ -350,6 +386,35 @@ pub enum Action {
     Trash,
     /// In a directory listed, delete the entries selected for good.
     DeleteFiles,
+    /// Show the find bar (see `editor::find`) for a mode, its query typed
+    /// (all of it selected: what is selected in the document, or the last
+    /// query).
+    Find(FindMode),
+    /// Select the next match of the find bar's query (after the main
+    /// cursor, or the first one).
+    FindNext,
+    /// Select the match of the find bar's query before the main cursor (or
+    /// the last one).
+    FindPrevious,
+    /// Replace the match selected with what the find bar says, and select
+    /// the next one; without a match selected, select the next one.
+    ReplaceOne,
+    /// Replace every match of the find bar's query.
+    ReplaceAll,
+    /// A cursor selecting each match of the find bar's query.
+    SelectAllMatches,
+    /// Turn an option of the find bar on or off.
+    ToggleFindOption(FindOption),
+    /// Type in a field of the find bar.
+    FocusFind(FindField),
+    /// Hide the find bar, or leave the document its keys (while one of its
+    /// fields has them).
+    CloseFind,
+    /// Search the files for the find bar's query: what is found shows in a
+    /// window of its own, whose lines are edited and saved to their files
+    /// (see `editor::results`); with its replacement (`true`), replaced
+    /// there, to be saved.
+    SearchFiles(bool),
 }
 
 impl Action {
@@ -392,6 +457,8 @@ impl Action {
                 | Action::SetDefaultTangle(_)
                 | Action::SetTangleDir(_)
                 | Action::Tag(_)
+                | Action::ReplaceOne
+                | Action::ReplaceAll
         )
     }
 
@@ -434,7 +501,15 @@ impl Action {
             | Action::NewDirectory(_)
             | Action::NewFile(_)
             | Action::Trash
-            | Action::DeleteFiles => false,
+            | Action::DeleteFiles
+            | Action::Find(_)
+            | Action::FindNext
+            | Action::FindPrevious
+            | Action::SelectAllMatches
+            | Action::ToggleFindOption(_)
+            | Action::FocusFind(_)
+            | Action::CloseFind
+            | Action::SearchFiles(_) => false,
             Action::Either(a, b) => a.edits() || b.edits(),
             Action::Seq(xs) => xs.iter().any(Action::edits),
             _ => true,

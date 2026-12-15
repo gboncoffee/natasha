@@ -8,4 +8,6 @@ license.workspace = true
 [dependencies]
 chrono.workspace = true
 ec4rs = "1.2"
+ignore.workspace = true
 libc = "0.2"
+regex.workspace = true

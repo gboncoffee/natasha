@@ -25,7 +25,7 @@ use natasha_doc::index::Index;
 use natasha_doc::lscolors::{Colors, Sgr};
 use natasha_doc::{docs, semantics, tangle};
 use natasha_editor::keys::key_event_name;
-use natasha_editor::{Action, BlockKind, Editor, Layout, Markup, Pos, View};
+use natasha_editor::{Action, BlockKind, Editor, FindField, FindMode, FindOption, Layout, LineEdit, Markup, Pos, View};
 use theme::palette;
 
 /// Vertical motion and line bounds from the laid out blocks.
@@ -118,6 +118,8 @@ struct Window {
     /// where its lines are to scroll to, so that it shows once it moved.
     listing_row: Option<usize>,
     listing_scroll: Option<f32>,
+    /// Searching the files, the replacement shows in the find bar.
+    files_replace: bool,
 }
 
 /// The window's title: the program's name and the document's.
@@ -194,6 +196,9 @@ fn ls_look(sgr: Sgr) -> Look {
 
 /// How many matches of the line asked for show at once.
 const SHOWN_MATCHES: usize = 8;
+
+/// How wide the fields of the find bar are, in points.
+const FIELD_WIDTH: f32 = 220.0;
 
 /// How far the wheel of the mouse turns (in points, as a touchpad reports
 /// it) to choose the next match.
@@ -443,6 +448,8 @@ impl Window {
         self.last_cursor = self.editor.cursor();
         let carets: Vec<(usize, usize)> = self.editor.selections().iter().filter_map(|s| self.editor.location(s.head)).collect();
         let selected = self.editor.selected_ranges();
+        // The matches of the find bar's query, the one selected apart.
+        let found = self.editor.found_ranges();
         let modifiers = ui.input(|i| i.modifiers);
         let mut layouts = Vec::with_capacity(view.blocks.len());
         let mut next_cache = HashMap::new();
@@ -645,10 +652,24 @@ impl Window {
                     let [r_, g, b, a] = bg.color;
                     painter.rect_filled(r.expand2(Vec2::new(1.0, 0.0)), 2.0, Color32::from_rgba_unmultiplied(r_, g, b, a));
                 }
+                let rects = |from: usize, to: usize| {
+                    layout.range_rects(from, to).into_iter().map(|[x0, y0, x1, y1]| Rect::from_min_max(pos2(x0 / ppp, y0 / ppp), pos2(x1 / ppp, y1 / ppp)).translate(origin.to_vec2()))
+                };
+                for &(_, from, to, _) in found.iter().filter(|r| r.0 == i && !r.3) {
+                    for r in rects(from, to) {
+                        painter.rect_filled(r, 2.0, theme::found());
+                    }
+                }
                 for &(_, from, to) in selected.iter().filter(|r| r.0 == i) {
-                    for [x0, y0, x1, y1] in layout.range_rects(from, to) {
-                        let r = Rect::from_min_max(pos2(x0 / ppp, y0 / ppp), pos2(x1 / ppp, y1 / ppp)).translate(origin.to_vec2());
+                    for r in rects(from, to) {
                         painter.rect_filled(r, 0.0, palette::SELECTION);
+                    }
+                }
+                // The match selected, over the selection.
+                for &(_, from, to, _) in found.iter().filter(|r| r.0 == i && r.3) {
+                    for r in rects(from, to) {
+                        painter.rect_filled(r, 2.0, theme::found_selected());
+                        painter.rect_stroke(r, 2.0, Stroke::new(1.0, palette::ORANGE), egui::StrokeKind::Inside);
                     }
                 }
                 let mesh = self.text.atlas.mesh(&self.text.fonts, ui.ctx(), &layout, origin, ppp);
@@ -844,7 +865,15 @@ impl Window {
             let (before, after) = p.text.split_at(p.cursor);
             let line = format!("{before}\u{258F}{after}");
             let question = p.question();
-            let (label, layout) = text.laid_out_label(ui, &[(question, Look::new(palette::YELLOW)), (&line, Look::new(palette::FOREGROUND).mono())]);
+            // What is selected of the line, on a bar.
+            let look = Look::new(palette::FOREGROUND).mono();
+            let r = p.anchor.filter(|a| *a != p.cursor).map_or(p.cursor..p.cursor, |a| a.min(p.cursor)..a.max(p.cursor));
+            // Past the caret, the line is the text, three bytes on.
+            let caret = '\u{258F}'.len_utf8();
+            let r = if r.start == p.cursor && !r.is_empty() { r.start + caret..r.end + caret } else { r };
+            let selected = Look { background: Some(palette::SELECTION), ..look };
+            let spans = [(question, Look::new(palette::YELLOW)), (&line[..r.start], look), (&line[r.clone()], selected), (&line[r.end..], look)];
+            let (label, layout) = text.laid_out_label(ui, &spans);
             scene::record(ui.painter(), Role::Input, &format!("{question}{line}"), label.rect);
             // The whole row of the line is a place to click.
             let row = Rect::from_x_y_ranges(ui.max_rect().x_range(), label.rect.y_range());
@@ -958,6 +987,169 @@ impl Window {
     }
 }
 
+/// A field of the find bar, `width` points wide: its text (its caret and
+/// what is selected of it, while typed in), or, empty, what it is for. The
+/// character clicked, if any.
+#[allow(clippy::too_many_arguments)]
+fn bar_field(text: &mut Text, ui: &mut egui::Ui, line: &LineEdit, focused: bool, placeholder: &str, error: bool, name: &str, width: f32) -> Option<usize> {
+    let ppp = ui.ctx().pixels_per_point();
+    let look = Look::new(if error { palette::RED } else { palette::FOREGROUND }).mono();
+    let caret = "\u{258F}";
+    // The characters before the caret, as laid out: a click past it is on
+    // the one before.
+    let mut before = 0;
+    let spans: Vec<(&str, Look)> = if line.text.is_empty() && !focused {
+        vec![(placeholder, Look::new(palette::COMMENT))]
+    } else if !focused {
+        vec![(line.text.as_str(), look)]
+    } else {
+        let r = line.selection().unwrap_or(line.cursor..line.cursor);
+        let selected = Look { background: Some(palette::SELECTION), ..look };
+        let (a, b, c) = (&line.text[..r.start], &line.text[r.clone()], &line.text[r.end..]);
+        before = line.text[..line.cursor].chars().count();
+        let caret = (caret, Look::new(palette::AQUA).mono());
+        if line.cursor == r.start { vec![(a, look), caret, (b, selected), (c, look)] } else { vec![(a, look), (b, selected), caret, (c, look)] }
+    };
+    let layout = text.layout(&spans, f32::INFINITY, ppp);
+    let pad = Vec2::new(5.0, 3.0);
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, layout.height / ppp + 2.0 * pad.y), Sense::click());
+    let response = response.on_hover_cursor(egui::CursorIcon::Text);
+    let border = if focused { palette::AQUA } else { palette::CURRENT_LINE };
+    ui.painter().rect_filled(rect, 3.0, palette::BACKGROUND);
+    ui.painter().rect_stroke(rect, 3.0, Stroke::new(1.0, border), egui::StrokeKind::Inside);
+    // Text longer than the field shows its end, where the caret is.
+    let room = rect.width() - 2.0 * pad.x;
+    let shift = (layout.width / ppp - room).max(0.0);
+    let origin = rect.min + pad - Vec2::new(if focused { shift } else { 0.0 }, 0.0);
+    ui.painter().with_clip_rect(rect.shrink(1.0)).extend(text.shapes(ui.ctx(), &layout, origin));
+    scene::record(ui.painter(), Role::Input, &format!("{name}: {}", line.text), rect);
+    let at = response.interact_pointer_pos().filter(|_| response.clicked())?;
+    if line.text.is_empty() {
+        return Some(0);
+    }
+    let local = (at - origin) * ppp;
+    let i = layout.hit(local.x, local.y);
+    Some(if focused && i > before { i - 1 } else { i })
+}
+
+/// A button of the find bar showing `label`, named `name` in the scene: on
+/// (an option turned on) on a bar. Whether it was clicked.
+fn bar_button(text: &mut Text, ui: &mut egui::Ui, label: &str, on: Option<bool>, name: &str) -> bool {
+    let ppp = ui.ctx().pixels_per_point();
+    let color = if on == Some(false) { palette::COMMENT } else { palette::FOREGROUND };
+    let layout = text.layout(&[(label, Look::new(color))], f32::INFINITY, ppp);
+    let inner = Vec2::new(layout.width, layout.height) / ppp;
+    let (rect, response) = ui.allocate_exact_size(inner + Vec2::new(10.0, 6.0), Sense::click());
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if on == Some(true) {
+        ui.painter().rect_filled(rect, 3.0, palette::SELECTION);
+    } else if response.hovered() {
+        ui.painter().rect_filled(rect, 3.0, palette::CURRENT_LINE);
+    }
+    ui.painter().extend(text.shapes(ui.ctx(), &layout, rect.center() - inner / 2.0));
+    scene::record_item(ui.painter(), Item::new(Role::Button, name, rect).selected(on == Some(true)).detail(Some(label)));
+    response.clicked()
+}
+
+impl Window {
+    /// The find bar, while it shows (see `natasha_editor::editor::Find`): a
+    /// row under the menu bar, over the document, as a browser's. Its
+    /// query and its options; how many matches and which is selected (or,
+    /// searching the files, where); the next and the one before; and,
+    /// replacing, the replacement. A click on a field types in it, the
+    /// document left the keys until clicked again.
+    fn find_bar(&mut self, ui: &mut egui::Ui) {
+        let Some(f) = self.editor.find.clone().filter(|f| f.open) else { return };
+        let files = f.mode == FindMode::Files;
+        let replacing = f.mode == FindMode::Replace || (files && (self.files_replace || f.focus == Some(FindField::Replace)));
+        let count = self.editor.find_count();
+        let scope = self.editor.find_scope().describe();
+        let mut actions = vec![];
+        let mut placed = None;
+        let mut chevron = false;
+        let text = &mut self.text;
+        let frame = egui::Frame::side_top_panel(ui.style()).inner_margin(egui::Margin::symmetric(8, 4));
+        Panel::top("find-bar").frame(frame).show(ui, |ui| {
+            let mut chevron_width = 0.0;
+            ui.horizontal(|ui| {
+                let before = ui.cursor().min.x;
+                chevron = bar_button(text, ui, if replacing { "\u{2304}" } else { "\u{203A}" }, None, "toggle replace");
+                chevron_width = ui.cursor().min.x - before;
+                if let Some(i) = bar_field(text, ui, &f.query, f.focus == Some(FindField::Query), if files { "Search files" } else { "Find" }, f.error.is_some(), "find", FIELD_WIDTH) {
+                    placed = Some((FindField::Query, i));
+                }
+                for (label, on, o, name) in [
+                    ("Aa", f.case, FindOption::Case, "match case"),
+                    ("ab", f.word, FindOption::Word, "whole words"),
+                    (".*", f.regex, FindOption::Regex, "regular expression"),
+                ] {
+                    if bar_button(text, ui, label, Some(on), name) {
+                        actions.push(Action::ToggleFindOption(o));
+                    }
+                }
+                let (said, color) = match (&f.error, count) {
+                    (Some(e), _) => (e.chars().take(40).collect(), palette::RED),
+                    _ if files => (format!("in {scope}"), palette::COMMENT),
+                    _ if f.query.text.is_empty() => (String::new(), palette::COMMENT),
+                    (_, Some((_, 0)) | None) => ("No results".into(), palette::COMMENT),
+                    (_, Some((Some(i), n))) => (format!("{} of {n}", i + 1), palette::FOREGROUND),
+                    (_, Some((None, n))) => (if n == 1 { "1 match".into() } else { format!("{n} matches") }, palette::FOREGROUND),
+                };
+                text.label(ui, &[(&said, Look::new(color))]);
+                if files {
+                    if bar_button(text, ui, "Search", None, "search") {
+                        actions.push(Action::SearchFiles(false));
+                    }
+                } else {
+                    if bar_button(text, ui, "\u{2191}", None, "previous match") {
+                        actions.push(Action::FindPrevious);
+                    }
+                    if bar_button(text, ui, "\u{2193}", None, "next match") {
+                        actions.push(Action::FindNext);
+                    }
+                }
+                if bar_button(text, ui, "\u{00D7}", None, "close the find bar") {
+                    actions.push(Action::CloseFind);
+                }
+            });
+            if replacing {
+                ui.horizontal(|ui| {
+                    ui.add_space(chevron_width);
+                    if let Some(i) = bar_field(text, ui, &f.replace, f.focus == Some(FindField::Replace), "Replace", false, "replace", FIELD_WIDTH) {
+                        placed = Some((FindField::Replace, i));
+                    }
+                    if files {
+                        if bar_button(text, ui, "Replace in Files", None, "replace in files") {
+                            actions.push(Action::SearchFiles(true));
+                        }
+                    } else {
+                        if bar_button(text, ui, "Replace", None, "replace") {
+                            actions.push(Action::ReplaceOne);
+                        }
+                        if bar_button(text, ui, "All", None, "replace all") {
+                            actions.push(Action::ReplaceAll);
+                        }
+                    }
+                });
+            }
+        });
+        if chevron {
+            match self.editor.find.as_mut() {
+                Some(f) if f.mode == FindMode::Files => self.files_replace = !self.files_replace,
+                Some(f) => f.mode = if f.mode == FindMode::Replace { FindMode::Find } else { FindMode::Replace },
+                None => {}
+            }
+        }
+        if let Some((field, i)) = placed {
+            self.editor.pointer_find("Left", field, i);
+        }
+        let layout = GuiLayout { layouts: &self.layouts };
+        for a in actions {
+            self.editor.run(&a, &layout);
+        }
+    }
+}
+
 impl Window {
     /// The menu bar: every menu of `keys::MENUS`, each item with its key.
     fn menu_bar(&mut self, ui: &mut egui::Ui) {
@@ -1055,6 +1247,7 @@ impl Window {
             colors: Colors::from_env(),
             listing_row: None,
             listing_scroll: None,
+            files_replace: false,
         }
     }
 }
@@ -1132,6 +1325,7 @@ impl Window {
         let ctx = ui.ctx().clone();
         self.handle_input(&ctx);
         self.menu_bar(ui);
+        self.find_bar(ui);
 
         self.prompt_box(&ctx);
 
@@ -1191,12 +1385,19 @@ impl Window {
                 if !tags.is_empty() {
                     label(ui, &tags, palette::COMMENT);
                 }
-                let summary = semantics::summary(&doc.text);
-                let mut counts = vec![format!("{} words", summary.words)];
-                if summary.tasks > 0 {
-                    counts.push(format!("{}/{} done", summary.done, summary.tasks));
+                // What a search found: how much, in how many files.
+                if let Some((lines, files)) = self.editor.results_count() {
+                    let lines = if lines == 1 { "1 line".to_string() } else { format!("{lines} lines") };
+                    let files = if files == 1 { "1 file".to_string() } else { format!("{files} files") };
+                    label(ui, &format!("{lines} found in {files}"), palette::COMMENT);
+                } else {
+                    let summary = semantics::summary(&doc.text);
+                    let mut counts = vec![format!("{} words", summary.words)];
+                    if summary.tasks > 0 {
+                        counts.push(format!("{}/{} done", summary.done, summary.tasks));
+                    }
+                    label(ui, &counts.join(" · "), palette::COMMENT);
                 }
-                label(ui, &counts.join(" · "), palette::COMMENT);
                 let depth = self.editor.depth();
                 if depth > 0 {
                     label(ui, &format!("(visited, {depth} to return to)"), palette::COMMENT);
@@ -1806,6 +2007,39 @@ mod tests {
         assert!(h.app.editor.prompt.is_none());
         assert!(h.app.editor.selections().is_empty());
         assert_eq!(h.app.editor.doc.body(), "hello");
+    }
+
+    #[test]
+    fn the_find_bar_finds_highlights_and_takes_clicks() {
+        let mut h = Headless::new("a ferret and a ferret");
+        let app = &mut h.app;
+        h.driver.keys(&["Ctrl+F"], |ui| app.show(ui)).unwrap();
+        let app = &mut h.app;
+        h.driver.type_text("ferret", |ui| app.show(ui));
+        h.frame(vec![]);
+        let snapshot = h.driver.snapshot();
+        for line in ["input \"find: ferret\"", "label \"1 of 2\"", "button \"match case\""] {
+            assert!(snapshot.contains(line), "{line} not in {snapshot}");
+        }
+        assert_eq!(h.app.editor.found_ranges().len(), 2);
+        // Its buttons: the next match, an option turned on.
+        h.click_text("button:next match").unwrap();
+        assert_eq!(h.app.editor.find_count(), Some((Some(1), 2)));
+        h.click_text("button:match case").unwrap();
+        assert!(h.app.editor.find.as_ref().unwrap().case);
+        assert!(h.driver.find("button:match case").unwrap().selected);
+        // A click in the document leaves it the keys, the bar still shown.
+        h.click_text("block:a ferret").unwrap();
+        assert!(!h.app.editor.find_focused(), "{}", h.driver.snapshot());
+        assert!(h.driver.snapshot().contains("input \"find: ferret\""));
+        // Replacing shows the replacement.
+        h.click_text("button:toggle replace").unwrap();
+        assert!(h.driver.snapshot().contains("button \"replace all\""), "{}", h.driver.snapshot());
+        // Its field under the query's.
+        let x = |h: &Headless, t: &str| h.driver.find(t).unwrap().rect.min.x;
+        assert_eq!(x(&h, "input:find: ferret"), x(&h, "input:replace: "));
+        h.click_text("button:close the find bar").unwrap();
+        assert!(!h.driver.snapshot().contains("input \"find"));
     }
 
     #[test]

@@ -172,6 +172,12 @@ the first: none is above the others. Closing one (or `Ctrl+Q` in it, or
 `Alt+Left` from its first document) closes it alone, its unsaved changes
 dropped; the program ends with its last window.
 
+A window whose document's file (or file of text) is written elsewhere (by
+another window, the lines a [search](#searching) found written, a block of
+code tangled, another program) reads it again, its cursors at the same
+lines and columns, when it has no changes of its own; with some, its status
+bar says that saving it overwrites what was written.
+
 Documents elsewhere are known by being linked to: those `first` links to
 (`<a href="~/src/calc/index.nat">`) are offered with those of `~/nat` and what
 they say counts with what those say; and, while one of them is edited, so
@@ -223,8 +229,9 @@ opened and written. They are named by their paths (`~/src/calc/index.nat`,
   is saved with its text or other metadata changed; the status bar shows them.
 
 A line is asked for in a box in the middle of the window, over the document.
-While it is, typing, deleting and the horizontal motions edit it; `Enter`
-answers it and `Escape` drops it.
+While it is, typing, deleting and the horizontal motions edit it (with
+`Ctrl`, by words; with `Shift`, they select in it); `Enter` answers it and
+`Escape` drops it.
 
 What it can be is offered below it, matched **fuzzily** as in a fuzzy finder
 (`prtd` matches `projects/today`), the best match selected: the documents
@@ -303,7 +310,9 @@ what the keys do (`save`, `rename`, `toggle-panel`, `select-node`, `raise`,
 and a few that have no key (`code-block`, `anchor`, `make-bold`, `make-italic`,
 `make-code`, `make-image`, `toggle-fold`, `unfold-all`, `single-cursor`,
 `delete-document`, `tangle-to`, `default-language`, `default-tangle-to`,
-`tangle-dir`, `toggle-tangle-on-save`, `tag`, `export-html`).
+`tangle-dir`, `toggle-tangle-on-save`, `tag`, `export-html`, `replace-all`,
+`select-all-matches`, `toggle-match-case`, `toggle-whole-word`,
+`toggle-regex`).
 
 ### Links
 
@@ -681,6 +690,92 @@ the outline) unfolds it. An edit reaching into it unfolds it too: `Enter`
 line, and `Delete` at its end (or `Backspace` at the start of the line
 after what it holds) only unfolds it, what it would join showing first.
 
+### Searching
+
+`Ctrl+F` (`find`, Edit, Find…) shows the **find bar**, as a browser or VS
+Code shows theirs: a row under the menu bar, its query typed (what is
+selected in the document, when it is on one line, or else the last query
+of any window, all of it selected). Every match of the query is found as it
+is typed and highlighted, the first one from the cursor selected (and
+scrolled to); the bar says which of how many it is (`3 of 12`). `Enter` and
+`Shift+Enter` in the bar (`F3` and `Shift+F3` anywhere, `find-next` and
+`find-previous`) select the next match and the one before, past the last
+to the first. What is searched is what the document says, its text, not its
+markup (`<b>` is not found; `wild ferret` is, across `wild <b>ferret</b>`),
+nor the scansion of its verses (`armas` finds `ar‧mas`); while its markup is
+open (`Ctrl+E`), the markup is. A match in what is folded unfolds it once
+selected.
+
+Its options are buttons beside the query, and keys while it is typed:
+`Aa` (`Alt+C`, `toggle-match-case`) tells capitals apart, `ab` (`Alt+W`,
+`toggle-whole-word`) finds whole words only and `.*` (`Alt+R`,
+`toggle-regex`) reads the query as a regular expression (the `regex`
+crate's; one that is not says why, in red). `Alt+Enter`
+(`select-all-matches`) puts a cursor on each match, the document then
+having the keys, so that typing replaces them all.
+
+`Ctrl+H` (`replace`, Edit, Replace…; in a directory listed, `Ctrl+H` still
+shows its hidden entries) shows the bar with a **replacement** under the
+query (the button on the left of the query shows or hides it): `Enter` there
+replaces the match selected and selects the next one, and `Ctrl+Alt+Enter`
+(`replace-all`, the button `All`) replaces every match, one step to undo;
+a regular expression's groups are named in the replacement (`$1`,
+`${name}`). Formatting stays: a match in bold is replaced in bold. A
+document tagged `read_only` is searched, but not replaced in.
+
+`Tab` goes from a field of the bar to the other; a click in the document
+leaves it the keys, the bar still shown and its matches still highlighted;
+`Escape` hides the bar (in the document too, before it keeps one cursor).
+
+`Ctrl+G` (`go-to-section`, Go, Go to Section…) asks `Go to: ` and goes to a
+**section** of the document: its titles are offered in order, each with
+those it is under (`Editing › Code`, matched too), two of the same title
+told apart by their lines (`Code (@40)`), the section of the cursor chosen
+first. A line typed (`12`, `@12.5`) or an anchor (`#ideas`) is gone to as a
+link goes there; `Alt+Left` comes back.
+
+`Ctrl+Shift+F` (`search-in-files`, Edit, Search in Files…) shows the bar to
+**search the files**: from a document of `~/nat` (or a file there, or a
+document not written yet), the documents of `~/nat` and those known by
+links from them (`~/nat/shell` too, see [Your documents](#your-documents));
+from anything outside `~/nat` (a document, a file of text, a directory
+listed, a picture), its directory and those in it, recursively: its
+documents and its files of text (but those hidden, those `.gitignore` and
+`.ignore` files ignore, files of more than 2 MB and anything that is not
+text). The bar says where (`in ~/src/calc`). A document's text is
+searched, as in the find bar; a file of text's lines as they are written.
+`Enter` searches (apart from the window; the status bar says so), and
+what is found opens in a **window of its own**, as Emacs's `grep` shows
+it: the query, where and how much it found, then, for each file, a title
+linking to it and its lines found, each with its number, a link to it
+(clicked, the file opens there, in a window of its own), and its text, the
+matches highlighted (`F3` goes through them):
+
+```text
+“ferret” in ~/nat: 3 lines in 2 documents
+notes
+2: A bold ferret sleeps.
+9: ferrets everywhere
+~/src/calc/main.rs
+40:     let ferret = 1;
+```
+
+At most 1000 lines are found (it says so). As with Emacs's `wgrep`, **the
+text of the lines found is edited there**, and saving (`Ctrl+S`) writes the
+lines changed to their files, each as it is written: a document's text with
+what changed only (the formatting around it kept, its `modification` time
+set), a file of text with its line breaks, byte order mark and
+`.editorconfig` as they were. A line that changed in its file since it was
+found is not written, nor are those of a document tagged `read_only` (the
+outputs of blocks of shell); the status bar says which (`wrote 7 lines in
+3 files; not written: notes@12 changed since the search`). The rest of the
+window is read-only: its titles fold, as any. To **replace in many files**,
+`Ctrl+H` there replaces in the lines found (the query of the search typed
+already), then `Ctrl+S` writes them; or, in the bar of the search, a
+replacement typed (`Tab`, or the button on the left of the query) and
+`Ctrl+Alt+Enter` (the button `Replace in Files`) searches and replaces in
+the window of what is found, which `Ctrl+S` then writes.
+
 ### Keys and the mouse
 
 | Key | Does |
@@ -700,7 +795,7 @@ after what it holds) only unfolds it, what it would join showing first.
 | `Ctrl+Home` / `Ctrl+End` | go to the start / end of the document |
 | `PageUp` / `PageDown` | go to the start of the paragraph (or of the one before) / of the next one; with Shift, select |
 | `Alt+Up` / `Alt+Down` | add a cursor above / below |
-| `Escape` | keep one cursor (or drop the question asked) |
+| `Escape` | keep one cursor (or drop the question asked, or hide the find bar) |
 | `Ctrl+Z` / `Ctrl+Y` | undo / redo |
 | `Ctrl+S` / `Ctrl+Q` | save / close the window (the program ends with the last one) |
 | `Ctrl+E` | open the document as its markup, or close it |
@@ -720,6 +815,14 @@ after what it holds) only unfolds it, what it would join showing first.
 | `Ctrl+Shift+L` | copy a link to the cursor's place |
 | `Ctrl+K` | make the selection a link |
 | `Ctrl+Space` | check or uncheck the checklist item |
+| `Ctrl+F` / `Ctrl+H` | find in the document / find and replace (in a directory: show or hide the hidden entries) |
+| `F3` / `Shift+F3` | select the next / previous match of what is found |
+| `Ctrl+Shift+F` | search the files (the documents of `~/nat`, or the document's directory): the lines found in a new window, edited there and saved to their files |
+| `Ctrl+G` | go to a section of the document (or a line: `12`) |
+| `Enter` / `Shift+Enter` | in the find bar: select the next / previous match (in the replacement: replace it; searching files: search) |
+| `Ctrl+Alt+Enter` / `Alt+Enter` | in the find bar: replace every match (searching files: search and replace in what is found) / select every match, a cursor each |
+| `Alt+C` / `Alt+W` / `Alt+R` | in the find bar: tell capitals apart / whole words only / a regular expression (on or off) |
+| `Tab` | in the find bar: go to the other field |
 | `Ctrl+Shift+O` | show or hide the outline and backlinks |
 | `Ctrl+Shift+T` | write the blocks of code to their files (tangle) |
 | `Ctrl+Shift+Enter` | run the block of shell in the tangle directory, its output in a new window |
@@ -1082,10 +1185,10 @@ tagged `hidden` is in neither. Images are images in both, their texts their desc
 
 | Crate | Role |
 |---|---|
-| `natasha-doc` | Documents: rich text (`text.rs`: a string with its formatting as ranges, places as offsets and depths among markers, edits that move places along), the markup format (`format.rs`, parsed and printed with round trip), what the text means (`semantics.rs`), what `.editorconfig` files say of a file (`editorconfig.rs`), what its lines hold and fold (`folds.rs`), the index of the documents known, those of `~/nat` and those linked to (`index.rs`), export to Markdown and HTML (`export.rs`) and of a document and those it links to as a website (`site.rs`), where documents live, how links name places and what paths typed go on to (`docs.rs`), what a file is, copying, moving and deleting files and opening the others with the system's programs (`files.rs`), directories as `ls -lF` lists them (`listing.rs`) with the colors of `ls --color` (`lscolors.rs`), the trash of freedesktop.org (`trash.rs`), tangling blocks of code into files (`tangle.rs`) and running blocks of shell in pseudo-terminals, and listing tasks (`shell.rs`). |
-| `natasha-editor` | Editing kernel independent of any GUI: the view (styled blocks plus the places of the cursor), multiple selections kept valid across edits, undo, the editing actions (`action.rs`), the keys and clicks that run them (`keys.rs`), the menu of a right click (`editor/menu.rs`), the blocks of shell running in the background, what they read typed in their output, tasks and shell commands (`editor/shell.rs`), blocks of code edited as code, highlighted and indented (`editor/code.rs`), and directories listed, gone through and whose entries are copied, moved, renamed and deleted (`editor/directory.rs`). |
+| `natasha-doc` | Documents: rich text (`text.rs`: a string with its formatting as ranges, places as offsets and depths among markers, edits that move places along), the markup format (`format.rs`, parsed and printed with round trip), what the text means (`semantics.rs`), what `.editorconfig` files say of a file (`editorconfig.rs`), what its lines hold and fold (`folds.rs`), the index of the documents known, those of `~/nat` and those linked to (`index.rs`), export to Markdown and HTML (`export.rs`) and of a document and those it links to as a website (`site.rs`), where documents live, how links name places and what paths typed go on to (`docs.rs`), what a file is, copying, moving and deleting files and opening the others with the system's programs (`files.rs`), directories as `ls -lF` lists them (`listing.rs`) with the colors of `ls --color` (`lscolors.rs`), the trash of freedesktop.org (`trash.rs`), tangling blocks of code into files (`tangle.rs`), running blocks of shell in pseudo-terminals, and listing tasks (`shell.rs`), and searching a text and many files, documents by their text (`search.rs`). |
+| `natasha-editor` | Editing kernel independent of any GUI: the view (styled blocks plus the places of the cursor), multiple selections kept valid across edits, undo, the editing actions (`action.rs`), the keys and clicks that run them (`keys.rs`), the menu of a right click (`editor/menu.rs`), the blocks of shell running in the background, what they read typed in their output, tasks and shell commands (`editor/shell.rs`), blocks of code edited as code, highlighted and indented (`editor/code.rs`), directories listed, gone through and whose entries are copied, moved, renamed and deleted (`editor/directory.rs`), the find bar, finding and replacing in the document (`editor/find.rs`, its fields `editor/line.rs`), searching the files and the window of what is found, edited and written back (`editor/results.rs`), and files read again once written elsewhere (`editor/disk.rs`). |
 | `natasha-syntax` | Highlighting of code by tree-sitter: the grammars and queries of the languages known, by their names and the extensions of their files, and what each piece of a text in one of them is (a keyword, a string…), code of other languages inside it too. |
-| `natasha-gui` | What the windows show, drawn with [casement](https://github.com/gboncoffee/casement) (the first window, and one for each document opened in a window of its own, an entry of a directory clicked or the output of a block of shell run, each an `App` of casement's): turns key presses and clicks into key names, draws the view, the selections, the pictures of images and the panel of what the document means, shows a picture opened and a directory listed (its names in the colors of `ls`), opens the files of other kinds with `xdg-open`, provides layout for vertical motion, and records in casement's scene what it draws (blocks, lines of a directory, buttons), for agents to read and drive. |
+| `natasha-gui` | What the windows show, drawn with [casement](https://github.com/gboncoffee/casement) (the first window, and one for each document opened in a window of its own, an entry of a directory clicked or the output of a block of shell run, each an `App` of casement's): turns key presses and clicks into key names, draws the view, the selections, the matches found, the find bar, the pictures of images and the panel of what the document means, shows a picture opened and a directory listed (its names in the colors of `ls`), opens the files of other kinds with `xdg-open`, provides layout for vertical motion, and records in casement's scene what it draws (blocks, lines of a directory, buttons), for agents to read and drive. |
 | `natasha-cli` | `natasha render`, `export`, `fmt`, `outline`, `tasks`, `links`, `backlinks`, `tangle` (a library the window's program runs when given arguments, and a program of its own). |
 
 The windows, their text, menus and pictures are

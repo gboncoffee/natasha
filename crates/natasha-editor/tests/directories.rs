@@ -119,9 +119,13 @@ fn directories_list_their_entries_directories_first() {
     assert_eq!(doc.status, "a directory is not edited, its entries are");
     keys(&mut doc, &["Ctrl+Z"]);
     assert!(!doc.modified());
-    // What only a directory does, a document does not.
-    keys(&mut e, &["Alt+Left", "Ctrl+H"]);
+    // What only a directory does, a document does not: there, Ctrl+H
+    // finds and replaces.
+    keys(&mut e, &["Alt+Left"]);
+    e.run(&Action::ToggleHidden, &NoLayout);
     assert_eq!(e.status, "only in a directory listed");
+    keys(&mut e, &["Ctrl+H"]);
+    assert_eq!(e.find.as_ref().map(|f| f.mode), Some(natasha_editor::FindMode::Replace));
 }
 
 #[test]

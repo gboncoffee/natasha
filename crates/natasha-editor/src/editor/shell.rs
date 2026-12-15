@@ -186,7 +186,7 @@ impl Editor {
     /// or one it was visited from: the host polls (see [`Editor::poll`])
     /// until none is.
     pub fn running(&self) -> bool {
-        self.live.is_some() || self.job_running() || self.parent.as_ref().is_some_and(|p| p.running())
+        self.live.is_some() || self.job_running() || self.search_running() || self.parent.as_ref().is_some_and(|p| p.running())
     }
 
     /// Writes what the blocks of shell running printed to their documents
@@ -196,7 +196,9 @@ impl Editor {
     /// anything changed.
     pub fn poll(&mut self) -> bool {
         let listed = self.poll_directory();
-        self.poll_shell() || listed
+        let searched = self.poll_search();
+        let read = self.poll_disk();
+        self.poll_shell() || listed || searched || read
     }
 
     /// Writes what the blocks of shell running printed to their documents
