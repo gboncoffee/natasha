@@ -21,6 +21,7 @@ are run by name, from the document and from those linking to it
 
 ```bash
 ./install.sh                                     # build and install it in ~/.local: natasha, its menu entry, its icon
+packaging/build-rpm.sh                           # or build it as an RPM for Fedora, in target/rpmbuild
 cargo run -p natasha-gui                              # the editor, at ~/nat/first.nat
 cargo run -p natasha-cli -- render examples/tour.nat   # the document as Markdown
 cargo run -p natasha-cli -- outline examples/tour.nat  # what it means: its titles
@@ -1219,7 +1220,12 @@ in `icons/hicolor` of the user's data directory, `XDG_DATA_HOME`
 (`~/.local/share`), where the desktop finds them; given a prefix, of its
 `share` instead, where the desktop finds them if it looks there (that `share`
 in `XDG_DATA_DIRS`, or its directories linked from `~/.local/share`);
-`natasha-cli` builds the commands alone, also as `natasha`):
+[`packaging/build-rpm.sh`](packaging/build-rpm.sh) builds them as an RPM for
+Fedora instead, in `target/rpmbuild` (`/usr/bin/natasha` and the rest in
+`/usr/share`), from a source package with every crate vendored, casement
+among them, built without network, so by mock or copr too (`--srpm` makes
+only the source package); `natasha-cli` builds the commands alone, also as
+`natasha`):
 
 ```
 natasha                             open the window, at ~/nat/first.nat
